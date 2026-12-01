@@ -2118,6 +2118,163 @@ func ba(ctx context.Context) error {
 				t.Fatalf("unexpected UntransferredLocks: %v", res.UntransferredLocks)
 			}
 		})
+
+		t.Run("DeferredOnceCanSkipUnlock", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+	"sync"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func deferredOnceSkip(ctx context.Context) error {
+	var once sync.Once
+	once.Do(func() {})
+	u, err := lockA(ctx)
+	if err != nil { return err }
+	defer u()
+	defer func() {
+		if vb, err := lockB(ctx); err == nil {
+			vb()
+		}
+	}()
+	defer once.Do(u)
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; !ok {
+				t.Fatalf("expected A -> B edge when deferred (*sync.Once).Do may skip unlock, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+			if len(res.UntransferredLocks) > 0 {
+				t.Fatalf("unexpected UntransferredLocks: %v", res.UntransferredLocks)
+			}
+		})
+
+		t.Run("InlineDeferOnceCanSkipUnlock", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+	"sync"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func inlineDeferOnceSkip(ctx context.Context) error {
+	var once sync.Once
+	once.Do(func() {})
+	u, err := lockA(ctx)
+	if err != nil { return err }
+	defer u()
+	defer func() {
+		if vb, err := lockB(ctx); err == nil {
+			vb()
+		}
+	}()
+	defer func() { once.Do(u) }()
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; !ok {
+				t.Fatalf("expected A -> B edge when inline deferred (*sync.Once).Do may skip unlock, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+			if len(res.UntransferredLocks) > 0 {
+				t.Fatalf("unexpected UntransferredLocks: %v", res.UntransferredLocks)
+			}
+		})
+
+		t.Run("DirectOnceCanSkipUnlockBeforeAcquireB", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+	"sync"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func directOnceSkip(ctx context.Context) error {
+	var once sync.Once
+	once.Do(func() {})
+	u, err := lockA(ctx)
+	if err != nil { return err }
+	defer u()
+	once.Do(u)
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	ub()
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; !ok {
+				t.Fatalf("expected A -> B edge when direct (*sync.Once).Do may skip unlock, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+			if len(res.UntransferredLocks) > 0 {
+				t.Fatalf("unexpected UntransferredLocks: %v", res.UntransferredLocks)
+			}
+		})
 	})
 }
 
@@ -5908,21 +6065,16 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 			if a.inCleanupReach[fe.id] && argUnresolved[0] {
 				unresCleanup = fmt.Sprintf("%s:%d in %s: unresolved deferred callback passed to (*sync.Once).Do", filepath.Base(pos.Filename), pos.Line, fe.display)
 			}
-			if len(argToks[0]) > 0 && len(argTargets[0]) == 0 && !argUnresolved[0] && !argHasNonInline[0] {
-				return deferItem{
-					kind:                 deferUnlockToks,
-					pos:                  pos,
-					toks:                 argToks[0],
-					unresolvedCleanupMsg: unresCleanup,
-				}
-			}
+			// Go skips (*sync.Once).Do's callback if the receiver has already run,
+			// so always preserve the unchanged caller state alongside the callback
+			// outcome (S4-3).
 			return deferItem{
 				kind:                 deferResolvedCall,
 				pos:                  pos,
 				toks:                 argToks[0],
 				targets:              slices.Clone(argTargets[0]),
 				domsByIdx:            a.mergeTargetLockReturns(argTargets[0]),
-				includeUnchanged:     argUnresolved[0] || argHasNonInline[0],
+				includeUnchanged:     true,
 				unresolvedCleanupMsg: unresCleanup,
 			}
 		}
@@ -6455,16 +6607,20 @@ func (a *lockAnalyzer) evalCallMulti(fe *funcEntry, call *ast.CallExpr, st *exec
 			if a.inCleanupReach[fe.id] && argUnresolved[0] {
 				a.recordUnresolvedCleanupCall(fe, pos, "unresolved callback passed to (*sync.Once).Do")
 			}
-			var out []*execState
+			if len(argParamIdx) > 0 && argParamIdx[0] >= 0 {
+				a.addParamCallbackHeld(fe.id, argParamIdx[0], st.activeDomains())
+			}
+			// Go skips (*sync.Once).Do's callback if the receiver has already run,
+			// so always preserve the unchanged caller state alongside the callback
+			// outcome (S4-3).
+			out := []*execState{st.clone()}
 			if len(argToks[0]) > 0 {
 				ts := st.clone()
 				a.releaseTokensWithCleanups(fe, ts, argToks[0], pos)
 				out = append(out, ts)
 			}
 			if len(argTargets[0]) > 0 {
-				out = append(out, a.applyResolvedTargets(fe, st.clone(), argTargets[0], nil, a.mergeTargetLockReturns(argTargets[0]), nil, nil, nil, nil, nil, nil, argUnresolved[0] || argHasNonInline[0], pos)...)
-			} else if len(out) == 0 || argUnresolved[0] || argHasNonInline[0] {
-				out = append(out, st.clone())
+				out = append(out, a.applyResolvedTargets(fe, st.clone(), argTargets[0], nil, a.mergeTargetLockReturns(argTargets[0]), nil, nil, nil, nil, nil, nil, true, pos)...)
 			}
 			return nil, mergeStates(out)
 		}
