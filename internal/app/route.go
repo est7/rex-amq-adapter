@@ -349,6 +349,10 @@ type reroutedContext struct {
 	ReroutedFrom string `json:"rerouted_from"`
 }
 
+// maxRedeliverHops bounds chained mid-redelivery follow-up hops when successive
+// failover targets depart mid-Env.post.
+const maxRedeliverHops = 8
+
 // redeliverFrom delivers again, to the Hub's most recent personal agent,
 // each unread message in left's mailbox (a personal agent that departed or
 // was collected) that a narrator of an Epic linked to its Hub sent: a new
@@ -359,52 +363,84 @@ type reroutedContext struct {
 // delivered again under its own lock (LockRedelivery). An error leaves the rest for the next try (the departure
 // stays unfinished, so collection retries it).
 func (e Env) redeliverFrom(ctx context.Context, left agent) error {
+	_, err := e.redeliverFromTargets(ctx, left)
+	return err
+}
+
+func (e Env) redeliverFromTargets(ctx context.Context, left agent) ([]core.Handle, error) {
 	if left.Role != core.PersonalRole || left.Live() {
-		return nil
+		return nil, nil
 	}
 	root, h := e.Paths.Root(), string(left.Handle)
 	ids, err := amq.Unread(root, h)
 	if err != nil || len(ids) == 0 {
-		return err
+		return nil, err
 	}
 	ep := left.Endpoint()
 	if ep.Hub, err = e.hubOfSession(left.SessionID); err != nil {
-		return err
+		return nil, err
 	}
 	links, err := e.linkedEpics(ep)
 	if err != nil || len(links) == 0 {
-		return err
+		return nil, err
 	}
+	var targets []core.Handle
 	var errs []error
 	for _, id := range ids {
-		if err := e.redeliverOne(ctx, left, id, links); err != nil {
+		to, err := e.redeliverOne(ctx, left, id, links)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("redeliver %s from %s: %w", id, left.Handle, err))
+			continue
+		}
+		if to != "" {
+			targets = uniqueHandles(targets, []core.Handle{to})
 		}
 	}
-	return errors.Join(errs...)
+	return targets, errors.Join(errs...)
 }
 
-func (e Env) redeliverOne(ctx context.Context, left agent, id string, links []core.Link) error {
-	// A departure's finisher and a personal agent's adoption may both try
-	// it, with no lifecycle lock held.
+func (e Env) redeliverOne(ctx context.Context, left agent, id string, links []core.Link) (core.Handle, error) {
+	curLeft, curID := left, id
+	for hop := 0; hop < maxRedeliverHops; hop++ {
+		targetHandle, newID, err := e.redeliverOneStep(ctx, curLeft, curID, links)
+		if err != nil || newID == "" || targetHandle == "" {
+			return "", err
+		}
+		// LockRedelivery(curID) is released before checking targetHandle, so
+		// following up a mid-post target departure never nests LockRedelivery.
+		now, ok, err := e.agentOf(targetHandle)
+		if err != nil {
+			return "", err
+		}
+		if !ok || now.Live() || now.Role != core.PersonalRole {
+			return targetHandle, nil
+		}
+		curLeft, curID = now, newID
+	}
+	return "", nil
+}
+
+func (e Env) redeliverOneStep(ctx context.Context, left agent, id string, links []core.Link) (core.Handle, string, error) {
+	// A departure's finisher, post-send failover, Collect, and a personal
+	// agent's adoption may all try it, with no lifecycle lock held.
 	unlock, err := e.Store.LockRedelivery(ctx, id)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	defer unlock()
 	root, h := e.Paths.Root(), string(left.Handle)
 	if _, done, err := e.Store.Redelivered(id); err != nil || done {
-		return err
+		return "", "", err
 	}
 	hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
 	if err != nil {
-		return nil // drained, quarantined, or unreadable: nothing to deliver again
+		return "", "", nil // drained, quarantined, or unreadable: nothing to deliver again
 	}
 	var ac adapterContext
 	hdr.ContextOf(store.ProvenanceContextKey, &ac)
 	p, ok, err := e.Store.ProvenanceOf(hdr.ID, ac.Token, core.Handle(hdr.From), hdr.To)
 	if err != nil || !ok || p.From.Role != core.NarratorRole {
-		return err
+		return "", "", err
 	}
 	var link *core.Link
 	for i := range links {
@@ -413,15 +449,15 @@ func (e Env) redeliverOne(ctx context.Context, left agent, id string, links []co
 		}
 	}
 	if link == nil {
-		return nil
+		return "", "", nil
 	}
 	target, ok, err := e.mostRecentPersonal(ctx, hubMember(*link))
 	if err != nil || !ok || target.Handle == left.Handle {
-		return err
+		return "", "", err
 	}
 	body, err := amq.BodyPrefix(root, h, amq.BoxUnread, id, maxRedeliverBody)
 	if err != nil {
-		return nil
+		return "", "", nil
 	}
 	body = strings.TrimSuffix(body, "\n")
 	args := []string{"--subject", hdr.Subject, "--refs", id}
@@ -436,19 +472,22 @@ func (e Env) redeliverOne(ctx context.Context, left agent, id string, links []co
 	}
 	rc, err := json.Marshal(reroutedContext{ReroutedFrom: id})
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	sent, _, err := e.post(ctx, Outgoing{Op: core.Operation{Kind: core.OpSend}, From: p.From.Handle, To: []core.Handle{target.Handle}, Context: rc, Args: append(args, "--body", body)})
 	if sent.ID == "" {
 		if err == nil {
 			err = errors.New("amq returned no message id")
 		}
-		return err
+		return "", "", err
 	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "redeliver %s: delivered %s, then: %v\n", id, sent.ID, err)
 	}
-	return e.Store.PutRedelivery(store.Redelivery{OrigID: id, From: p.From.Handle, Left: left.Handle, NewID: sent.ID, To: target.Handle, At: e.Now().UTC()})
+	if err := e.Store.PutRedelivery(store.Redelivery{OrigID: id, From: p.From.Handle, Left: left.Handle, NewID: sent.ID, To: target.Handle, At: e.Now().UTC()}); err != nil {
+		return "", "", err
+	}
+	return target.Handle, sent.ID, nil
 }
 
 // redeliverPending delivers again the narrators' mail that departed
