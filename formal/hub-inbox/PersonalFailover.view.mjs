@@ -111,7 +111,9 @@ export const step = (action, from, to) => {
     case "StoreFinishDeparture":
       return "check binding and finish departure";
     case "AdoptPersonal":
-      return "adopt personal agent";
+      return "publish adopted personal lease";
+    case "AdoptProvision":
+      return "provision adopted personal under handle lock";
     case "AdoptSweepScan":
       return "adoption snapshots departed peer unread mail";
     case "AdoptSweepLockSelect":

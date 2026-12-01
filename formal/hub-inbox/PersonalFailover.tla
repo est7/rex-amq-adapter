@@ -20,10 +20,12 @@
  *   - internal/core/hub.go:
  *       LinkMatchesPersonal (:43-45)
  *   - internal/app/lifecycle.go:
- *       Depart, park, finishDeparture (sameDeparture :273, redeliverFrom :287,
- *       sameDeparture :296, Store.FinishDeparture :299), collectOne (:397-411)
+ *       Depart, park, finishDeparture (LockHandle :263, sameDeparture :273,
+ *       redeliverFrom :287, sameDeparture :296, Store.FinishDeparture :299),
+ *       collectOne (:397-411)
  *   - internal/app/adopt.go:
- *       Adopt (AcquireLease :443, finishAdoption :509, redeliverPending :516-519)
+ *       Adopt (AcquireLease :443, provisionHeld / LockHandle :488/:530,
+ *       finishAdoption :509, redeliverPending :516-519)
  *   - internal/store/hubinbox.go:
  *       AppendHubInbox
  *
@@ -36,6 +38,9 @@
  *     finishDeparture and redeliverPending: unread snapshot scan, per-ID
  *     LockRedelivery + recheck + mostRecentPersonal selection, AMQ redelivery
  *     write, PutRedelivery, and sameDeparture-guarded Store.FinishDeparture.
+ *   - Separates AdoptPersonal lease publication (AcquireLease under LockLifecycle,
+ *     immediately visible to routing) from AdoptProvision (LockHandle-gated
+ *     provisionHeld + finishAdoption) before redeliverPending can run.
  *   - Bounds re-adoption to at most one AdoptPersonal step (adoptCount <= 1),
  *     permitted from both departed and unfinished-departure states even while
  *     the peer personal agent is live.
@@ -50,7 +55,7 @@ VARIABLES
     pState,        \* [P -> {"live", "departing", "departed"}]
     depPc,         \* [P -> {"none", "scan", "redel_select", "redel_posting", "redel_record", "finishing"}]
     depSuperseded, \* [P -> BOOLEAN]: a newer AdoptPersonal superseded p's unfinished departure
-    adoptSweep,    \* [P -> {"none", "scan", "redel_select", "redel_posting", "redel_record"}]
+    adoptSweep,    \* [P -> {"none", "provisioning", "scan", "redel_select", "redel_posting", "redel_record"}]
     inbox,         \* [P -> {"empty", "unread", "read"}]
     redelivered,   \* [P -> BOOLEAN]: Store.Redelivered for the copy in p's inbox
     hubInboxKept,  \* BOOLEAN: entry durably appended to Hub inbox.jsonl
@@ -67,6 +72,11 @@ vars == <<
 RedelLockFree(q) ==
     /\ depPc[q] \notin {"redel_posting", "redel_record"}
     /\ adoptSweep[Other(q)] \notin {"redel_posting", "redel_record"}
+
+\* LockHandle(p) is held by finishDeparture(p) from lifecycle.go:263 through :299
+\* once FinishDepScan enters the function body and continues past :273.
+HandleLockHeldByFinisher(p) ==
+    depPc[p] \in {"redel_select", "redel_posting", "redel_record", "finishing"}
 
 Init ==
     /\ pState \in {
@@ -171,12 +181,10 @@ PersonalDepart(p) ==
     /\ depPc' = [depPc EXCEPT ![p] = "scan"]
     /\ UNCHANGED <<depSuperseded, adoptSweep, inbox, redelivered, hubInboxKept, sendPc, target, adoptCount>>
 
-(* 8a. finishDeparture entry check + redeliverFrom unread snapshot
- * (internal/app/lifecycle.go:273, internal/app/route.go:366):
- * If a newer AdoptPersonal superseded this unfinished departure, sameDeparture
- * fails at lifecycle.go:273 and the finisher exits without touching the new
- * lease. Otherwise amq.Unread(root, p) snapshots candidate unread message IDs
- * without checking peer liveness yet. *)
+(* 8a. finishDeparture acquires LockHandle(p) (lifecycle.go:263), checks
+ * sameDeparture (:273), and snapshots amq.Unread(root, p) (route.go:366).
+ * If superseded, it releases LockHandle(p) and exits leaving the newer lease
+ * untouched; otherwise it holds LockHandle(p) until StoreFinishDeparture. *)
 FinishDepScan(p) ==
     /\ depPc[p] = "scan"
     /\ IF pState[p] /= "departing" \/ depSuperseded[p] THEN
@@ -192,7 +200,8 @@ FinishDepScan(p) ==
 
 (* 8b. redeliverOne acquires LockRedelivery(id), rechecks Redelivered(id) and
  * amq.ReadHeader(BoxUnread, id), and selects the then-live peer via
- * mostRecentPersonal (internal/app/route.go:390-421). *)
+ * mostRecentPersonal (internal/app/route.go:390-421), while finishDeparture
+ * continues holding LockHandle(p). *)
 FinishDepLockSelect(p) ==
     /\ depPc[p] = "redel_select"
     /\ RedelLockFree(p)
@@ -230,8 +239,9 @@ RedelPutRecord(p) ==
     /\ UNCHANGED <<pState, depSuperseded, adoptSweep, inbox, hubInboxKept, sendPc, target, adoptCount>>
 
 (* 8e. finishDeparture rechecks sameDeparture(now, rec) under LockLifecycle
- * before calling Store.FinishDeparture(p) (internal/app/lifecycle.go:291-299).
- * A superseded finisher leaves the newer lease untouched. *)
+ * before calling Store.FinishDeparture(p) (internal/app/lifecycle.go:291-299),
+ * then releases LockHandle(p). A superseded finisher leaves the newer lease
+ * untouched. *)
 StoreFinishDeparture(p) ==
     /\ depPc[p] = "finishing"
     /\ IF pState[p] = "departing" /\ ~depSuperseded[p] THEN
@@ -242,20 +252,31 @@ StoreFinishDeparture(p) ==
     /\ depSuperseded' = [depSuperseded EXCEPT ![p] = FALSE]
     /\ UNCHANGED <<adoptSweep, inbox, redelivered, hubInboxKept, sendPc, target, adoptCount>>
 
-(* 9a. A departed OR unfinished-departure personal agent is adopted (even while
- * its peer is already live, internal/app/adopt.go:443, 509-519), superseding
- * any unfinished departure binding and scheduling redeliverPending. *)
+(* 9a. Adopt publishes the new live lease under LockLifecycle without taking
+ * LockHandle(p) (internal/app/adopt.go:443). Routing sees the live lease
+ * immediately, while provisioning and the post-adoption sweep wait in
+ * "provisioning" until LockHandle(p) is free. *)
 AdoptPersonal(p) ==
     /\ pState[p] \in {"departing", "departed"}
     /\ adoptSweep[p] = "none"
     /\ adoptCount < 1
     /\ pState' = [pState EXCEPT ![p] = "live"]
     /\ depSuperseded' = [depSuperseded EXCEPT ![p] = (depPc[p] /= "none")]
-    /\ adoptSweep' = [adoptSweep EXCEPT ![p] = "scan"]
+    /\ adoptSweep' = [adoptSweep EXCEPT ![p] = "provisioning"]
     /\ adoptCount' = adoptCount + 1
     /\ UNCHANGED <<depPc, inbox, redelivered, hubInboxKept, sendPc, target>>
 
-(* 9b. redeliverPending scans departed Hub peers and snapshots amq.Unread
+(* 9b. Adopt runs provisionHeld under LockHandle(p) (adopt.go:488, 530) and
+ * completes finishAdoption (:509) before scheduling redeliverPending (:518).
+ * Blocked while an old finishDeparture still holds LockHandle(p); if p already
+ * departed before finishAdoption, adoption aborts without sweeping (:500-511). *)
+AdoptProvision(p) ==
+    /\ adoptSweep[p] = "provisioning"
+    /\ ~HandleLockHeldByFinisher(p)
+    /\ adoptSweep' = [adoptSweep EXCEPT ![p] = IF pState[p] = "live" THEN "scan" ELSE "none"]
+    /\ UNCHANGED <<pState, depPc, depSuperseded, inbox, redelivered, hubInboxKept, sendPc, target, adoptCount>>
+
+(* 9c. redeliverPending scans departed Hub peers and snapshots amq.Unread
  * candidate IDs (internal/app/route.go:458-481, 362-369). *)
 AdoptSweepScan(p) ==
     /\ adoptSweep[p] = "scan"
@@ -266,7 +287,7 @@ AdoptSweepScan(p) ==
            adoptSweep' = [adoptSweep EXCEPT ![p] = "none"]
     /\ UNCHANGED <<pState, depPc, depSuperseded, inbox, redelivered, hubInboxKept, sendPc, target, adoptCount>>
 
-(* 9c. redeliverPending -> redeliverOne acquires LockRedelivery(q), rechecks
+(* 9d. redeliverPending -> redeliverOne acquires LockRedelivery(q), rechecks
  * Redelivered(id) and amq.ReadHeader(BoxUnread, id), and selects the then-live
  * peer via mostRecentPersonal (internal/app/route.go:390-421). *)
 AdoptSweepLockSelect(p) ==
@@ -285,7 +306,7 @@ AdoptSweepLockSelect(p) ==
               adoptSweep' = [adoptSweep EXCEPT ![p] = "none"]
     /\ UNCHANGED <<pState, depPc, depSuperseded, inbox, redelivered, hubInboxKept, sendPc, target, adoptCount>>
 
-(* 9d. redeliverPending -> redeliverOne writes failover copy to p's inbox
+(* 9e. redeliverPending -> redeliverOne writes failover copy to p's inbox
  * (internal/app/route.go:441). *)
 AdoptSweepAMQWrite(p) ==
     /\ adoptSweep[p] = "redel_posting"
@@ -293,7 +314,7 @@ AdoptSweepAMQWrite(p) ==
     /\ adoptSweep' = [adoptSweep EXCEPT ![p] = "redel_record"]
     /\ UNCHANGED <<pState, depPc, depSuperseded, redelivered, hubInboxKept, sendPc, target, adoptCount>>
 
-(* 9e. redeliverPending -> redeliverOne records Store.PutRedelivery
+(* 9f. redeliverPending -> redeliverOne records Store.PutRedelivery
  * (internal/app/route.go:451) and releases LockRedelivery. *)
 AdoptSweepPutRecord(p) ==
     /\ adoptSweep[p] = "redel_record"
@@ -331,6 +352,7 @@ Next ==
     \/ \E p \in P : RedelPutRecord(p)
     \/ \E p \in P : StoreFinishDeparture(p)
     \/ \E p \in P : AdoptPersonal(p)
+    \/ \E p \in P : AdoptProvision(p)
     \/ \E p \in P : AdoptSweepScan(p)
     \/ \E p \in P : AdoptSweepLockSelect(p)
     \/ \E p \in P : AdoptSweepAMQWrite(p)
@@ -354,6 +376,7 @@ FairSpec ==
     /\ \A p \in P : WF_vars(RedelAMQWrite(p))
     /\ \A p \in P : WF_vars(RedelPutRecord(p))
     /\ \A p \in P : WF_vars(StoreFinishDeparture(p))
+    /\ \A p \in P : WF_vars(AdoptProvision(p))
     /\ \A p \in P : WF_vars(AdoptSweepScan(p))
     /\ \A p \in P : WF_vars(AdoptSweepLockSelect(p))
     /\ \A p \in P : WF_vars(AdoptSweepAMQWrite(p))
@@ -365,7 +388,7 @@ TypeOK ==
     /\ pState \in [P -> {"live", "departing", "departed"}]
     /\ depPc \in [P -> {"none", "scan", "redel_select", "redel_posting", "redel_record", "finishing"}]
     /\ depSuperseded \in [P -> BOOLEAN]
-    /\ adoptSweep \in [P -> {"none", "scan", "redel_select", "redel_posting", "redel_record"}]
+    /\ adoptSweep \in [P -> {"none", "provisioning", "scan", "redel_select", "redel_posting", "redel_record"}]
     /\ inbox \in [P -> {"empty", "unread", "read"}]
     /\ redelivered \in [P -> BOOLEAN]
     /\ hubInboxKept \in BOOLEAN
@@ -387,6 +410,13 @@ RefusedNeverKeepsOrDelivers ==
  * mailboxes (it stays unread in some mailbox or has been read). *)
 NoSilentAmqDrop ==
     (sendPc = "done" /\ target /= "hub") => (\E p \in P : inbox[p] /= "empty")
+
+(* Safety 4: Post-adoption redeliverPending never runs while a superseded
+ * finishDeparture still holds LockHandle(p) (lifecycle.go:263, adopt.go:488,518,530). *)
+AdoptSweepRespectsHandleLock ==
+    \A p \in P :
+        (depSuperseded[p] /\ HandleLockHeldByFinisher(p)) =>
+            adoptSweep[p] \in {"none", "provisioning"}
 
 MessageVisibleToLiveOrRead ==
     \E p \in P : inbox[p] = "read" \/ (pState[p] = "live" /\ inbox[p] = "unread")
