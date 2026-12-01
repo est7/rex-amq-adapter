@@ -5,7 +5,13 @@ export const state = (v) => {
   const s2 = v.sState.s2.pc;
   const pending = v.pendingTokens.length;
 
-  if (v.concurrentPairWon || v.roleBeatByHandle || v.refusedMailed || v.ownHarnessLaunched) {
+  if (
+    v.concurrentPairWon ||
+    v.roleBeatByHandle ||
+    v.refusedMailed ||
+    v.ownHarnessLaunched ||
+    v.adoptedBeforeLaunch
+  ) {
     return "Invariant violated";
   }
   if (pending > 0) {
@@ -46,11 +52,13 @@ export const step = (action, from, to) => {
       return reserved ? "lead claims seat under lock" : "claim refused under lock";
     }
     case "LeadMailAndLaunch":
-      return "lead mails and launches seat";
+      return "lead mails and starts pane launch";
     case "LeadDropTokenOnError":
-      return "launch fails and drops token";
+      return "pre-launch fails and drops token";
     case "HandleResumeReserve":
       return to.shPC === "reserved" ? "handle resume reserves seat" : "handle resume over cap";
+    case "HandleResumeLaunch":
+      return "handle resume starts pane launch";
     case "AdoptSeat":
       return "launched seat commits adoption";
     case "Depth1SeatAttemptsSummon":

@@ -4,13 +4,17 @@ export const state = (v) => {
   if (v.badRelease) return "Bug: bad release (I4)";
   if (v.stoleLiveInc) return "Bug: stole live incumbent";
   if (v.staleEvict) return "Bug: stale probe evicted occupant";
-  if (v.supersededWr) return "Bug: superseded reconcile wrote";
+  if (v.supersededLabelStart) return "Bug: superseded reconcile started label write";
+  if (v.supersededFinish) return "Bug: superseded reconcile finished adoption";
   if (v.staleFinish) return "Bug: finished after move";
 
   const a1 = v.adopter.a1.pc;
   const a2 = v.adopter.a2.pc;
   const liveCount = (v.leases.h1.live ? 1 : 0) + (v.leases.h2.live ? 1 : 0);
 
+  if (a1 === "reconcile_label_rpc" || a2 === "reconcile_label_rpc") {
+    return "RenameBlock RPC holding pane lock";
+  }
   if (a1 === "probing" || a1 === "probed" || a2 === "probing" || a2 === "probed") {
     return liveCount > 0 ? "Probing with live lease" : "Probing empty pane";
   }
@@ -22,7 +26,16 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
-  if (v.badRelease || v.stoleLiveInc || v.staleEvict || v.supersededWr || v.staleFinish) return "violation";
+  if (
+    v.badRelease ||
+    v.stoleLiveInc ||
+    v.staleEvict ||
+    v.supersededLabelStart ||
+    v.supersededFinish ||
+    v.staleFinish
+  ) {
+    return "violation";
+  }
   const a1 = v.adopter.a1.pc;
   const a2 = v.adopter.a2.pc;
   if (a1.startsWith("reconcile_") || a2.startsWith("reconcile_")) return "reconcile";
@@ -47,8 +60,10 @@ export const step = (action, from, to) => {
       return "probe reads Rex without lock";
     case "CommitAdoption":
       return "commit writes identity and lease under lock";
-    case "ReconcileLabelPane":
-      return "reconcile labels pane under pane lock";
+    case "ReconcileLabelStart":
+      return "labelPane locks pane and verifies binding";
+    case "ReconcileLabelDone":
+      return "labelPane finishes RenameBlock and unlocks pane";
     case "ReconcileFinishAdoption":
       return "reconcile clears adopting under lock";
     case "ProcessDies":

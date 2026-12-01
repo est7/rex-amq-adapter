@@ -205,10 +205,11 @@ GateCommitQuarantine ==
                          snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
                          preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
        ELSE
-          \* MoveToQuarantine (store/gateway.go:291-304)
+          \* MoveToQuarantine (store/gateway.go:291-304): on success only renames src -> dst
+          \* without writing .json; reasonFile is preserved from PrepareQuarantine (:161).
           /\ IF msgState = "inbox" THEN
                 /\ msgState' = "quarantined"
-                /\ reasonFile' = TRUE
+                /\ UNCHANGED reasonFile
                 /\ wrongfulQuarantine' = (wrongfulQuarantine \/ AllowedFor(sess, fenceGen, role))
                 /\ quarantinedAfterMove' = (quarantinedAfterMove \/ ~PlacedAsRead)
              ELSE
