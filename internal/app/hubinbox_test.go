@@ -1154,3 +1154,172 @@ func TestNarratorOpIDRefusesAMQWhenAttemptMarkerFails(t *testing.T) {
 		t.Errorf("AMQ Post called %d time(s), want 1", got)
 	}
 }
+
+// gatedOrphanPost spawns the real AMQ write asynchronously behind a gate
+// channel, returning immediately with an error to simulate parent SIGKILL
+// while the orphan AMQ child is still running.
+type gatedOrphanPost struct {
+	Queue
+	gate chan struct{}
+	done chan error
+}
+
+func (q *gatedOrphanPost) Post(_ context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	argsCopy := append([]string(nil), args...)
+	go func() {
+		<-q.gate
+		_, _, err := q.Queue.Post(context.Background(), root, verb, argsCopy...)
+		q.done <- err
+	}()
+	return amq.Sent{}, nil, errors.New("simulated parent SIGKILL while orphan amq child is running")
+}
+
+// F2a: Corrupt or structurally invalid DeliveryAttempted sidecar while an
+// orphan AMQ child is still running must fail closed on narrator --op-id retry
+// (no auto-resend), and once the orphan finishes, a subsequent retry reconciles
+// that single delivery and repairs the sidecar.
+func TestNarratorOpIDCorruptAttemptedSidecarWithOrphanChildFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt string
+	}{
+		{"corrupt_json", "{corrupt"},
+		{"invalid_schema", `{"state":"attempted"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := routeWorld(t)
+			ctx := context.Background()
+			real := e.AMQ
+			hubKey := core.NewHubKey(fakeServer, "/hub")
+			req := narratorMailRequest{To: []core.Handle{"personal"}, Subject: "orphan-dup", Body: "body"}
+			entry, _, err := e.Store.AppendHubInbox(ctx, "/hub", store.HubInboxEntry{
+				Epic: "session:e", HubKey: hubKey, Kind: store.InboxNarrator, Subject: req.Subject, Body: req.Body,
+				By: "agy-05", DedupeKey: narratorOpKey("session:e", "corrupt-orphan-1"), RequestHash: req.hash(), Delivery: "tok-corrupt-orphan",
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Store.PutHubInboxDelivery("/hub", "tok-corrupt-orphan", store.HubInboxDelivery{
+				State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"claude-02"}, RoutedTo: "claude-02",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			orphan := &gatedOrphanPost{Queue: real, gate: make(chan struct{}), done: make(chan error, 1)}
+			var releaseOnce sync.Once
+			releaseOrphan := func() error {
+				var oerr error
+				releaseOnce.Do(func() {
+					close(orphan.gate)
+					oerr = <-orphan.done
+				})
+				return oerr
+			}
+			t.Cleanup(func() { _ = releaseOrphan() })
+
+			ctxJSON, err := withDelivery(nil, "tok-corrupt-orphan")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.AMQ = orphan
+			_, _, _ = e.post(ctx, Outgoing{
+				From: "agy-05", To: []core.Handle{"claude-02"}, Context: ctxJSON,
+				Args: []string{"--subject=orphan-dup", "--body=body"},
+			})
+
+			deliveredDir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath("/hub")), "delivered")
+			entries, err := os.ReadDir(deliveredDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("delivered dir: %v %v", entries, err)
+			}
+			if err := os.WriteFile(filepath.Join(deliveredDir, entries[0].Name()), []byte(tc.corrupt), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			bp := &blockingPost{Queue: real, entered: make(chan struct{}), release: make(chan struct{})}
+			close(bp.release)
+			e.AMQ = bp
+			args := []string{"--to", "personal", "--subject", "orphan-dup", "--body", "body", "--op-id", "corrupt-orphan-1"}
+			retryOut, err := managedSend(t, e, "block:agy-05", "send", args...)
+			if err != nil || retryOut["inbox_seq"] != float64(entry.Seq) || retryOut["routed_to"] != "hub" || retryOut["delivery_state"] != string(store.DeliveryPending) || retryOut["id"] != nil {
+				t.Fatalf("retry on %s sidecar with orphan in flight: got %v (%v), want routed_to=hub delivery_state=pending id=nil", tc.name, retryOut, err)
+			}
+			if got := bp.calls.Load(); got != 0 {
+				t.Fatalf("retry on %s sidecar auto-resent %d time(s), want 0", tc.name, got)
+			}
+
+			if oerr := releaseOrphan(); oerr != nil {
+				t.Fatalf("orphan post: %v", oerr)
+			}
+			ids, _ := amq.IDs(e.Paths.Root(), "claude-02", amq.BoxUnread)
+			if len(ids) != 1 {
+				t.Fatalf("claude-02 unread = %v, want exactly 1 message from orphan child", ids)
+			}
+
+			// Subsequent retry reconciles the orphan's delivery and repairs the sidecar.
+			reconciled, err := managedSend(t, e, "block:agy-05", "send", args...)
+			if err != nil || reconciled["inbox_seq"] != float64(entry.Seq) || reconciled["id"] != ids[0] {
+				t.Fatalf("post-orphan retry: got %v (%v), want reconciled id=%s", reconciled, err, ids[0])
+			}
+			if got := bp.calls.Load(); got != 0 {
+				t.Errorf("post-orphan reconciliation posted %d time(s), want 0", got)
+			}
+			if d, ok, derr := e.Store.HubInboxDelivery("/hub", "tok-corrupt-orphan"); derr != nil || !ok || d.State != store.DeliveryDelivered || d.MsgID != ids[0] {
+				t.Errorf("repaired sidecar: %+v ok=%v err=%v", d, ok, derr)
+			}
+		})
+	}
+}
+
+// F2a: Corrupt or structurally invalid DeliveryHubOnly sidecar must fail closed
+// on narrator --op-id retry and never send the settled Hub-only entry via AMQ
+// when a personal agent later joins.
+func TestNarratorOpIDCorruptHubOnlySidecarNeverSendsToAMQ(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt string
+	}{
+		{"corrupt_json", "{corrupt"},
+		{"invalid_schema", `{"state":"hub_only","msg_id":"bogus"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := routeWorld(t)
+			ctx := context.Background()
+			for _, h := range []core.Handle{"claude-01", "claude-02", "claude-03"} {
+				leave(t, e, h)
+			}
+			args := []string{"--to", "personal", "--kind", "status", "--subject", "hub-only-sub", "--body", "hub-only-body", "--op-id", "corrupt-hub-only"}
+			first, err := managedSend(t, e, "block:agy-05", "send", args...)
+			if err != nil || first["routed_to"] != "hub" || first["id"] != nil {
+				t.Fatalf("initial hub-only send: %v %v", first, err)
+			}
+			hubKey := core.NewHubKey(fakeServer, "/hub")
+			put(t, e, seed{Handle: "claude-04", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-04", AdoptedAt: time.Now()})
+			putHub(t, e, "session:claude-04", hubKey)
+			if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-04"); err != nil {
+				t.Fatal(err)
+			}
+			deliveredDir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath("/hub")), "delivered")
+			entries, err := os.ReadDir(deliveredDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("delivered dir: %v %v", entries, err)
+			}
+			if err := os.WriteFile(filepath.Join(deliveredDir, entries[0].Name()), []byte(tc.corrupt), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			bp := &blockingPost{Queue: e.AMQ, entered: make(chan struct{}), release: make(chan struct{})}
+			close(bp.release)
+			e.AMQ = bp
+			retryOut, err := managedSend(t, e, "block:agy-05", "send", args...)
+			if err != nil || retryOut["routed_to"] != "hub" || retryOut["delivery_state"] != string(store.DeliveryPending) || retryOut["id"] != nil {
+				t.Fatalf("retry on %s hub_only sidecar: got %v (%v), want routed_to=hub delivery_state=pending id=nil", tc.name, retryOut, err)
+			}
+			if got := bp.calls.Load(); got != 0 {
+				t.Fatalf("retry on %s hub_only sidecar called AMQ Post %d time(s), want 0", tc.name, got)
+			}
+			if ids, _ := amq.IDs(e.Paths.Root(), "claude-04", amq.BoxUnread); len(ids) != 0 {
+				t.Fatalf("settled Hub-only entry was sent to claude-04: %v", ids)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -167,5 +168,69 @@ func TestHubInboxDeliveryStatesKeepToken(t *testing.T) {
 	}
 	if got[1].Delivery != "tok-del" || got[1].DeliveryState != DeliveryDelivered || got[1].MsgID != "m2" || got[1].Thread != "p2p/x" || got[1].DeliveryRoutedTo != "claude-02" {
 		t.Errorf("settled delivered entry: %+v", got[1])
+	}
+}
+
+// Unreadable, corrupt JSON, and structurally inconsistent delivery sidecars
+// must fail closed rather than downgrade to clean DeliveryPending, and
+// ClearHubInboxAttempt must refuse to delete them.
+func TestHubInboxUnreadableAndInvalidSidecarsDoNotDowngradeToPending(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	ctx, now := context.Background(), time.Now()
+	hub := "/hub/a"
+	for i, tc := range []struct {
+		token string
+		raw   string
+	}{
+		{"tok-corrupt-json", "{corrupt"},
+		{"tok-unknown-state", `{"state":"bogus"}`},
+		{"tok-bad-attempted", `{"state":"attempted"}`},
+		{"tok-bad-delivered", `{"state":"delivered"}`},
+		{"tok-bad-hubonly", `{"state":"hub_only","msg_id":"m1"}`},
+	} {
+		if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{
+			Epic: "session:e", Kind: InboxNarrator, By: "agy-01",
+			DedupeKey: fmt.Sprintf("k%d", i+1), Delivery: tc.token,
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		path := s.hubInboxDeliveryPath(hub, tc.token)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.HubInboxDelivery(hub, tc.token); err == nil || ok {
+			t.Errorf("%s: HubInboxDelivery = ok:%v err:%v, want ok:false and non-nil error", tc.token, ok, err)
+		}
+		if err := s.ClearHubInboxAttempt(hub, tc.token); err == nil {
+			t.Errorf("%s: ClearHubInboxAttempt succeeded on invalid sidecar, want error", tc.token)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: invalid sidecar was removed by ClearHubInboxAttempt: %v", tc.token, err)
+		}
+	}
+	// A genuinely absent sidecar stays DeliveryPending with nil error.
+	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{
+		Epic: "session:e", Kind: InboxNarrator, By: "agy-01",
+		DedupeKey: "k-absent", Delivery: "tok-absent",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.HubInboxDelivery(hub, "tok-absent"); err != nil || ok {
+		t.Fatalf("tok-absent: HubInboxDelivery = ok:%v err:%v, want ok:false err:nil", ok, err)
+	}
+	got, err := s.HubInbox(hub)
+	if err != nil || len(got) != 6 {
+		t.Fatalf("HubInbox: %+v %v", got, err)
+	}
+	for i := 0; i < 5; i++ {
+		if got[i].DeliveryState != DeliveryUncertain {
+			t.Errorf("entry %d (%s): DeliveryState = %q, want %q", i, got[i].Delivery, got[i].DeliveryState, DeliveryUncertain)
+		}
+	}
+	if got[5].DeliveryState != DeliveryPending {
+		t.Errorf("tok-absent: DeliveryState = %q, want %q", got[5].DeliveryState, DeliveryPending)
 	}
 }
