@@ -93,6 +93,9 @@ type Env struct {
 	// Ancestors is the calling process and its ancestors, nearest first; nil
 	// reads them from the OS.
 	Ancestors func() ([]proc, error)
+	// FenceDir is the consult fence registry (consult_registry.go); ""
+	// is the fixed per-user directory, which no environment variable moves.
+	FenceDir string
 	// ClaudeDir is Claude Code's configuration directory, where its
 	// supervisor lists background sessions; "" knows of none.
 	ClaudeDir string

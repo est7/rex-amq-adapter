@@ -9,19 +9,23 @@ import (
 	"slices"
 	"syscall"
 
+	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 // The pre-adoption fence. A consult's tab runs the adapter's bootstrap
 // (`rex-amq-adapter __internal consult-exec <receipt> -- <harness argv>`),
 // which records its own process (pid and start time) on the launch receipt
-// and then executes the harness in place: the harness is that same process,
-// so nothing stays resident. From then on, every process descending from it
-// is the consult's, however its environment was rewritten (`env -i`
-// included): GuardOperator and the human-only gate refuse one before its
-// adoption, after a refused adoption, and after it, until the receipt is
-// closed. Its adoption is authenticated by the same ancestry.
+// and in the fence registry (consult_registry.go), then executes the
+// harness in place: the harness is that same process, so nothing stays
+// resident. From then on, every process descending from it is the
+// consult's, however its environment was rewritten (`env -i`, another
+// REX_AMQ_ADAPTER_HOME): GuardOperator and the human-only gate refuse one
+// before its adoption, after a refused adoption, after it, and after its
+// consult closed, while that process lives. Its adoption is authenticated
+// by the same ancestry against the receipt.
 
 // ConsultEnv names the launch receipt a consult's process runs under. It is
 // only a pointer: what admits the consultant is the bootstrap's process
@@ -53,7 +57,7 @@ func (e Env) ConsultExec(ctx context.Context, id string, argv []string) error {
 // a receipt bound already, closed, or unknown refuses, so no second process
 // takes over a launch.
 func (e Env) bindConsultProcess(ctx context.Context, id string, pid int) error {
-	unlock, err := e.Store.LockLifecycle(ctx)
+	unlock, err := e.Store.LockConsult(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -74,25 +78,11 @@ func (e Env) bindConsultProcess(ctx context.Context, id string, pid int) error {
 		return fmt.Errorf("read the start time of pid %d: %w", pid, err)
 	}
 	r.Process = store.Incarnation{PID: pid, StartTime: start}
+	// The fence first: a process the registry does not name is the user's.
+	if err := e.registerFence(id, r.Process); err != nil {
+		return fmt.Errorf("record the consult's process in the fence registry: %w", err)
+	}
 	return e.Store.PutConsult(r)
-}
-
-// consultAncestor is the open consult whose bootstrap process is among
-// ancestors (this process first), when there is one.
-func (e Env) consultAncestor(ancestors []proc) (store.ConsultReceipt, bool, error) {
-	rs, err := e.Store.Consults()
-	if err != nil {
-		return store.ConsultReceipt{}, false, err
-	}
-	for _, r := range rs {
-		if !r.Open() || r.Process.PID <= 1 {
-			continue
-		}
-		if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == r.Process.PID }) && sameStartStrict(r.Process) {
-			return r, true, nil
-		}
-	}
-	return store.ConsultReceipt{}, false, nil
 }
 
 // sameStartStrict reports whether inc's process still runs as the one
@@ -103,32 +93,41 @@ func sameStartStrict(inc store.Incarnation) bool {
 	return err == nil && st == inc.StartTime
 }
 
-// fenceConsult refuses a command whose process descends from an open
-// consult's bootstrap: guard_denied (exit 6), before anything else is read.
+// fenceConsult refuses a command whose process descends from a consult's
+// bootstrap, as the fence registry records it: guard_denied (exit 6),
+// before anything else is read. A registry or an ancestry that cannot be
+// read is refused too: nothing then tells the command is no consult's.
 func (e Env) fenceConsult() error {
 	ancestors, err := e.ancestors()
 	if err != nil {
-		return fmt.Errorf("tell which agent runs this command: %w", err)
+		return consultFenceRefused("this command's process ancestry cannot be read (%v), so nothing tells it runs in no consult", err)
 	}
-	r, ok, err := e.consultAncestor(ancestors)
-	if err != nil || !ok {
-		return err
+	f, ok, err := e.fencedAncestor(ancestors)
+	if err != nil {
+		return consultFenceRefused("%v", err)
 	}
-	return fault.New(fault.GuardDenied, "%s: this command runs in consult %s's process (block %s), which never acts as the Operator or the user", ErrRefused, r.Name, r.Block).
+	if !ok {
+		return nil
+	}
+	return consultFenceRefused("this command runs in consult %s's process (pid %d), which never acts as the Operator or the user", f.Receipt, f.Process.PID)
+}
+
+func consultFenceRefused(format string, a ...any) error {
+	return fault.New(fault.GuardDenied, "%s: "+format, append([]any{ErrRefused}, a...)...).
 		WithCause(ErrRefused).With("reason", GuardConsult).
 		WithHint("a consultant answers in its pane and mails its Hub's personal agents; the user or a personal agent runs this command")
 }
 
-// consultOfAdoption is the open receipt an adopting hook's process belongs
-// to: the one its ancestry names, in session. ok is false for a hook of no
-// consult; a hook whose environment names a receipt its ancestry does not
-// is refused (ErrConsultForged), never adopted otherwise.
-//
-// An ancestry that cannot be read proves nothing: with a token the hook is
-// refused (fail closed), without one it is admitted as it would be with no
-// consult at all; its tab's label (consultant | ...) still keeps it from
-// becoming a personal agent.
-func (e Env) consultOfAdoption(token, session string) (store.ConsultReceipt, bool, error) {
+// consultOfAdoption is the consult an adopting hook in blk on server belongs
+// to: the receipt of the fence entry its ancestry names, which must be
+// open, bound by Rex to that very block, window, session, and server, and
+// of the hook's harness. ok is false for a hook of no consult. A hook with
+// consult evidence that does not match (a token no ancestry confirms, a
+// receipt not bound, another block) is refused (ErrConsultForged), and
+// never adopted otherwise. An ancestry that cannot be read proves nothing:
+// with a token the hook is refused; without one it is treated as no
+// consult's, and its tab's label still keeps it from becoming personal.
+func (e Env) consultOfAdoption(token, server string, blk rex.Block, kind core.Kind) (store.ConsultReceipt, bool, error) {
 	ancestors, err := e.ancestors()
 	if err != nil {
 		if token != "" {
@@ -136,14 +135,25 @@ func (e Env) consultOfAdoption(token, session string) (store.ConsultReceipt, boo
 		}
 		return store.ConsultReceipt{}, false, nil
 	}
-	r, ok, err := e.consultAncestor(ancestors)
+	f, ok, err := e.fencedAncestor(ancestors)
 	if err != nil {
-		return store.ConsultReceipt{}, false, err
+		return store.ConsultReceipt{}, true, ErrConsultForged
+	}
+	if !ok {
+		if token != "" {
+			return store.ConsultReceipt{}, true, ErrConsultForged
+		}
+		return store.ConsultReceipt{}, false, nil
+	}
+	r, found, err := e.Store.Consult(f.Receipt)
+	if err != nil {
+		return r, true, err
 	}
 	switch {
-	case !ok && token == "":
-		return r, false, nil
-	case !ok || r.ID != token && token != "" || r.SessionID != session:
+	case !found, !r.Open(), !r.Bound(), r.Process != f.Process,
+		token != "" && token != r.ID,
+		r.Server != server, r.SessionID != blk.SessionID, r.Window != blk.WindowID, r.Block != blk.ID,
+		r.Harness != kind:
 		return r, true, ErrConsultForged
 	}
 	return r, true, nil

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,22 +43,37 @@ type ConsultReceipt struct {
 	// Opener is the personal agent that opened it; "" for an outside
 	// Operator (the user's shell, a Desktop agent).
 	Opener core.Handle `json:"opener,omitempty"`
-	// Window and Block are the tab Rex opened; both empty until its reply
-	// came. Unbound marks a launch whose reply was lost: the tab may exist,
-	// and the receipt can no longer tell which one, so it fails closed.
-	Window  string `json:"window,omitempty"`
-	Block   string `json:"block,omitempty"`
-	Unbound bool   `json:"unbound,omitempty"`
+	// State is how far the launch got: ConsultPending from the first write
+	// (before Rex is asked for the tab), ConsultBound once Rex's reply named
+	// Window and Block. A receipt that is pending when no open is running
+	// lost its reply: the tab may exist, and nothing can tell which, so it
+	// fails closed.
+	State  string `json:"state"`
+	Window string `json:"window,omitempty"`
+	Block  string `json:"block,omitempty"`
 	// Process is the launch's bootstrap process, recorded by the bootstrap
 	// itself before it executes the harness (the same process after exec).
 	Process Incarnation `json:"process,omitzero"`
-	// Handle is the consultant's AMQ handle once adopted.
-	Handle   core.Handle `json:"handle,omitempty"`
+	// Handle is the consultant's AMQ handle once adopted: written once by
+	// its adoption (PutConsultHandle), in a file of its own, so no receipt
+	// write races it.
+	Handle   core.Handle `json:"-"`
 	OpenedAt time.Time   `json:"opened_at"`
 	ClosedAt time.Time   `json:"closed_at,omitzero"`
 	// Closed says how it ended: ConsultClosed (consult close) or
 	// ConsultExited (its tab or harness went away on its own).
 	Closed string `json:"closed,omitempty"`
+}
+
+// How far a launch got (ConsultReceipt.State).
+const (
+	ConsultPending = "pending"
+	ConsultBound   = "bound"
+)
+
+// Bound reports whether Rex confirmed the consult's tab.
+func (r ConsultReceipt) Bound() bool {
+	return r.State == ConsultBound && r.Block != "" && r.Window != ""
 }
 
 // How a consult ended (ConsultReceipt.Closed).
@@ -82,11 +98,23 @@ func (s Store) opIndexPath(opID string) string {
 	return filepath.Join(s.P.consults(), "ops", hex.EncodeToString(sum[:16]))
 }
 
+// LockConsult serialises the transitions of one consult launch (open,
+// bind, close): the global lifecycle lock is never held across Rex calls.
+func (s Store) LockConsult(ctx context.Context, id string) (func(), error) {
+	return fsutil.Flock(ctx, filepath.Join(s.P.consults(), "locks", fileKey(id)+".lock"))
+}
+
+// LockConsultOp serialises opens that name one op id.
+func (s Store) LockConsultOp(ctx context.Context, opID string) (func(), error) {
+	sum := sha256.Sum256([]byte(opID))
+	return fsutil.Flock(ctx, filepath.Join(s.P.consults(), "locks", "op-"+hex.EncodeToString(sum[:16])+".lock"))
+}
+
 // PutConsult writes r whole: a reader sees the old receipt or the new one.
-// The caller holds LockLifecycle. An op id is indexed once, to the first
+// The caller holds the receipt's LockConsult. An op id is indexed once, to the first
 // receipt that named it.
 func (s Store) PutConsult(r ConsultReceipt) error {
-	if r.ID == "" || r.SessionID == "" {
+	if r.ID == "" || r.SessionID == "" || r.State == "" {
 		return errors.New("a consult receipt needs its id and its session")
 	}
 	b, err := json.Marshal(r)
@@ -107,6 +135,37 @@ func (s Store) PutConsult(r ConsultReceipt) error {
 	return fsutil.WriteAtomic(s.opIndexPath(r.OpID), []byte(r.ID))
 }
 
+func (s Store) consultHandlePath(id string) string {
+	return filepath.Join(s.P.consults(), fileKey(id)+".handle")
+}
+
+// PutConsultHandle records h as receipt id's consultant, once: a second
+// handle is refused.
+func (s Store) PutConsultHandle(id string, h core.Handle) error {
+	b, err := os.ReadFile(s.consultHandlePath(id))
+	switch {
+	case err == nil && core.Handle(b) == h:
+		return nil
+	case err == nil:
+		return fmt.Errorf("consult %s is already %s's", id, b)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	return fsutil.WriteAtomic(s.consultHandlePath(id), []byte(h))
+}
+
+func (s Store) withHandle(r ConsultReceipt) (ConsultReceipt, error) {
+	b, err := os.ReadFile(s.consultHandlePath(r.ID))
+	if err == nil {
+		r.Handle = core.Handle(b)
+		return r, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return r, nil
+	}
+	return r, err
+}
+
 // Consult reads the receipt id; ok is false when there is none.
 func (s Store) Consult(id string) (ConsultReceipt, bool, error) {
 	var r ConsultReceipt
@@ -123,7 +182,8 @@ func (s Store) Consult(id string) (ConsultReceipt, bool, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return r, false, fmt.Errorf("decode the consult receipt %s: %w", id, err)
 	}
-	return r, true, nil
+	r, err = s.withHandle(r)
+	return r, err == nil, err
 }
 
 // ConsultByOp reads the receipt op id names; ok is false when none does.
@@ -162,6 +222,9 @@ func (s Store) Consults() ([]ConsultReceipt, error) {
 		var r ConsultReceipt
 		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, fmt.Errorf("decode the consult receipt %s: %w", en.Name(), err)
+		}
+		if r, err = s.withHandle(r); err != nil {
+			return nil, err
 		}
 		out = append(out, r)
 	}

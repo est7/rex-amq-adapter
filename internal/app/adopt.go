@@ -349,7 +349,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	hubKey := core.HubKey("")
 	// A consult's process is admitted from its launch receipt alone, as its
 	// consultant, whatever its label says; the evidence is its ancestry.
-	consult, isConsult, err := e.consultOfAdoption(in.Consult, blk.SessionID)
+	consult, isConsult, err := e.consultOfAdoption(in.Consult, server, blk, kind)
 	switch {
 	case errors.Is(err, ErrConsultForged):
 		return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
@@ -463,9 +463,8 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	}
 	// The receipt names its consultant from now on: a replay reports it,
 	// and close finds it.
-	if isConsult && consult.Handle == "" {
-		consult.Handle = handle
-		if err := e.Store.PutConsult(consult); err != nil {
+	if isConsult {
+		if err := e.Store.PutConsultHandle(consult.ID, handle); err != nil {
 			return c, err
 		}
 	}

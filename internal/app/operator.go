@@ -368,6 +368,9 @@ func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 // OperatorGate is Env.OperatorGate on the default state directory. Like
 // HumanGate it needs no Rex or amq binary.
 func OperatorGate(getenv func(string) string, self bool) error {
+	if err := (Env{}).fenceConsult(); err != nil {
+		return err
+	}
 	paths, err := store.DefaultPaths()
 	if err != nil {
 		// No records to decide by (an `env -i` with no HOME): no caller can
