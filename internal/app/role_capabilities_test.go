@@ -19,7 +19,7 @@ import (
 // supervision, close-time unrest, permitted actions, and startup guidance.
 type roleOutcome struct {
 	// Host facts of a session with no policy and only this agent live.
-	hub, epic, conflictBesidePersonal bool
+	hub, epic, conflictBesidePersonal                                bool
 	autoPersonalBeside, personalAdmittedBeside, workerAdmittedBeside bool
 	// Roster and announcements.
 	listed, mate, departureMailed, departureHeard, leftNoteSent, leftNoteHeard bool
@@ -45,7 +45,7 @@ func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 		crewBriefed: true, errorPeer: true, standIn: true, holdsCrewClaim: true,
 		supervised: true, unrestCounted: true,
 		takesWorkerPlace: true,
-		mailsAnyone: true, peersPointer: true, matesTold: true,
+		mailsAnyone:      true, peersPointer: true, matesTold: true,
 	}
 	orchestrator := worker
 	orchestrator.retireRefused = true
