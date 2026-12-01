@@ -1,0 +1,141 @@
+---
+name: verify-adopt-lease
+description: >
+  Formally verify rex-amq-adapter Identity/Lease invariants (I1-I4), 3-phase
+  Adopt (Probe/Commit/Reconcile), arrival-gate Quarantine Fencing, read-only
+  Lead single-seat summon fencing, and exhaustive core.CanExchange gateway
+  policy rules. Use before or after changing internal/store/identity.go,
+  internal/app/adopt.go, internal/app/incumbent.go, internal/app/lifecycle.go,
+  internal/app/join.go, internal/app/gateway.go, internal/app/summon.go,
+  internal/app/lead.go, or internal/core/gateway.go.
+---
+
+# Verify Adopt, Lease, Quarantine Fencing, and Gateway Policy
+
+Run this skill whenever a change touches agent identity or lease persistence,
+3-phase adoption, role transitions (`join`), arrival-gate quarantine fencing,
+read-only lead single-seat summoning, or `core.CanExchange` gateway rules. It
+pairs three fast TLC model checks in `formal/adopt-lease-fencing/` with an
+exhaustive finite-domain Go test against the real `core.CanExchange`
+implementation.
+
+## Coverage and sync commit
+
+- **Sync commit**: `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`
+- **Check drift since last sync**:
+  ```bash
+  git diff 76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec..HEAD -- \
+    internal/store/identity.go \
+    internal/store/gateway.go \
+    internal/store/store.go \
+    internal/app/adopt.go \
+    internal/app/incumbent.go \
+    internal/app/lifecycle.go \
+    internal/app/discovery.go \
+    internal/app/join.go \
+    internal/app/gateway.go \
+    internal/app/summon.go \
+    internal/app/lead.go \
+    internal/core/gateway.go \
+    internal/core/hub.go \
+    internal/core/summon.go
+  ```
+
+| Verification target | Artifact | Covered Go files and functions |
+|---|---|---|
+| Identity/Lease (I1-I4) and 3-phase Adopt | `formal/adopt-lease-fencing/AdoptLease.tla` | `internal/store/identity.go` (`PutIdentity`, `AcquireLease`, `FinishAdoption`, `ReleaseLease`, `Moved`, `ForgetIdentity`, `Fence.moved`); `internal/app/adopt.go` (`Adopt`, `samePlacement`, `liveIn`, `probeAdoption`, `commitAdoption`, `reconcileAdoption`, `labelPane`, `stillCommitted`, `admitHeld`, `finishAdoption`); `internal/app/incumbent.go` (`resolveIdentity`, `heldElsewhere`, `holderGone`); `internal/app/lifecycle.go` (`releaseBound`, `sameBinding`, `sameLease`); `internal/app/discovery.go` (`followMoves`) |
+| Arrival-gate Quarantine Fencing | `formal/adopt-lease-fencing/QuarantineFencing.tla` | `internal/app/gateway.go` (`gatewayEndpoint`, `judge`, `admit`, `quarantineFenced`, `placedAsRead`, `post`); `internal/app/adopt.go` (`samePlacement`, `commitAdoption` role transition); `internal/app/join.go` (`Join`, `takeRole`); `internal/store/identity.go` (`AcquireLease`, `ReleaseLease`, `Moved`); `internal/store/gateway.go` (`PrepareQuarantine`, `DropQuarantineReason`, `MoveToQuarantine`) |
+| Read-only Lead single-seat summon | `formal/adopt-lease-fencing/LeadSingleSeat.tla` | `internal/app/summon.go` (`Summon`, `seatClaim`, `seatTaken`, `leadSeats`, `reserve`, `dropToken`, `resume`, `launchLocked`, `start`); `internal/app/lead.go` (`leadRule.holds`, `sessionLead`, `claimLead`); `internal/core/summon.go` (`GuardSummon`); `internal/store/store.go` (`PutSummon`, `DeleteSummon`, `PendingSummons`, `PendingSummonsFor`); `internal/app/adopt.go` (`commitAdoption` atomic token consumption) |
+| Gateway policy (`CanExchange`) | `internal/core/gateway_exhaustive_test.go` (`TestCanExchangeExhaustive`) | `internal/core/gateway.go` (`CanExchange`, `personalPeers`, `personal`); `internal/core/hub.go` (`LinkMatchesPersonal`) |
+
+## Properties checked and harms prevented
+
+### 1. Identity/Lease (I1-I4) and 3-phase Adopt (`AdoptLease.tla`)
+
+- **I1 unique session ownership (`I1_UniqueSessionPerKind`)**: No two handles of the same harness kind hold the same conversation session ID. *Harm prevented*: two handles claiming one conversation and splitting mail or wakers.
+- **I2 single lease with backing identity (`I2_NoOrphanLease`)**: Each handle holds at most one lease, and every live lease has a persisted identity. *Harm prevented*: orphan leases that break `agents()` listing and leak active wakers.
+- **I3 single live lease per block (`I3_AtMostOneLiveLeasePerBlock`)**: A Rex block on one server has at most one live lease at a time. *Harm prevented*: two agents claiming the same pane and receiving each other's doorbells.
+- **I4 monotonic epoch CAS release (`I4_EpochMonotonicAndSafeRelease`)**: Lease epochs strictly increase past the last archived placement, and a stale-epoch or stale-conversation `SessionEnd` never releases a newer binding (including after `/clear`). *Harm prevented*: a late exit hook parking a newly resumed process or a `/clear` conversation.
+- **Incumbent wins (`IncumbentWins`)**: A second pane resuming an already-live conversation never steals the handle while the incumbent process is alive. *Harm prevented*: hijacking an active pane's handle and mailbox.
+- **Stale probe fencing (`StaleProbeNeverEvictsNewerOccupant`)**: A Commit whose pre-lock Probe observed an outdated block occupant or placement retries instead of evicting the newer agent. *Harm prevented*: a slow hook silently evicting a freshly adopted agent.
+- **Superseded reconcile safety and conditional label convergence (`SupersededNeverStartsLabelWrite`, `SupersededNeverFinishesAdoption`, `PaneLabelMatchesLiveAdopted`)**: `labelPane` holds `LockPane(block)` (not `LockLifecycle`), so a replacement can commit while an older `RenameBlock` RPC is in flight and that older RPC can still complete late (`TestAReplacementRelabelsAPaneASupersededAdoptionWroteLate`). In addition, Rex `RenameBlock` errors (`Adoption.LabelErr`, `internal/app/adopt.go:31-33,494,552-568`) are nonfatal by design, so an adoption can finish with the previous handle still displayed if its own `RenameBlock` fails. The model splits `ReconcileLabelStart`, `ReconcileLabelDone` (success), and `ReconcileLabelFail` (nonfatal `LabelErr`) to prove three guarantees: (1) a superseded reconcile never *starts* a `RenameBlock` RPC after losing `sameBinding`; (2) a superseded reconcile never clears `Adopting` or reports adopted in `finishAdoption`, regardless of rename outcome; and (3) `LockPane` is always released on settlement and, under the explicit assumption that the live replacement's `RenameBlock` succeeds (`LabelErr == nil`), `LockPane` serializes it after any in-flight late write so the settled pane label converges to the live replacement. *Harm prevented*: a late write surviving a successful replacement rename, leaked pane locks, or dead adoptions announcing themselves.
+- **Move fencing (`MovedAdoptionNeverFinishesStale`)**: An adoption whose block moved to another Rex session during Reconcile retries from Probe rather than marking adopted under the stale placement. *Harm prevented*: mismatched session/fence metadata after `followMoves`.
+
+### 2. Quarantine Fencing (`QuarantineFencing.tla`)
+
+- **No wrongful quarantine (`NoWrongfulQuarantine`)**: The arrival gate never permanently quarantines a readable message that `core.CanExchange` allows for the reader's live endpoint under `LockLifecycle`. *Harm prevented*: irreversible silent loss of legitimate mail (such as an Epic narrator's `OpControl` directive or same-Hub personal mail) with no receipt.
+- **Move and replacement fencing (`NoQuarantineAfterMoveOrReplace`)**: If the reader moved sessions, departed, or changed lease epoch before `LockLifecycle`, `quarantineFenced` aborts with `errReaderMoved` instead of quarantining. *Harm prevented*: quarantining a message against a stale placement snapshot.
+- **Reason-file integrity (`NoQuarantineWithoutReason`, `NoOrphanReasonAfterAbortOrKeep`)**: `MoveToQuarantine` only renames the message file and preserves `reasonFile`, so every quarantined message independently requires `PrepareQuarantine` to have written its `.json` reason file beforehand, and an aborted or kept gate removes its prepared reason file. *Harm prevented*: unexplained quarantines or stale orphan reason files.
+
+### 3. Read-only Lead single-seat summon (`LeadSingleSeat.tla`)
+
+- **Single pending role seat (`AtMostOnePendingRoleSeat`)**: At most one role-based single-seat launch is pending for the lead's read-only role at a time. *Harm prevented*: retries or concurrent summons opening duplicate panes for one seat.
+- **Handle-resume visibility (`NoRoleSeatWhileHandleResumePending`)**: A lead single-seat role summon never reserves while a handle-based resume of any agent of that role is pending. *Harm prevented*: a role summon double-resuming a seat already being resumed by handle.
+- **Concurrent claim mutual exclusion (`AtMostOneWinnerFromConcurrentRace`)**: Two overlapping lead single-seat summons planned from the same live-seat snapshot never both win a reservation, even if the winner launches and adopts before the loser acquires `LockLifecycle`. *Harm prevented*: two racing single-seat requests both launching panes.
+- **No mail on refused resume (`RefusedLeadResumeNeverMails`)**: A lead single-seat resume refused by `seatTaken` never mails the departed seat. *Harm prevented*: duplicate prompts stacking in a departed seat's inbox on refused retries.
+- **Lead self-harness guard (`LeadOwnHarnessNeverDuplicated`)**: The lead never launches or resumes its own harness in its own directory. *Harm prevented*: seating a duplicate copy of the lead's own harness beside it.
+- **Depth-1 cycle guard (`DepthOneSeatNeverSummonsOwnRole`)**: A summoned depth-1 read-only seat never bypasses `GuardSummon`'s cycle check for its own role. *Harm prevented*: runaway recursive spawning of peer seats.
+- **Launch-before-adoption causality (`NoAdoptionBeforeLaunch`)**: A reservation token cannot be consumed and a brand-new seat cannot adopt until its pane launch has actually started with `REX_AMQ_SUMMON=token`. *Harm prevented*: modeling impossible pre-launch adoptions that hide reservation-drop races.
+- **Session cap (`SummonCapRespected`)**: Live non-stealth seats plus pending launches never exceed `SummonCap`. *Harm prevented*: over-subscribing a Rex session past its agent cap.
+
+### 4. Exhaustive gateway policy (`TestCanExchangeExhaustive`)
+
+Checks independent positive and negative policy obligations across a finite equivalence-class domain of handles (self vs distinct), roles (`""`, `implementer`, `orchestrator`, `personal`, `narrator`), placements (unplaced, server-only, session-only, two sessions on one server, second server with same session ID), `Lead`, `Hub`, `OpKind` (`OpSend`, `OpReply`, `OpControl`, `OpNotify`, `OpOperatorRelay`), `ControlRequestID`, `System`, `Unverified`, `Addressed` (`nil`, exact match, placement-matching snapshot with drifted historical `Handle`/`Role`/`Lead`/`Hub`, and Server/SessionID/Generation mismatches), and link sets (empty, Hub-keyed, session-keyed, mixed, unplaced-personal link), plus a focused precedence table for overlapping boundary reasons:
+
+- **Addressed fence dominance and placement-only sensitivity**: Any `Server`, `SessionID`, or `Generation` mismatch always denies with `ReasonFenced`; matching placement with drifted historical `Handle`/`Role`/`Lead`/`Hub` preserves the live policy decision.
+- **Unverified fail-closed**: Unverified mail to `personal` or `narrator` always denies with `ReasonUnverified`; non-stealth recipients are unaffected by `Unverified`.
+- **Cross-Epic isolation**: Placed non-personal agents in distinct `(Server, SessionID)` sessions never exchange mail.
+- **Narrator OpControl-only restriction**: Narrators only send `OpControl` with a non-empty `ControlRequestID` to their Epic's orchestrator or `Lead`, or mail a linked personal agent; they accept only `OpOperatorRelay`, self, linked personal, or same-Epic non-narrator system mail.
+- **Personal peer boundaries**: Distinct personal agents exchange only verified, non-system `OpSend`/`OpReply` when both are placed in the same session or same non-empty `Hub`.
+
+## How to run
+
+1. Run all three TLA+ models with TLC (finishes in ~5 seconds and leaves the worktree clean):
+   ```bash
+   ./formal/adopt-lease-fencing/check.sh
+   ```
+   To check a subset of models, pass module names as arguments:
+   ```bash
+   ./formal/adopt-lease-fencing/check.sh AdoptLease LeadSingleSeat
+   ```
+   `check.sh` resolves `JAVA_BIN` and `TLA2TOOLS_JAR` from the environment or standard host paths and cleans up TLC metadata in a temp directory on exit.
+
+2. Run the exhaustive gateway policy test with the Go race detector:
+   ```bash
+   go test -race -v ./internal/core -run TestCanExchangeExhaustive
+   ```
+
+3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
+
+## Status at sync commit `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`
+
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); see `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
+
+## Bounds, assumptions, and out of scope
+
+- **Bounds**:
+  - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 concurrent adopters (up to 3 probe attempts), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 `Store.Moved` and 1 `Depart` snapshot (`321,730` distinct states).
+  - `QuarantineFencing.tla`: 1 reader agent, 1 narrator `OpControl` message addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`260` distinct states).
+  - `LeadSingleSeat.tla`: 1 read-only lead (`claude`, depth 0), 1 departed seat (`codex`, depth 1), 2 concurrent role summoners, 1 concurrent handle-based resume, explicit launch-before-adoption causality, 1 depth-1 seat summon attempt, `SummonCap = 3` (`302` distinct states; production `core.SummonCap = 6`).
+  - `TestCanExchangeExhaustive`: finite equivalence-class domain (`16,727,040` evaluations across 5 link sets, including drifted `Addressed` metadata).
+- **Assumptions**:
+  - Atomic single-file writes (`fsutil.WriteAtomic`) and mutual exclusion under `LockLifecycle`, `LockHandle`, and `LockPane`.
+  - Non-expired summon reservations inside `LeadSingleSeat.tla` (expiration after `store.PendingSummonFor = 2m` is an explicit design escape hatch, not a race violation).
+- **Out of scope**:
+  - Process crash mid-write between `PutIdentity` and `os.Remove(leasePath)` or between `PutIdentity` and `AcquireLease`.
+  - `flock` deadlock freedom across locks (covered separately by lock-order verification).
+  - External OS filesystem tampering by other processes of the same UNIX user (gateway is not a sandbox).
+  - Multi-server `ServerInstance` restart IDs, `amq` waker supervision, and background Claude job pane matching (`showsJobWith`).
+
+## Interpreting failures and keeping in step with code
+
+1. **Telling a real bug from a modeling error**:
+   - Inspect any TLC failure with `/statechart` to get the shortest step sequence in plain English.
+   - Replay that exact sequence step-by-step against the real Go code in a targeted test.
+   - If the Go code reproduces the violation, it is a real product bug: record it in `formal/adopt-lease-fencing/FINDINGS.md` and fix the Go code (never weaken the invariant).
+   - If the Go code prevents one of the trace's steps via a real lock or guard the spec omitted, tighten the spec to match the Go code and re-run `./formal/adopt-lease-fencing/check.sh`.
+2. **When an intended code change modifies covered files**:
+   - Update the matching TLA+ spec(s) (and `.view.mjs` / `TestCanExchangeExhaustive` if policy or protocol steps changed) so every indivisible TLA+ action still corresponds 1-to-1 to a real Go step.
+   - Re-run `./formal/adopt-lease-fencing/check.sh`, `go test -race -v ./internal/core -run TestCanExchangeExhaustive`, and `/statechart`.
+   - Advance the **Sync commit** SHA in this file and the spec headers **only after** confirming every model and test accurately describes the new commit.
+   - If several changes landed without rechecking, use `/maintain-formal-verification-skill` to bring the models and sync commit back in line.
