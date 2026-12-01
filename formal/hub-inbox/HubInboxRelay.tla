@@ -4,12 +4,12 @@
  * --op-id crash-recovery protocol for both narrator-to-personal mail and
  * Operator-to-narrator relay.
  *
- * Sync commit: f7382c1505acc9a7f3ee5de73959371fe91d3a10
+ * Sync commit: 7f1a99d94224f9fbe102ed1ece5491334226d271
  *
  * Covered source files and functions:
  *   - internal/store/hubinbox.go:
- *       AppendHubInbox, LockHubInboxOp, HubInbox, HubInboxDelivery,
- *       PutHubInboxDelivery, ClearHubInboxAttempt
+ *       AppendHubInbox, LockHubInboxOp, HubInbox, normalizeHubInboxDelivery,
+ *       HubInboxDelivery, PutHubInboxDelivery, ClearHubInboxAttempt
  *   - internal/app/hubinbox.go:
  *       narratorOpKey, keepNarratorMail, narratorRetry, noteNarratorAttempt,
  *       clearNarratorAttempt, noteNarratorDelivery, findDeliveredByToken
@@ -72,7 +72,7 @@ VARIABLES
     callerPc,               \* CallerPcs: active caller holding LockHubInboxOp (or "idle")
     callerTarget,           \* "none" | Targets: recipient chosen before LockHubInboxOp
     reconcileOutcome,       \* ReconcileOutcomes: per-retry mailbox scan outcome
-    retryObsSidecar,        \* "none" | "absent" | "attempted": sidecar observed by retry
+    retryObsSidecar,        \* "none" | "absent" | "attempted" | "uncertain": sidecar observed by retry
     retryTrueSidecar,       \* "none" | SidecarStates: true on-disk sidecar when retry ran
     retrySidecarCorrupt,    \* BOOLEAN: whether retry hit sidecarErr != nil
     attemptIsRetry,         \* BOOLEAN: current delivery attempt originated from retry
@@ -125,11 +125,11 @@ Init ==
     /\ everSettledDelivered = FALSE
 
 (* Helper: what Store.HubInbox / Store.HubInboxDelivery observe on read.
- * Maps to internal/store/hubinbox.go:245-279 and internal/app/hubsend.go:156:
- * when readJSON fails (sidecarCorrupt), Store.HubInbox sets DeliveryPending
- * and HubInboxDelivery returns zero value + err. *)
+ * Maps to internal/store/hubinbox.go:246-268, 296-342 and internal/app/hubsend.go:156:
+ * when readJSON or normalizeHubInboxDelivery fails (sidecarCorrupt),
+ * Store.HubInbox marks DeliveryUncertain and HubInboxDelivery returns err != nil. *)
 ObservedSidecar ==
-    IF sidecarCorrupt THEN "absent" ELSE sidecar
+    IF sidecarCorrupt THEN "uncertain" ELSE sidecar
 
 ObservedAttempted ==
     IF sidecarCorrupt THEN "none" ELSE sidecarAttemptedTarget
@@ -529,13 +529,13 @@ RetryReplaySettled ==
         everSettledHubOnly, everSettledDelivered
        >>
 
-(* 15b. Retry mailbox reconciliation step (findDeliveredByToken at hubinbox.go:271,
- * relayedAlready at hubsend.go:165): records observed sidecar, true on-disk
+(* 15b. Retry mailbox reconciliation step (findDeliveredByToken at hubinbox.go:281,
+ * relayedAlready at hubsend.go:170): records observed sidecar, true on-disk
  * sidecar, sidecarErr state, and mailbox scan outcome before deciding. *)
 RetryReconcileFound ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
-    /\ ObservedSidecar \in {"absent", "attempted"}
+    /\ ObservedSidecar \in {"absent", "attempted", "uncertain"}
     /\ RetryTokenPresent
     /\ callerPc' = "retry_reconciled"
     /\ reconcileOutcome' = "found"
@@ -554,7 +554,7 @@ RetryReconcileFound ==
 RetryReconcileUncertain ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
-    /\ ObservedSidecar \in {"absent", "attempted"}
+    /\ ObservedSidecar \in {"absent", "attempted", "uncertain"}
     /\ callerPc' = "retry_reconciled"
     /\ reconcileOutcome' = "uncertain"
     /\ retryObsSidecar' = ObservedSidecar
@@ -572,7 +572,7 @@ RetryReconcileUncertain ==
 RetryReconcileCleanNegative ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
-    /\ ObservedSidecar \in {"absent", "attempted"}
+    /\ ObservedSidecar \in {"absent", "attempted", "uncertain"}
     /\ ~RetryTokenPresent
     /\ callerPc' = "retry_reconciled"
     /\ reconcileOutcome' = "clean_negative"
@@ -621,7 +621,7 @@ RetryRefuseUncertain ==
        >>
 
 (* 16c. Retry decision: clean negative, but observed DeliveryAttempted ->
- * refuse auto-resend (hubinbox.go:301-306, hubsend.go:176-179). *)
+ * refuse auto-resend (hubinbox.go:311-316, hubsend.go:181-184). *)
 RetryRefuseAttempted ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
@@ -636,14 +636,31 @@ RetryRefuseAttempted ==
         everSettledDelivered
        >>
 
-(* 16d. Retry decision: clean negative and observed sidecar absent -> proceed
- * to live AMQ delivery. TRUE TO CODE: neither hubinbox.go:301 nor hubsend.go:176
- * checks sidecarErr != nil, so when retrySidecarCorrupt = TRUE, retryObsSidecar
- * is "absent" and this branch proceeds! *)
+(* 16d. Retry decision: clean negative, but sidecar read returned sidecarErr != nil
+ * / DeliveryUncertain -> fail closed and refuse auto-resend
+ * (store/hubinbox.go:248-249, 327-342, hubinbox.go:311-316, hubsend.go:156, 181-184). *)
+RetryRefuseSidecarError ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "clean_negative"
+    /\ (retryObsSidecar = "uncertain" \/ retrySidecarCorrupt)
+    /\ callerPc' = "idle"
+    /\ callerTarget' = "none"
+    /\ ResetRetryCtx
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
+       >>
+
+(* 16e. Retry decision: clean negative, readable sidecar genuinely absent
+ * (sidecarErr == nil, DeliveryPending) -> proceed to live AMQ delivery
+ * (hubinbox.go:311-317, hubsend.go:181-186). *)
 RetryAllowPendingLive ==
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
     /\ retryObsSidecar = "absent"
+    /\ ~retrySidecarCorrupt
     /\ callerPc' = "ready_to_attempt"
     /\ callerTarget' = currentTarget
     /\ KeepRetryCtx
@@ -654,13 +671,14 @@ RetryAllowPendingLive ==
         everSettledDelivered
        >>
 
-(* 16e. Narrator retry decision: clean negative, observed sidecar absent, and
- * no live personal agent -> settle Hub-only. *)
+(* 16f. Narrator retry decision: clean negative, readable sidecar genuinely
+ * absent, and no live personal agent -> settle Hub-only. *)
 RetryAllowPendingHubOnly ==
     /\ Channel = "narrator"
     /\ callerPc = "retry_reconciled"
     /\ reconcileOutcome = "clean_negative"
     /\ retryObsSidecar = "absent"
+    /\ ~retrySidecarCorrupt
     /\ callerPc' = "ready_hub_only"
     /\ callerTarget' = "none"
     /\ KeepRetryCtx
@@ -709,6 +727,7 @@ Next ==
     \/ RetryRecoverFromMailbox
     \/ RetryRefuseUncertain
     \/ RetryRefuseAttempted
+    \/ RetryRefuseSidecarError
     \/ RetryAllowPendingLive
     \/ RetryAllowPendingHubOnly
     \/ Done
@@ -729,7 +748,7 @@ TypeOK ==
     /\ callerPc \in CallerPcs
     /\ callerTarget \in {"none"} \cup Targets
     /\ reconcileOutcome \in ReconcileOutcomes
-    /\ retryObsSidecar \in {"none", "absent", "attempted"}
+    /\ retryObsSidecar \in {"none", "absent", "attempted", "uncertain"}
     /\ retryTrueSidecar \in {"none"} \cup SidecarStates
     /\ retrySidecarCorrupt \in BOOLEAN
     /\ attemptIsRetry \in BOOLEAN

@@ -174,6 +174,8 @@ export const step = (action, from, to) => {
       return "retry refuses uncertain mailbox";
     case "RetryRefuseAttempted":
       return "retry refuses unresolved attempt";
+    case "RetryRefuseSidecarError":
+      return "retry refuses unreadable sidecar";
     case "RetryAllowPendingLive":
       return "retry proceeds to AMQ send";
     case "RetryAllowPendingHubOnly":

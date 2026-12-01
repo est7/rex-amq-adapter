@@ -33,6 +33,15 @@ export const state = (v) => {
       ? "AMQ landed on live target"
       : "AMQ landed on departed target";
   }
+  if (
+    v.sendPc === "failover_scan" ||
+    v.sendPc === "failover_select" ||
+    v.sendPc === "failover_posting" ||
+    v.sendPc === "failover_record" ||
+    v.sendPc === "failover_recheck"
+  ) {
+    return "Post-send failover in progress";
+  }
   // sendPc === "done"
   if (v.target === "hub") return "Settled Hub-only";
   if (anyRead) return "Read by personal agent";
@@ -65,7 +74,17 @@ export const group = (v) => {
     return "Stranded";
   }
   if (v.sendPc === "done" || v.sendPc === "refused") return "Delivered";
-  if (v.sendPc === "posting" || v.sendPc === "post_done") return "MidDelivery";
+  if (
+    v.sendPc === "posting" ||
+    v.sendPc === "post_done" ||
+    v.sendPc === "failover_scan" ||
+    v.sendPc === "failover_select" ||
+    v.sendPc === "failover_posting" ||
+    v.sendPc === "failover_record" ||
+    v.sendPc === "failover_recheck"
+  ) {
+    return "MidDelivery";
+  }
   return "Routing";
 };
 
@@ -97,17 +116,36 @@ export const step = (action, from, to) => {
     case "AMQPostDeliver":
       return "AMQ writes target inbox";
     case "FinishNarratorPost":
-      return "repair wakers and finish send";
+      return to.sendPc === "failover_scan"
+        ? "post-send detects departed target"
+        : "repair wakers and finish send";
+    case "PostFailoverScan":
+      return "post-send failover snapshots unread mail";
+    case "PostFailoverLockSelect":
+      return "post-send failover locks message and selects live peer";
+    case "PostFailoverAMQWrite":
+      return "post-send failover writes copy to live peer";
+    case "PostFailoverPutRecord":
+      return "post-send failover records redelivery";
+    case "PostFailoverRecheck":
+      return to.sendPc === "failover_select"
+        ? "post-send failover target departed (chain hop)"
+        : "post-send failover target confirmed live";
     case "PersonalDepart":
       return "personal agent departs";
     case "FinishDepScan":
       return "departure snapshots unread mail";
     case "FinishDepLockSelect":
+    case "RedelHopLockSelect":
       return "departure locks message and selects live peer";
     case "RedelAMQWrite":
+    case "RedelHopAMQWrite":
       return "departure writes failover copy";
     case "RedelPutRecord":
+    case "RedelHopPutRecord":
       return "record redelivery";
+    case "RedelRecheck":
+      return "recheck failover target liveness";
     case "StoreFinishDeparture":
       return "check binding and finish departure";
     case "AdoptPersonal":
@@ -117,11 +155,16 @@ export const step = (action, from, to) => {
     case "AdoptSweepScan":
       return "adoption snapshots departed peer unread mail";
     case "AdoptSweepLockSelect":
+    case "AdoptSweepHopLockSelect":
       return "adoption locks message and selects live peer";
     case "AdoptSweepAMQWrite":
+    case "AdoptSweepHopAMQWrite":
       return "adoption writes failover copy";
     case "AdoptSweepPutRecord":
+    case "AdoptSweepHopPutRecord":
       return "adoption records redelivery";
+    case "AdoptSweepRecheck":
+      return "adoption rechecks failover target liveness";
     case "PersonalRead":
       return "live personal agent reads mail";
     case "Done":

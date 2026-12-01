@@ -15,18 +15,18 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
+- **Sync commit:** `7f1a99d94224f9fbe102ed1ece5491334226d271`
 - **Covered files and functions:**
-  - `internal/store/hubinbox.go`: `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
-  - `internal/app/hubinbox.go`: `narratorOpKey`, `keepNarratorMail`, `narratorRetry`, `noteNarratorAttempt`, `clearNarratorAttempt`, `noteNarratorDelivery`, `findDeliveredByToken`
+  - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
+  - `internal/app/hubinbox.go`: `narratorOpKey`, `keepNarratorMail`, `narratorRetry`, `noteNarratorAttempt`, `clearNarratorAttempt`, `noteNarratorDelivery`, `findDeliveredByToken`, `hubInbox`
   - `internal/app/hubsend.go`: `SendToNarrator`, `relayedAlready`
-  - `internal/app/route.go`: `routeNarratorMail`, `livePersonal`, `mostRecentPersonal`, `redeliverFrom`, `redeliverOne`, `redeliverPending`
-  - Orchestrating callers modeled at their Go concurrency boundaries: `internal/app/managed.go` (`managed.post` pre-append `admits`, `keepNarratorMail`, `Env.post`, `repairWakers`, `noteNarratorDelivery`), `internal/app/gateway.go` (`gatewayEndpoint`, `admits`, `Env.post`, `checkedRecipients`), `internal/core/hub.go` (`LinkMatchesPersonal`), `internal/app/lifecycle.go` (`park`, `finishDeparture`, `collectOne`), `internal/app/adopt.go` (`Adopt` -> `redeliverPending`)
+  - `internal/app/route.go`: `routeNarratorMail`, `livePersonal`, `mostRecentPersonal`, `redeliverFrom`, `redeliverFromTargets`, `redeliverOne`, `redeliverOneStep`, `redeliverPending`
+  - Orchestrating callers modeled at their Go concurrency boundaries: `internal/app/managed.go` (`managed.post` pre-append `admits`, `keepNarratorMail`, `Env.post`, `repairWakers`, `noteNarratorDelivery`, `failoverDepartedPersonal`), `internal/app/gateway.go` (`gatewayEndpoint`, `admits`, `Env.post`, `checkedRecipients`), `internal/core/hub.go` (`LinkMatchesPersonal`), `internal/app/lifecycle.go` (`park`, `finishDeparture`, `collectOne`), `internal/app/adopt.go` (`Adopt` -> `redeliverPending`)
 
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat f7382c1505acc9a7f3ee5de73959371fe91d3a10..HEAD -- \
+git diff --stat 7f1a99d94224f9fbe102ed1ece5491334226d271..HEAD -- \
   internal/store/hubinbox.go internal/app/hubinbox.go internal/app/hubsend.go \
   internal/app/route.go internal/app/managed.go internal/app/gateway.go \
   internal/app/lifecycle.go internal/app/adopt.go internal/core/hub.go
@@ -40,7 +40,7 @@ If any covered file changed, update `formal/hub-inbox/*.tla` to match the new in
 | --- | --- | --- | --- |
 | `NoSilentDropOnAcceptedWrite` | `HubInboxRelay.tla` | Once `AppendHubInbox` syncs a line and returns accepted, the entry stays readable in `inbox.jsonl` across torn-line crashes, repairs, and AMQ failures. | An accepted hand-back, narrator update, or operator directive vanishes from the Hub inbox. |
 | `UniqueRequestHashPerOpScope` | `HubInboxRelay.tla` | One `(Hub, Epic, opID)` (narrator) or `(Hub, "operator", opID)` (operator) binds to at most one immutable normalized request; conflicting reuse is refused. | Reusing an `--op-id` silently overwrites an earlier message or delivers a different payload under the old key. |
-| `NoAutoResendWhenAttemptedOrUncertain` | `HubInboxRelay.tla` | An `--op-id` retry enters the AMQ send path only after a clean-negative reconciliation of a genuinely absent, readable sidecar — never after an uncertain mailbox scan, an unresolved `DeliveryAttempted` sidecar, or an unreadable sidecar error. | A retry auto-resends into uncertainty even when no copy is visible yet, racing an orphan AMQ child or violating settled state. |
+| `NoAutoResendWhenAttemptedOrUncertain` | `HubInboxRelay.tla` | An `--op-id` retry enters the AMQ send path only after a clean-negative reconciliation of a genuinely absent, readable sidecar — never after an uncertain mailbox scan, an unresolved `DeliveryAttempted` sidecar, or an unreadable/invalid sidecar error. | A retry auto-resends into uncertainty even when no copy is visible yet, racing an orphan AMQ child or violating settled state. |
 | `NoDuplicateAMQDelivery` | `HubInboxRelay.tla` | Under `--op-id`, at most one AMQ delivery can be in flight or delivered; legitimate retry after a clean AMQ exit and `ClearHubInboxAttempt` is allowed, but never concurrently with an orphan child or after delivery. | Crash recovery sends duplicate notifications or duplicate operator control directives. |
 | `SettledHubOnlyNeverSendsAMQ` | `HubInboxRelay.tla` | Once a narrator `--op-id` entry settles as `DeliveryHubOnly` (no live personal agent), retries replay `routed_to: hub` and never later send it to AMQ. | A historical Hub-only entry unexpectedly fires an AMQ message when a personal agent later joins. |
 | `AttemptMarkerPrecedesAMQ` | `HubInboxRelay.tla` | Every `AMQ.Post` spawn (including retries after a clean failure) is guarded by a freshly persisted, readable `DeliveryAttempted` sidecar whose `AttemptedTo` matches the caller's target. | A retry after a clean failure spawns AMQ without a fresh target-matched attempt marker, breaking subsequent orphan reconciliation. |
@@ -60,22 +60,19 @@ The runner checks five configurations (all finishing in a few seconds with no un
 2. `HubInboxRelayOperator.cfg` — operator `SendToNarrator --op-id` under intact atomic sidecars.
 3. `HubInboxRelaySidecarFault.cfg` — narrator `--op-id` with unreadable/corrupt sidecar reads (`AllowSidecarError = TRUE`).
 4. `HubInboxRelayOperatorSidecarFault.cfg` — operator relay `--op-id` with unreadable/corrupt sidecar reads (`AllowSidecarError = TRUE`).
-5. `PersonalFailover.cfg` — narrator routing, pre-append `admits` vs post `checkedRecipients`, mid-delivery personal departure, split-step `finishDeparture`/`redeliverOne`, and post-adoption `redeliverPending`.
+5. `PersonalFailover.cfg` — narrator routing, pre-append `admits` vs post `checkedRecipients`, mid-delivery personal departure with post-send failover (`failoverDepartedPersonal`), split-step `finishDeparture`/`redeliverOne` with post-redelivery target recheck, and post-adoption `redeliverPending`.
 
 ## Read Results with `/statechart`
 
 Use the `/statechart` skill to read every TLC result and render plain-English diagrams:
 - On a failure, load `/statechart` on the failing spec with its `.cfg` and `.view.mjs` (`formal/hub-inbox/HubInboxRelay.view.mjs` or `formal/hub-inbox/PersonalFailover.view.mjs`) into a scratch directory outside the repo to get the shortest counterexample path in plain words.
-- On a pass, load `/statechart` on `HubInboxRelay.tla` (`HubInboxRelay.cfg` or `HubInboxRelayOperator.cfg`) with `HubInboxRelay.view.mjs` to inspect the full statechart.
+- On a pass, load `/statechart` on `HubInboxRelay.tla` (`HubInboxRelay.cfg`, `HubInboxRelayOperator.cfg`, or `HubInboxRelayOperatorSidecarFault.cfg`) with `HubInboxRelay.view.mjs` to inspect the full statechart.
 
-## Known Findings at Sync Commit `f7382c15`
+## Verification Status at Sync Commit `7f1a99d9`
 
-At `f7382c1505acc9a7f3ee5de73959371fe91d3a10`, configurations 1 and 2 pass, while configurations 3, 4, and 5 fail on genuine bugs reproduced in Go (documented with exact counterexamples, `file:line`, and `-race` repros in `formal/hub-inbox/FINDINGS.md`):
-- **F1 (`PersonalFailover.cfg`):** mid-delivery personal departure strands AMQ mail because `repairWakers` skips departed recipients and `Collect` skips finished departures.
-- **F2a (`HubInboxRelaySidecarFault.cfg`):** `narratorRetry` omits `sidecarErr != nil` from its fail-closed guard.
-- **F2b (`HubInboxRelayOperatorSidecarFault.cfg`):** `SendToNarrator` discards `sidecarErr` via `_`.
+All five configurations pass cleanly at `7f1a99d94224f9fbe102ed1ece5491334226d271`. Historical findings **F1**, **F2a**, and **F2b** (discovered on `f7382c15`) are resolved in Go with `-race` regression tests and recorded in `formal/hub-inbox/FINDINGS.md`.
 
-Do not weaken any property or model to make `./formal/hub-inbox/check.sh` pass. Fix the underlying Go code when authorized, update the matching model action to reflect the fixed Go step, confirm `./formal/hub-inbox/check.sh` passes, and advance the sync commit.
+Do not weaken any property or model to make `./formal/hub-inbox/check.sh` pass. Fix the underlying Go code if a property breaks, update the matching model action to reflect the fixed Go step, confirm `./formal/hub-inbox/check.sh` passes, and advance the sync commit.
 
 ## Telling a Real Bug from a Modeling Error
 
@@ -87,5 +84,5 @@ When `./formal/hub-inbox/check.sh` reports a new violation:
 
 ## Bounds and Out of Scope
 
-- **Bounds:** `HubInboxRelay.tla` models one `(Hub, Epic, opID)` or `(Hub, "operator", opID)` scope, two normalized requests (`"r1"`, `"r2"`), two delivery targets (`"t1"`, `"t2"`), and `amqSpawned <= 2`. `PersonalFailover.tla` models one Hub-linked narrator message, two Hub personal agents (`"p1"` as `PreferredPersonal`/`l.Personal`, `"p2"` as peer), separate steps for `admits`, `AppendHubInbox`, `checkedRecipients`, `amq.Unread` snapshot vs `LockRedelivery`+recheck+`mostRecentPersonal` selection, `redeliverOne` AMQ write and `PutRedelivery`, `sameDeparture`-guarded `FinishDeparture`, lease publication (`AdoptPersonal`) vs `LockHandle`-gated `AdoptProvision`, and post-adoption `redeliverPending`, with at most one `AdoptPersonal` transition (permitted from both departed and unfinished-departure states even while the peer is live).
+- **Bounds:** `HubInboxRelay.tla` models one `(Hub, Epic, opID)` or `(Hub, "operator", opID)` scope, two normalized requests (`"r1"`, `"r2"`), two delivery targets (`"t1"`, `"t2"`), and `amqSpawned <= 2`. `PersonalFailover.tla` models one Hub-linked narrator message, two Hub personal agents (`"p1"` as `PreferredPersonal`/`l.Personal`, `"p2"` as peer), separate steps for `admits`, `AppendHubInbox`, `checkedRecipients`, `amq.Unread` snapshot vs `LockRedelivery`+recheck+`mostRecentPersonal` selection, `redeliverOneStep` AMQ write and `PutRedelivery`, `redeliverOne` outer-loop target recheck outside `LockRedelivery`, `managed.post`'s `failoverDepartedPersonal` check and split-step redelivery, `sameDeparture`-guarded `FinishDeparture`, lease publication (`AdoptPersonal`) vs `LockHandle`-gated `AdoptProvision`, and post-adoption `redeliverPending`, with at most one `AdoptPersonal` transition (permitted from both departed and unfinished-departure states even while the peer is live). `FairSpec` proves `EventualPersonalFailover` without assuming `Collect` fires.
 - **Out of scope:** JSON marshaling and `HubInboxMaxLine` byte limits (covered by Go unit tests in `internal/store/hubinbox_test.go`), `narratorOpKey` length-prefixed string collision resistance across multiple Epics (covered by `TestNarratorOpIDScopedByHubAndEpic`), 7-day `ReserveFor` identity expiry (`forgetIfOver`), `routeNarratorReply` (narrator `mail reply`, which does not take `--op-id` and is not Hub-inbox-backed), and OS/filesystem violations of `flock` or atomic rename semantics.
