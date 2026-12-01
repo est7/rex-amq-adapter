@@ -518,6 +518,13 @@ func (c Client) CloseBlock(ctx context.Context, block string) error {
 	return err
 }
 
+// CloseBlockIn closes block only while it is in window of session: Rex
+// scopes the target and refuses one elsewhere as not found.
+func (c Client) CloseBlockIn(ctx context.Context, session, window, block string) error {
+	_, err := c.run(ctx, nil, "block", "close", block, "-s", session, "-w", window)
+	return err
+}
+
 // DetachBlock takes block out of its window without closing it. The program
 // keeps running, and no client owns the terminal, so a resize applies.
 func (c Client) DetachBlock(ctx context.Context, session, block string) error {

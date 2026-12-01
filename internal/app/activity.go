@@ -23,9 +23,10 @@ const (
 )
 
 type activityRequest struct {
-	Terminal Terminal // optional; defaults to e.Rex
-	Block    string   // required when Agent is nil; defaults to Agent.BlockID
-	Agent    *agent   // nil before adoption
+	Terminal Terminal  // optional; defaults to e.Rex
+	Block    string    // required when Agent is nil; defaults to Agent.BlockID
+	Agent    *agent    // nil before adoption
+	Kind     core.Kind // the harness when Agent is nil (a consult's receipt names it); "" for unknown
 	Policy   ScreenPolicy
 	Ours     string // optional expected doorbell text for Surface.OursInBox
 }
@@ -54,7 +55,7 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 		term = e.Rex
 	}
 	block := req.Block
-	var kind core.Kind
+	kind := req.Kind
 	if req.Agent != nil {
 		if block == "" {
 			block = req.Agent.BlockID
