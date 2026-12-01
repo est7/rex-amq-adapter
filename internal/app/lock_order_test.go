@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -86,6 +87,9 @@ func TestFlockLockOrderAcyclic(t *testing.T) {
 		}
 		if len(res.UnresolvedLockReturns) > 0 {
 			t.Errorf("unresolved indirect call(s) returning func() unlock candidate:\n%s", strings.Join(res.UnresolvedLockReturns, "\n"))
+		}
+		if len(res.UntransferredLocks) > 0 {
+			t.Errorf("live lock(s) escaped function without unlock or tracked return ownership:\n%s", strings.Join(res.UntransferredLocks, "\n"))
 		}
 		if len(res.UnclassifiedSites) > 0 {
 			t.Errorf("unclassified fsutil.Flock* call site(s) — add to knownFlockSites and verify lock order:\n%s", strings.Join(res.UnclassifiedSites, "\n"))
@@ -679,11 +683,162 @@ func dynamicAcquire(ctx context.Context, fn func(context.Context) (func(), error
 				t.Fatalf("expected unresolved indirect func()-returning call to be rejected explicitly, got none")
 			}
 		})
+
+		t.Run("ReturnedClosureWrappingUnlock", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func wrapped(ctx context.Context) (func(), error) {
+	u, err := lockA(ctx)
+	if err != nil { return nil, err }
+	return func() { u() }, nil
+}
+
+func ab(ctx context.Context) error {
+	ua, err := wrapped(ctx)
+	if err != nil { return err }
+	defer ua()
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; !ok {
+				t.Fatalf("expected A -> B edge through returned closure wrapping unlock, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle through returned closure wrapping unlock, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+		})
+
+		t.Run("ReturnedClosureVarWrappingUnlock", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func wrappedVar(ctx context.Context) (func(), error) {
+	u, err := lockA(ctx)
+	if err != nil { return nil, err }
+	rel := func() { u() }
+	return rel, nil
+}
+
+func ab(ctx context.Context) error {
+	ua, err := wrappedVar(ctx)
+	if err != nil { return err }
+	defer ua()
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle through returned local closure var wrapping unlock, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+		})
+
+		t.Run("UnsupportedStructOwnershipTransferFailsClosed", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+type Guard struct { Unlock func() }
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+
+func wrappedStruct(ctx context.Context) (Guard, error) {
+	u, err := lockA(ctx)
+	if err != nil { return Guard{}, err }
+	return Guard{Unlock: u}, nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+			})
+			if len(res.UntransferredLocks) == 0 {
+				t.Fatalf("expected unsupported struct unlock ownership transfer to fail closed in UntransferredLocks, got none")
+			}
+		})
+
+		t.Run("LeakedLockWithoutUnlockFailsClosed", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+
+func leakA(ctx context.Context) error {
+	u, err := lockA(ctx)
+	if err != nil { return err }
+	_ = u
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+			})
+			if len(res.UntransferredLocks) == 0 {
+				t.Fatalf("expected leaked lock without unlock to fail closed in UntransferredLocks, got none")
+			}
+		})
 	})
 
 	// S4-2 negative controls: escaping/aliasing any of the three fsutil.Flock*
 	// primitives (Flock, FlockShared, FlockDir) must fail both the typed
-	// inventory and the build-tagged disk scan.
+	// inventory and the build-tagged disk scan (including both interpreted and
+	// raw backtick-quoted import paths).
 	t.Run("SyntheticPrimitiveAliasEscapeAllThree", func(t *testing.T) {
 		for _, prim := range []string{"Flock", "FlockShared", "FlockDir"} {
 			t.Run("Typed_"+prim, func(t *testing.T) {
@@ -737,6 +892,25 @@ func hidden(ctx context.Context) (func(), error) {
 				}
 				if len(violations) == 0 || !strings.Contains(violations[0], "fsutil."+prim) {
 					t.Fatalf("expected build-tagged disk scan to flag aliased fsutil.%s, got %v", prim, violations)
+				}
+			})
+
+			t.Run("BuildTaggedDiskRawImport_"+prim, func(t *testing.T) {
+				root := t.TempDir()
+				dir := filepath.Join(root, "internal", "sneak")
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				src := fmt.Sprintf("//go:build linux\n\npackage sneak\nimport `%s`\nvar f = fsutil.%s\n", repoFsutilPath, prim)
+				if err := os.WriteFile(filepath.Join(dir, "hidden_raw_linux.go"), []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				violations, err := scanAllDiskGoFilesForBypassFlocks(root, map[string]bool{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(violations) == 0 || !strings.Contains(violations[0], "fsutil."+prim) {
+					t.Fatalf("expected build-tagged disk scan with raw backtick import to flag fsutil.%s, got %v", prim, violations)
 				}
 			})
 		}
@@ -855,6 +1029,153 @@ func ab(ctx context.Context) error {
 			}
 			if !hasCycleContaining(res.FindCycles(), "A", "B") {
 				t.Fatalf("expected A -> B -> A cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+		})
+
+		t.Run("InlineDeferredClosureCallbackArg", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+
+func abInlineDeferArg(ctx context.Context) error {
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	defer func(fn func()) {
+		fn()
+	}(func() {
+		if ub, err := lockB(ctx); err == nil {
+			ub()
+		}
+	})
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; !ok {
+				t.Fatalf("expected A -> B edge from parameterized deferred inline closure callback, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+		})
+
+		t.Run("InlineDeferredClosureUnlockArgReassigned", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+func lockC(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "c") }
+
+func deferInlineUnlockParam(ctx context.Context) error {
+	defer func() {
+		if ub, err := lockB(ctx); err == nil {
+			ub()
+		}
+	}()
+	release, err := lockA(ctx)
+	if err != nil { return err }
+	defer func(u func()) { u() }(release) // captures A's unlock at registration
+
+	release, err = lockC(ctx)
+	if err != nil { return err }
+	_ = release
+	return nil
+}
+
+func bc(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	uc, err := lockC(ctx)
+	if err != nil { return err }
+	defer uc()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+				"example/app.lockC": "C",
+			})
+			if _, ok := res.Edges[lockEdgeKey{Outer: "C", Inner: "B"}]; !ok {
+				t.Fatalf("expected C -> B edge because deferred closure param captured A (not C), got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if _, ok := res.Edges[lockEdgeKey{Outer: "A", Inner: "B"}]; ok {
+				t.Fatalf("did not expect A -> B edge because deferred closure param unlocked A first, got edges %v", sortedEdgeKeys(res.Edges))
+			}
+			if !hasCycleContaining(res.FindCycles(), "B", "C") {
+				t.Fatalf("expected B -> C -> B cycle, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
+			}
+		})
+
+		t.Run("NamedHelperCallbackUnderLiveLock", func(t *testing.T) {
+			res := analyzeSynthetic(t, map[string]map[string]string{
+				"example/app": {
+					"app.go": `package app
+import (
+	"context"
+	"example/fsutil"
+)
+func lockA(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "a") }
+func lockB(ctx context.Context) (func(), error) { return fsutil.Flock(ctx, "b") }
+func invoke(fn func()) { fn() }
+
+func ab(ctx context.Context) error {
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	defer invoke(func() {
+		if ub, err := lockB(ctx); err == nil {
+			ub()
+		}
+	})
+	return nil
+}
+
+func ba(ctx context.Context) error {
+	ub, err := lockB(ctx)
+	if err != nil { return err }
+	defer ub()
+	ua, err := lockA(ctx)
+	if err != nil { return err }
+	defer ua()
+	return nil
+}
+`,
+				},
+			}, map[string]string{
+				"example/app.lockA": "A",
+				"example/app.lockB": "B",
+			})
+			if !hasCycleContaining(res.FindCycles(), "A", "B") {
+				t.Fatalf("expected A -> B -> A cycle through lock-free callback helper under live lock, got %+v (edges: %v)", res.FindCycles(), sortedEdgeKeys(res.Edges))
 			}
 		})
 	})
@@ -1062,15 +1383,20 @@ func scanAllDiskGoFilesForBypassFlocks(repoRoot string, loadedFiles map[string]b
 			}
 			absPath, _ := filepath.Abs(path)
 			inLoaded := loadedFiles[absPath]
-			relDir := filepath.Dir(path)
-			inFsutil := relDir == fsutilDir
+			inFsutil := filepath.Clean(filepath.Dir(path)) == filepath.Clean(fsutilDir)
 			importsSysFlock := map[string]bool{}
 			importsFsutil := map[string]bool{}
 			for _, imp := range f.Imports {
-				ip := strings.Trim(imp.Path.Value, `"`)
+				ip, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return fmt.Errorf("unquote import %s in %s: %w", imp.Path.Value, path, err)
+				}
 				if !inFsutil && imp.Name != nil && imp.Name.Name == "." && (ip == "syscall" || ip == "golang.org/x/sys/unix" || ip == repoFsutilPath) {
 					pos := fset.Position(imp.Pos())
 					violations = append(violations, fmt.Sprintf("%s:%d: forbidden dot-import of %s outside internal/fsutil", relPath(repoRoot, pos.Filename), pos.Line, ip))
+					continue
+				}
+				if imp.Name != nil && imp.Name.Name == "_" {
 					continue
 				}
 				name := filepath.Base(ip)
@@ -1235,6 +1561,7 @@ type lockOrderResult struct {
 	RawFlockViolations    []string
 	PrimitiveEscapes      []string
 	UnresolvedLockReturns []string
+	UntransferredLocks    []string
 	Edges                 map[lockEdgeKey]string
 }
 
@@ -1414,13 +1741,15 @@ type lockAnalyzer struct {
 	fsutilPath string
 	siteMap    map[string]string
 
-	funcs       map[funcID]*funcEntry
-	byTypeFunc  map[*types.Func]funcID
-	byLit       map[*ast.FuncLit]funcID
-	namedTypes  []*types.Named
-	ifaceImpls  map[*types.Func][]funcID
-	nextTok     int
-	lockReturns map[funcID]map[int][]string // func -> resultIdx -> returned lock domains
+	funcs              map[funcID]*funcEntry
+	byTypeFunc         map[*types.Func]funcID
+	byLit              map[*ast.FuncLit]funcID
+	namedTypes         []*types.Named
+	ifaceImpls         map[*types.Func][]funcID
+	nextTok            int
+	inlineDepth        int
+	lockReturns        map[funcID]map[int][]string // func -> resultIdx -> returned lock domains
+	lockReturnCleanups map[funcID]map[int][]funcID // func -> resultIdx -> returned wrapper closure IDs
 
 	// Outputs populated during discovery and intra-procedural analysis.
 	sites                 []lockSite
@@ -1429,6 +1758,7 @@ type lockAnalyzer struct {
 	rawViolations         []string
 	primitiveEscapes      []string
 	unresolvedLockReturns map[string]bool
+	untransferredLocks    map[string]bool
 
 	directAcqs            map[funcID][]directAcq
 	directEdges           map[lockEdgeKey]string
@@ -1449,8 +1779,10 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 		byLit:                 map[*ast.FuncLit]funcID{},
 		ifaceImpls:            map[*types.Func][]funcID{},
 		lockReturns:           map[funcID]map[int][]string{},
+		lockReturnCleanups:    map[funcID]map[int][]funcID{},
 		matchedKnown:          map[string]int{},
 		unresolvedLockReturns: map[string]bool{},
+		untransferredLocks:    map[string]bool{},
 		directAcqs:            map[funcID][]directAcq{},
 		directEdges:           map[lockEdgeKey]string{},
 		allCalls:              map[funcID]map[funcID]token.Position{},
@@ -1554,6 +1886,7 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 	sort.Strings(a.rawViolations)
 	sort.Strings(a.primitiveEscapes)
 	unresolved := mapKeys(a.unresolvedLockReturns)
+	untransferred := mapKeys(a.untransferredLocks)
 
 	return &lockOrderResult{
 		Sites:                 a.sites,
@@ -1563,6 +1896,7 @@ func analyzeLockOrder(prog *loadedProgram, fsutilPath string, siteMap map[string
 		RawFlockViolations:    a.rawViolations,
 		PrimitiveEscapes:      a.primitiveEscapes,
 		UnresolvedLockReturns: unresolved,
+		UntransferredLocks:    untransferred,
 		Edges:                 edges,
 	}, nil
 }
@@ -1573,18 +1907,17 @@ func (a *lockAnalyzer) resetPassState() {
 	a.allCalls = map[funcID]map[funcID]token.Position{}
 	a.heldCalls = map[funcID][]heldCall{}
 	a.unresolvedLockReturns = map[string]bool{}
+	a.untransferredLocks = map[string]bool{}
 	a.paramCallbacksChanged = false
 }
 
 func (a *lockAnalyzer) addParamCallbackHeld(fn funcID, paramIdx int, domains []string) {
-	if len(domains) == 0 {
-		return
-	}
 	if a.paramCallbacks[fn] == nil {
 		a.paramCallbacks[fn] = map[int]map[string]bool{}
 	}
 	if a.paramCallbacks[fn][paramIdx] == nil {
 		a.paramCallbacks[fn][paramIdx] = map[string]bool{}
+		a.paramCallbacksChanged = true
 	}
 	for _, d := range domains {
 		if !a.paramCallbacks[fn][paramIdx][d] {
@@ -1980,7 +2313,8 @@ func (a *lockAnalyzer) fsutilDomainForEnclosing(enclosingName string) []string {
 
 // computeLockReturners finds every function, method, or closure returning an
 // unlock func() obtained from fsutil.Flock*, local aliases, interface dispatch,
-// or other lock-returning helpers (S4-1).
+// returned wrapper closures capturing an unlock variable, or other
+// lock-returning helpers (S4-1).
 func (a *lockAnalyzer) computeLockReturners() {
 	for changed := true; changed; {
 		changed = false
@@ -1991,9 +2325,11 @@ func (a *lockAnalyzer) computeLockReturners() {
 			}
 			enclosingName := a.enclosingDeclName(fe)
 			varDomains := map[*types.Var]map[string]bool{}
+			varCleanups := map[*types.Var][]funcID{}
 			varFuncs := map[*types.Var][]funcID{}
 			varFsutil := map[*types.Var][]string{}
 			returned := map[int]map[string]bool{}
+			retCleanups := map[int][]funcID{}
 			addRet := func(idx int, doms []string) {
 				if len(doms) == 0 {
 					return
@@ -2004,6 +2340,29 @@ func (a *lockAnalyzer) computeLockReturners() {
 				for _, d := range doms {
 					returned[idx][d] = true
 				}
+			}
+			addRetCleanups := func(idx int, ids []funcID) {
+				if len(ids) == 0 {
+					return
+				}
+				retCleanups[idx] = mergeFuncIDs(retCleanups[idx], ids)
+			}
+			capturedUnlockDomains := func(lit *ast.FuncLit) []string {
+				if lit == nil || lit.Body == nil {
+					return nil
+				}
+				domSet := map[string]bool{}
+				ast.Inspect(lit.Body, func(n ast.Node) bool {
+					if idNode, ok := n.(*ast.Ident); ok {
+						if v, ok := fe.pkg.info.Uses[idNode].(*types.Var); ok {
+							for d := range varDomains[v] {
+								domSet[d] = true
+							}
+						}
+					}
+					return true
+				})
+				return mapKeys(domSet)
 			}
 			resolveCallDoms := func(call *ast.CallExpr) map[int][]string {
 				return a.returnedDomainsOfCallMaps(fe.pkg.info, enclosingName, call, varFuncs, varFsutil)
@@ -2038,6 +2397,9 @@ func (a *lockAnalyzer) computeLockReturners() {
 					}
 					if src := identVar(fe.pkg.info, r); src != nil {
 						addDomains(varDomains, dst, mapKeys(varDomains[src]))
+						if cids := varCleanups[src]; len(cids) > 0 {
+							varCleanups[dst] = mergeFuncIDs(varCleanups[dst], cids)
+						}
 						if fns := varFuncs[src]; len(fns) > 0 {
 							varFuncs[dst] = mergeFuncIDs(varFuncs[dst], fns)
 						}
@@ -2049,6 +2411,10 @@ func (a *lockAnalyzer) computeLockReturners() {
 					if lit, ok := r.(*ast.FuncLit); ok {
 						if lid, exists := a.byLit[lit]; exists {
 							varFuncs[dst] = mergeFuncIDs(varFuncs[dst], []funcID{lid})
+							if capDoms := capturedUnlockDomains(lit); len(capDoms) > 0 {
+								addDomains(varDomains, dst, capDoms)
+								varCleanups[dst] = mergeFuncIDs(varCleanups[dst], []funcID{lid})
+							}
 						}
 						continue
 					}
@@ -2064,55 +2430,68 @@ func (a *lockAnalyzer) computeLockReturners() {
 				}
 			}
 
-			ast.Inspect(fe.body, func(n ast.Node) bool {
-				if _, isLit := n.(*ast.FuncLit); isLit {
-					return false
-				}
-				switch s := n.(type) {
-				case *ast.DeclStmt:
-					if gd, ok := s.Decl.(*ast.GenDecl); ok {
-						for _, spec := range gd.Specs {
-							vs, ok := spec.(*ast.ValueSpec)
-							if !ok || len(vs.Values) == 0 {
-								continue
-							}
-							lhs := make([]ast.Expr, len(vs.Names))
-							for i, name := range vs.Names {
-								lhs[i] = name
-							}
-							bindAssign(lhs, vs.Values)
-						}
+			// Run two passes over fe.body so local closure vars and loop-carried
+			// unlock assignments settle even when assigned out of lexical order.
+			for localPass := 0; localPass < 2; localPass++ {
+				ast.Inspect(fe.body, func(n ast.Node) bool {
+					if _, isLit := n.(*ast.FuncLit); isLit {
+						return false
 					}
-				case *ast.AssignStmt:
-					bindAssign(s.Lhs, s.Rhs)
-				case *ast.ReturnStmt:
-					if len(s.Results) == 0 {
-						for _, idx := range fe.unlockIdx {
-							if idx < len(fe.resultVars) && fe.resultVars[idx] != nil {
-								addRet(idx, mapKeys(varDomains[fe.resultVars[idx]]))
+					switch s := n.(type) {
+					case *ast.DeclStmt:
+						if gd, ok := s.Decl.(*ast.GenDecl); ok {
+							for _, spec := range gd.Specs {
+								vs, ok := spec.(*ast.ValueSpec)
+								if !ok || len(vs.Values) == 0 {
+									continue
+								}
+								lhs := make([]ast.Expr, len(vs.Names))
+								for i, name := range vs.Names {
+									lhs[i] = name
+								}
+								bindAssign(lhs, vs.Values)
 							}
 						}
-						return true
-					}
-					if len(s.Results) == 1 {
-						if call, ok := unwrapParens(s.Results[0]).(*ast.CallExpr); ok {
-							for rIdx, doms := range resolveCallDoms(call) {
-								addRet(rIdx, doms)
+					case *ast.AssignStmt:
+						bindAssign(s.Lhs, s.Rhs)
+					case *ast.ReturnStmt:
+						if len(s.Results) == 0 {
+							for _, idx := range fe.unlockIdx {
+								if idx < len(fe.resultVars) && fe.resultVars[idx] != nil {
+									addRet(idx, mapKeys(varDomains[fe.resultVars[idx]]))
+									addRetCleanups(idx, varCleanups[fe.resultVars[idx]])
+								}
 							}
 							return true
 						}
-					}
-					for idx, rExpr := range s.Results {
-						r := unwrapParens(rExpr)
-						if call, ok := r.(*ast.CallExpr); ok {
-							addRet(idx, resolveCallDoms(call)[0])
-						} else if v := identVar(fe.pkg.info, r); v != nil {
-							addRet(idx, mapKeys(varDomains[v]))
+						if len(s.Results) == 1 {
+							if call, ok := unwrapParens(s.Results[0]).(*ast.CallExpr); ok {
+								for rIdx, doms := range resolveCallDoms(call) {
+									addRet(rIdx, doms)
+								}
+								return true
+							}
+						}
+						for idx, rExpr := range s.Results {
+							r := unwrapParens(rExpr)
+							if call, ok := r.(*ast.CallExpr); ok {
+								addRet(idx, resolveCallDoms(call)[0])
+							} else if lit, ok := r.(*ast.FuncLit); ok {
+								if capDoms := capturedUnlockDomains(lit); len(capDoms) > 0 {
+									addRet(idx, capDoms)
+									if lid, exists := a.byLit[lit]; exists {
+										addRetCleanups(idx, []funcID{lid})
+									}
+								}
+							} else if v := identVar(fe.pkg.info, r); v != nil {
+								addRet(idx, mapKeys(varDomains[v]))
+								addRetCleanups(idx, varCleanups[v])
+							}
 						}
 					}
-				}
-				return true
-			})
+					return true
+				})
+			}
 
 			if len(returned) > 0 {
 				if a.lockReturns[id] == nil {
@@ -2123,6 +2502,19 @@ func (a *lockAnalyzer) computeLockReturners() {
 					merged := mergeSortedStrings(prev, mapKeys(domSet))
 					if !slices.Equal(prev, merged) {
 						a.lockReturns[id][idx] = merged
+						changed = true
+					}
+				}
+			}
+			if len(retCleanups) > 0 {
+				if a.lockReturnCleanups[id] == nil {
+					a.lockReturnCleanups[id] = map[int][]funcID{}
+				}
+				for idx, cids := range retCleanups {
+					prev := a.lockReturnCleanups[id][idx]
+					merged := mergeFuncIDs(prev, cids)
+					if !slices.Equal(prev, merged) {
+						a.lockReturnCleanups[id][idx] = merged
 						changed = true
 					}
 				}
@@ -2216,7 +2608,9 @@ type deferItem struct {
 	targets       []funcID         // deferResolvedCall: callee targets captured at defer registration
 	fsutilDoms    []string         // deferResolvedCall: direct/aliased fsutil.Flock* domains
 	domsByIdx     map[int][]string // deferResolvedCall: returned lock domains if any
+	argToks       [][]int          // captured unlock token IDs per argument index
 	argTargets    [][]funcID       // captured func targets per argument index
+	argFsutil     [][]string       // captured fsutil alias domains per argument index
 	argParamIdx   []int            // captured caller param index per argument (-1 if none)
 	cbParamIdx    int              // deferCallbackParam: caller parameter index
 	unresolvedMsg string           // non-empty if unresolved indirect func()-returning call
@@ -2224,6 +2618,7 @@ type deferItem struct {
 
 type execState struct {
 	active        map[int]string              // token ID -> lock domain
+	tokCleanups   map[int][]funcID            // token ID -> wrapper closure IDs invoked on unlock
 	varTok        map[*types.Var]map[int]bool // unlock var -> token IDs
 	varFunc       map[*types.Var][]funcID     // local func var -> known targets
 	varFsutil     map[*types.Var][]string     // local alias of fsutil.Flock* -> domains
@@ -2238,6 +2633,7 @@ type execState struct {
 func newExecState(initHeld map[string]bool) *execState {
 	s := &execState{
 		active:        map[int]string{},
+		tokCleanups:   map[int][]funcID{},
 		varTok:        map[*types.Var]map[int]bool{},
 		varFunc:       map[*types.Var][]funcID{},
 		varFsutil:     map[*types.Var][]string{},
@@ -2257,6 +2653,7 @@ func newExecState(initHeld map[string]bool) *execState {
 func (s *execState) clone() *execState {
 	c := &execState{
 		active:        make(map[int]string, len(s.active)),
+		tokCleanups:   make(map[int][]funcID, len(s.tokCleanups)),
 		varTok:        make(map[*types.Var]map[int]bool, len(s.varTok)),
 		varFunc:       make(map[*types.Var][]funcID, len(s.varFunc)),
 		varFsutil:     make(map[*types.Var][]string, len(s.varFsutil)),
@@ -2269,6 +2666,9 @@ func (s *execState) clone() *execState {
 	}
 	for k, v := range s.active {
 		c.active[k] = v
+	}
+	for k, v := range s.tokCleanups {
+		c.tokCleanups[k] = slices.Clone(v)
 	}
 	for k, set := range s.varTok {
 		cp := make(map[int]bool, len(set))
@@ -2454,10 +2854,49 @@ func (a *lockAnalyzer) analyzeFunc(fe *funcEntry) {
 	states := []*execState{newExecState(initHeld)}
 	states = a.execStmts(fe, fe.body.List, states, nil)
 	// Implicit return at end of function runs deferred calls in LIFO order.
+	endPos := a.prog.fset.Position(fe.body.Rbrace)
 	for _, s := range states {
 		if !s.returned {
 			a.runDefers(fe, s)
+			a.checkLeakedLocks(fe, s, endPos, nil, false)
 		}
+	}
+}
+
+// checkLeakedLocks fails closed when a function exits with a live lock token
+// (acquired inside fe, i.e., tok > 0) that was neither unlocked nor transferred
+// to callers via tracked a.lockReturns[fe.id] ownership (S4-1).
+func (a *lockAnalyzer) checkLeakedLocks(fe *funcEntry, st *execState, pos token.Position, results []ast.Expr, isExplicitReturn bool) {
+	if a.inlineDepth > 0 {
+		return
+	}
+	transferred := map[string]bool{}
+	if isExplicitReturn || len(fe.resultVars) > 0 {
+		for idx, doms := range a.lockReturns[fe.id] {
+			// If an explicit return passes literal `nil` in this unlock slot
+			// (e.g. an error path that forgot to unlock), do not count it as transferred.
+			if isExplicitReturn && len(results) > 1 && idx < len(results) && isNilIdent(unwrapParens(results[idx])) {
+				continue
+			}
+			for _, d := range doms {
+				transferred[d] = true
+			}
+		}
+	}
+	var leaked []string
+	seen := map[string]bool{}
+	for tok, dom := range st.active {
+		if tok <= 0 || transferred[dom] || seen[dom] {
+			continue
+		}
+		seen[dom] = true
+		leaked = append(leaked, dom)
+	}
+	sort.Strings(leaked)
+	for _, dom := range leaked {
+		msg := fmt.Sprintf("%s:%d in %s: live lock %q escapes function without unlock or tracked return ownership",
+			filepath.Base(pos.Filename), pos.Line, fe.display, dom)
+		a.untransferredLocks[msg] = true
 	}
 }
 
@@ -2552,6 +2991,7 @@ func (a *lockAnalyzer) execStmt(fe *funcEntry, stmt ast.Stmt, states []*execStat
 		// Evaluate ALL return expressions while active locks are still held,
 		// before running deferred unlocks (S4-1). Any lock acquired directly
 		// inside a return expression is live across the function's own defers.
+		retPos := a.prog.fset.Position(s.Pos())
 		for _, st := range states {
 			for _, resExpr := range s.Results {
 				if call, ok := unwrapParens(resExpr).(*ast.CallExpr); ok {
@@ -2567,6 +3007,7 @@ func (a *lockAnalyzer) execStmt(fe *funcEntry, stmt ast.Stmt, states []*execStat
 				a.evalExpr(fe, resExpr, st)
 			}
 			a.runDefers(fe, st)
+			a.checkLeakedLocks(fe, st, retPos, s.Results, true)
 			st.returned = true
 		}
 		return nil
@@ -2818,6 +3259,7 @@ func (a *lockAnalyzer) execAssignExprs(fe *funcEntry, lhs []ast.Expr, rhs []ast.
 						delete(st.boolFacts, varFactKey(v))
 					}
 				}
+				cleanupsByIdx := a.callReturnCleanups(fe, call, st)
 				var acquiredToks []int
 				for _, idx := range sortedIntKeys(domsByIdx) {
 					var unlockVar *types.Var
@@ -2828,6 +3270,9 @@ func (a *lockAnalyzer) execAssignExprs(fe *funcEntry, lhs []ast.Expr, rhs []ast.
 						a.nextTok++
 						tok := a.nextTok
 						st.active[tok] = d
+						if cids := cleanupsByIdx[idx]; len(cids) > 0 {
+							st.tokCleanups[tok] = slices.Clone(cids)
+						}
 						acquiredToks = append(acquiredToks, tok)
 						if unlockVar != nil {
 							if st.varTok[unlockVar] == nil {
@@ -3137,26 +3582,99 @@ func exprRootKey(info *types.Info, e ast.Expr) (string, bool) {
 	return "", false
 }
 
-// captureDefer evaluates deferred call arguments, receiver, and callee value
-// eagerly at defer-registration time per Go's defer semantics (S4-3), while
-// keeping Go closure capture semantics for closure bodies executed at exit.
-func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execState) deferItem {
-	pos := a.prog.fset.Position(call.Pos())
-	argTargets := make([][]funcID, len(call.Args))
-	argParamIdx := make([]int, len(call.Args))
-	for i, arg := range call.Args {
+func (a *lockAnalyzer) mergeTargetLockCleanups(targets []funcID) map[int][]funcID {
+	var out map[int][]funcID
+	for _, t := range targets {
+		for idx, cids := range a.lockReturnCleanups[t] {
+			if len(cids) == 0 {
+				continue
+			}
+			if out == nil {
+				out = map[int][]funcID{}
+			}
+			out[idx] = mergeFuncIDs(out[idx], cids)
+		}
+	}
+	return out
+}
+
+func (a *lockAnalyzer) callReturnCleanups(fe *funcEntry, call *ast.CallExpr, st *execState) map[int][]funcID {
+	fun := unwrapParens(call.Fun)
+	if lit, ok := fun.(*ast.FuncLit); ok {
+		if lid, exists := a.byLit[lit]; exists {
+			return a.lockReturnCleanups[lid]
+		}
+		return nil
+	}
+	if v := identVar(fe.pkg.info, fun); v != nil {
+		if fns := st.varFunc[v]; len(fns) > 0 {
+			return a.mergeTargetLockCleanups(fns)
+		}
+		return nil
+	}
+	if callee := calledTypesFunc(fe.pkg.info, fun); callee != nil {
+		if id, ok := a.byTypeFunc[callee]; ok {
+			return a.lockReturnCleanups[id]
+		}
+		if impls := a.resolveInterfaceMethod(callee); len(impls) > 0 {
+			return a.mergeTargetLockCleanups(impls)
+		}
+	}
+	return nil
+}
+
+func (a *lockAnalyzer) releaseTokensWithCleanups(fe *funcEntry, st *execState, toks []int, pos token.Position) {
+	for _, tok := range toks {
+		for _, cid := range st.tokCleanups[tok] {
+			a.recordCall(fe, st, cid, pos)
+		}
+		delete(st.tokCleanups, tok)
+		st.releaseToken(tok)
+	}
+}
+
+func (a *lockAnalyzer) captureCallArgs(fe *funcEntry, args []ast.Expr, st *execState) (argToks [][]int, argTargets [][]funcID, argFsutil [][]string, argParamIdx []int) {
+	argToks = make([][]int, len(args))
+	argTargets = make([][]funcID, len(args))
+	argFsutil = make([][]string, len(args))
+	argParamIdx = make([]int, len(args))
+	for i, arg := range args {
 		a.evalExpr(fe, arg, st)
 		argTargets[i] = slices.Clone(a.funcTargetsOfExpr(fe, st, arg))
 		argParamIdx[i] = -1
 		if argVar := identVar(fe.pkg.info, unwrapParens(arg)); argVar != nil {
+			if toks := st.varTok[argVar]; len(toks) > 0 {
+				captured := make([]int, 0, len(toks))
+				for t := range toks {
+					captured = append(captured, t)
+				}
+				sort.Ints(captured)
+				argToks[i] = captured
+			}
+			if fsu := st.varFsutil[argVar]; len(fsu) > 0 {
+				argFsutil[i] = slices.Clone(fsu)
+			}
 			for pIdx, p := range fe.params {
 				if p == argVar {
 					argParamIdx[i] = pIdx
 					break
 				}
 			}
+		} else if fn := calledTypesFunc(fe.pkg.info, unwrapParens(arg)); fn != nil {
+			if _, ok := a.fsutilFuncKind(fn); ok {
+				argFsutil[i] = a.fsutilDomainForEnclosing(a.enclosingDeclName(fe))
+			}
 		}
 	}
+	return argToks, argTargets, argFsutil, argParamIdx
+}
+
+// captureDefer evaluates deferred call arguments, receiver, and callee value
+// eagerly at defer-registration time per Go's defer semantics (S4-3), while
+// keeping Go closure capture semantics for closure bodies executed at exit.
+func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execState) deferItem {
+	pos := a.prog.fset.Position(call.Pos())
+	argToks, argTargets, argFsutil, argParamIdx := a.captureCallArgs(fe, call.Args, st)
 	fun := unwrapParens(call.Fun)
 	if sel, ok := fun.(*ast.SelectorExpr); ok {
 		a.evalExpr(fe, sel.X, st)
@@ -3166,10 +3684,14 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 		// registration time while the returned func runs at function exit.
 		innerDoms := a.evalCall(fe, innerCall, st, false)
 		if doms := innerDoms[0]; len(doms) > 0 {
+			cleanups := a.callReturnCleanups(fe, innerCall, st)[0]
 			var toks []int
 			for _, d := range doms {
 				a.nextTok++
 				st.active[a.nextTok] = d
+				if len(cleanups) > 0 {
+					st.tokCleanups[a.nextTok] = slices.Clone(cleanups)
+				}
 				toks = append(toks, a.nextTok)
 			}
 			return deferItem{
@@ -3186,7 +3708,9 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 				kind:        deferInlineClosure,
 				pos:         pos,
 				litID:       litID,
+				argToks:     argToks,
 				argTargets:  argTargets,
+				argFsutil:   argFsutil,
 				argParamIdx: argParamIdx,
 			}
 		}
@@ -3214,7 +3738,9 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 				pos:         pos,
 				fsutilDoms:  slices.Clone(fsu),
 				domsByIdx:   map[int][]string{0: slices.Clone(fsu)},
+				argToks:     argToks,
 				argTargets:  argTargets,
+				argFsutil:   argFsutil,
 				argParamIdx: argParamIdx,
 			}
 		}
@@ -3224,7 +3750,9 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 				pos:         pos,
 				targets:     slices.Clone(fns),
 				domsByIdx:   a.mergeTargetLockReturns(fns),
+				argToks:     argToks,
 				argTargets:  argTargets,
+				argFsutil:   argFsutil,
 				argParamIdx: argParamIdx,
 			}
 		}
@@ -3252,7 +3780,9 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 			pos:         pos,
 			fsutilDoms:  doms,
 			domsByIdx:   map[int][]string{0: doms},
+			argToks:     argToks,
 			argTargets:  argTargets,
+			argFsutil:   argFsutil,
 			argParamIdx: argParamIdx,
 		}
 	}
@@ -3269,7 +3799,9 @@ func (a *lockAnalyzer) captureDefer(fe *funcEntry, call *ast.CallExpr, st *execS
 			pos:           pos,
 			targets:       slices.Clone(targets),
 			domsByIdx:     a.mergeTargetLockReturns(targets),
+			argToks:       argToks,
 			argTargets:    argTargets,
+			argFsutil:     argFsutil,
 			argParamIdx:   argParamIdx,
 			unresolvedMsg: unresolvedMsg,
 		}
@@ -3290,18 +3822,13 @@ func (a *lockAnalyzer) runDefers(fe *funcEntry, st *execState) {
 		}
 		switch item.kind {
 		case deferUnlockToks:
-			for _, tok := range item.toks {
-				st.releaseToken(tok)
-			}
+			a.releaseTokensWithCleanups(fe, st, item.toks, item.pos)
 		case deferInlineClosure:
-			a.recordCall(fe, st, item.litID, item.pos)
-			if litFE := a.funcs[item.litID]; litFE != nil && len(litFE.params) == 0 && len(a.lockReturns[item.litID]) == 0 {
-				a.execInlineClosure(litFE, st)
-			}
+			a.applyResolvedTargets(fe, st, []funcID{item.litID}, nil, a.lockReturns[item.litID], item.argToks, item.argTargets, item.argFsutil, item.argParamIdx, item.pos)
 		case deferCallbackParam:
 			a.addParamCallbackHeld(fe.id, item.cbParamIdx, st.activeDomains())
 		case deferResolvedCall:
-			a.applyResolvedTargets(fe, st, item.targets, item.fsutilDoms, item.domsByIdx, item.argTargets, item.argParamIdx, item.pos)
+			a.applyResolvedTargets(fe, st, item.targets, item.fsutilDoms, item.domsByIdx, item.argToks, item.argTargets, item.argFsutil, item.argParamIdx, item.pos)
 		}
 	}
 }
@@ -3413,7 +3940,9 @@ func (a *lockAnalyzer) applyResolvedTargets(
 	targets []funcID,
 	fsutilDoms []string,
 	domsByIdx map[int][]string,
+	argToks [][]int,
 	argTargets [][]funcID,
+	argFsutil [][]string,
 	argParamIdx []int,
 	pos token.Position,
 ) {
@@ -3422,11 +3951,6 @@ func (a *lockAnalyzer) applyResolvedTargets(
 	}
 	for _, target := range targets {
 		a.recordCall(fe, st, target, pos)
-		if len(domsByIdx) == 0 {
-			if litFE := a.funcs[target]; litFE != nil && litFE.lit != nil && len(litFE.params) == 0 {
-				a.execInlineClosure(litFE, st)
-			}
-		}
 		if cbParams, ok := a.paramCallbacks[target]; ok {
 			for idx, cbHeld := range cbParams {
 				if idx >= len(argTargets) {
@@ -3448,6 +3972,11 @@ func (a *lockAnalyzer) applyResolvedTargets(
 				}
 			}
 		}
+		if len(domsByIdx) == 0 {
+			if litFE := a.funcs[target]; litFE != nil && litFE.lit != nil {
+				a.execInlineClosureWithArgs(litFE, st, argToks, argTargets, argFsutil)
+			}
+		}
 	}
 	// Also record direct acquisitions for any returned domains (in addition to
 	// target call edges) so wrappers returning locks record outer -> inner
@@ -3465,31 +3994,21 @@ func (a *lockAnalyzer) applyResolvedTargets(
 // effects under the caller's live locks, and returns any lock domains whose
 // unlock functions are returned to the caller (indexed by result position).
 func (a *lockAnalyzer) evalCall(fe *funcEntry, call *ast.CallExpr, st *execState, isDeferRun bool) map[int][]string {
-	argTargets := make([][]funcID, len(call.Args))
-	argParamIdx := make([]int, len(call.Args))
+	var argToks [][]int
+	var argTargets [][]funcID
+	var argFsutil [][]string
+	var argParamIdx []int
 	if !isDeferRun {
-		for i, arg := range call.Args {
-			a.evalExpr(fe, arg, st)
-			argTargets[i] = slices.Clone(a.funcTargetsOfExpr(fe, st, arg))
-			argParamIdx[i] = -1
-			if argVar := identVar(fe.pkg.info, unwrapParens(arg)); argVar != nil {
-				for pIdx, p := range fe.params {
-					if p == argVar {
-						argParamIdx[i] = pIdx
-						break
-					}
-				}
-			}
-		}
+		argToks, argTargets, argFsutil, argParamIdx = a.captureCallArgs(fe, call.Args, st)
 	}
 	pos := a.prog.fset.Position(call.Pos())
 	fun := unwrapParens(call.Fun)
 
-	// Direct call to an inline closure literal: `func() { ... }()`.
+	// Direct call to an inline closure literal: `func(...) { ... }(...)`.
 	if lit, ok := fun.(*ast.FuncLit); ok {
 		if litID, exists := a.byLit[lit]; exists {
 			domsByIdx := a.lockReturns[litID]
-			a.applyResolvedTargets(fe, st, []funcID{litID}, nil, domsByIdx, argTargets, argParamIdx, pos)
+			a.applyResolvedTargets(fe, st, []funcID{litID}, nil, domsByIdx, argToks, argTargets, argFsutil, argParamIdx, pos)
 			return domsByIdx
 		}
 		return nil
@@ -3500,18 +4019,24 @@ func (a *lockAnalyzer) evalCall(fe *funcEntry, call *ast.CallExpr, st *execState
 		if msg := a.unresolvedLockCallMessage(fe, call, st); msg != "" {
 			a.unresolvedLockReturns[msg] = true
 		}
-		if len(st.varTok[v]) > 0 {
-			st.releaseVar(v)
+		if toks := st.varTok[v]; len(toks) > 0 {
+			captured := make([]int, 0, len(toks))
+			for t := range toks {
+				captured = append(captured, t)
+			}
+			sort.Ints(captured)
+			a.releaseTokensWithCleanups(fe, st, captured, pos)
+			delete(st.varTok, v)
 			return nil
 		}
 		if fsu := st.varFsutil[v]; len(fsu) > 0 {
 			domsByIdx := map[int][]string{0: slices.Clone(fsu)}
-			a.applyResolvedTargets(fe, st, nil, fsu, domsByIdx, argTargets, argParamIdx, pos)
+			a.applyResolvedTargets(fe, st, nil, fsu, domsByIdx, argToks, argTargets, argFsutil, argParamIdx, pos)
 			return domsByIdx
 		}
 		if fns := st.varFunc[v]; len(fns) > 0 {
 			domsByIdx := a.mergeTargetLockReturns(fns)
-			a.applyResolvedTargets(fe, st, fns, nil, domsByIdx, argTargets, argParamIdx, pos)
+			a.applyResolvedTargets(fe, st, fns, nil, domsByIdx, argToks, argTargets, argFsutil, argParamIdx, pos)
 			return domsByIdx
 		}
 		for idx, p := range fe.params {
@@ -3532,7 +4057,7 @@ func (a *lockAnalyzer) evalCall(fe *funcEntry, call *ast.CallExpr, st *execState
 	if _, ok := a.fsutilCallKind(fe.pkg.info, call); ok {
 		doms := a.fsutilDomainForEnclosing(a.enclosingDeclName(fe))
 		domsByIdx := map[int][]string{0: doms}
-		a.applyResolvedTargets(fe, st, nil, doms, domsByIdx, argTargets, argParamIdx, pos)
+		a.applyResolvedTargets(fe, st, nil, doms, domsByIdx, argToks, argTargets, argFsutil, argParamIdx, pos)
 		return domsByIdx
 	}
 
@@ -3549,7 +4074,7 @@ func (a *lockAnalyzer) evalCall(fe *funcEntry, call *ast.CallExpr, st *execState
 			a.unresolvedLockReturns[msg] = true
 		}
 		domsByIdx := a.mergeTargetLockReturns(targets)
-		a.applyResolvedTargets(fe, st, targets, nil, domsByIdx, argTargets, argParamIdx, pos)
+		a.applyResolvedTargets(fe, st, targets, nil, domsByIdx, argToks, argTargets, argFsutil, argParamIdx, pos)
 		return domsByIdx
 	}
 
@@ -3572,19 +4097,100 @@ func sortedIntKeys(m map[int][]string) []int {
 	return keys
 }
 
-func (a *lockAnalyzer) execInlineClosure(litFE *funcEntry, st *execState) {
-	// Used for zero-arg inline closures like `defer func() { if release != nil { release() } }()`.
-	// Tracks explicit unlock releases on captured vars without mutating caller defers.
+func (a *lockAnalyzer) execInlineClosureWithArgs(
+	litFE *funcEntry,
+	st *execState,
+	argToks [][]int,
+	argTargets [][]funcID,
+	argFsutil [][]string,
+) {
+	// Used for inline closures such as `defer func() { if release != nil { release() } }()`
+	// and parameterized `defer func(fn func()) { fn() }(cb)` / `defer func(u func()) { u() }(unlock)`.
+	// Binds captured defer/call arguments to closure parameters while keeping Go
+	// closure-capture semantics on outer variables without mutating caller defers.
+	type savedParam struct {
+		v        *types.Var
+		toks     map[int]bool
+		hasTok   bool
+		fns      []funcID
+		hasFn    bool
+		fsu      []string
+		hasFsu   bool
+		nilState triState
+		hasNil   bool
+	}
+	var saved []savedParam
+	for i, p := range litFE.params {
+		if p == nil {
+			continue
+		}
+		sp := savedParam{v: p}
+		sp.toks, sp.hasTok = st.varTok[p]
+		sp.fns, sp.hasFn = st.varFunc[p]
+		sp.fsu, sp.hasFsu = st.varFsutil[p]
+		sp.nilState, sp.hasNil = st.nilness[p]
+		saved = append(saved, sp)
+		delete(st.varTok, p)
+		delete(st.varFunc, p)
+		delete(st.varFsutil, p)
+		if i < len(argToks) && len(argToks[i]) > 0 {
+			cp := make(map[int]bool, len(argToks[i]))
+			for _, t := range argToks[i] {
+				cp[t] = true
+			}
+			st.varTok[p] = cp
+			st.nilness[p] = triTrue
+		}
+		if i < len(argTargets) && len(argTargets[i]) > 0 {
+			st.varFunc[p] = slices.Clone(argTargets[i])
+			st.nilness[p] = triTrue
+		}
+		if i < len(argFsutil) && len(argFsutil[i]) > 0 {
+			st.varFsutil[p] = slices.Clone(argFsutil[i])
+			st.nilness[p] = triTrue
+		}
+	}
+
+	a.inlineDepth++
 	savedDefers := st.defers
+	savedReturned := st.returned
 	st.defers = nil
+	st.returned = false
 	res := a.execStmts(litFE, litFE.body.List, []*execState{st}, nil)
 	for _, s := range res {
-		a.runDefers(litFE, s)
+		if !s.returned {
+			a.runDefers(litFE, s)
+		}
 	}
 	if len(res) > 0 {
 		*st = *mergeStates(res)[0]
 	}
 	st.defers = savedDefers
+	st.returned = savedReturned
+	a.inlineDepth--
+
+	for _, sp := range saved {
+		if sp.hasTok {
+			st.varTok[sp.v] = sp.toks
+		} else {
+			delete(st.varTok, sp.v)
+		}
+		if sp.hasFn {
+			st.varFunc[sp.v] = sp.fns
+		} else {
+			delete(st.varFunc, sp.v)
+		}
+		if sp.hasFsu {
+			st.varFsutil[sp.v] = sp.fsu
+		} else {
+			delete(st.varFsutil, sp.v)
+		}
+		if sp.hasNil {
+			st.nilness[sp.v] = sp.nilState
+		} else {
+			delete(st.nilness, sp.v)
+		}
+	}
 }
 
 func (a *lockAnalyzer) funcTargetsOfExpr(fe *funcEntry, st *execState, expr ast.Expr) []funcID {
