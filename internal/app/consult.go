@@ -271,22 +271,22 @@ func (e Env) consultHost(ctx context.Context, op Operator, r ConsultRequest) (co
 	}
 	server := srv.Endpoint
 	if op.Agent != nil && op.Personal() {
-		key, err := e.hubOfSession(op.Agent.SessionID)
+		p, ok, err := e.Store.SessionPolicy(op.Agent.SessionID)
 		if err != nil {
 			return consultHost{}, err
 		}
-		if key == "" {
+		if !ok || !p.Hub() {
 			return consultHost{}, noHubSession("the personal agent %s runs in no Hub session", op.Agent.Handle)
 		}
 		a := *op.Agent
-		return consultHost{server: op.Agent.Server, session: op.Agent.SessionID, hub: key, opener: &a}, nil
+		return consultHost{server: op.Agent.Server, session: op.Agent.SessionID, hub: p.HubKey, opener: &a}, nil
 	}
 	if op.Agent == nil && op.Loc.Block != "" && r.Session == "" {
 		if blk, err := e.Rex.InspectBlock(ctx, op.Loc.Block); err == nil && blk.SessionID != "" {
-			if key, err := e.hubOfSession(blk.SessionID); err != nil {
+			if p, ok, err := e.Store.SessionPolicy(blk.SessionID); err != nil {
 				return consultHost{}, err
-			} else if key != "" {
-				return consultHost{server: server, session: blk.SessionID, hub: key}, nil
+			} else if ok && p.Hub() {
+				return consultHost{server: server, session: blk.SessionID, hub: p.HubKey}, nil
 			}
 		}
 	}
@@ -408,7 +408,7 @@ type ConsultEntry struct {
 // ListConsults lists the consults of op's Hub: open ones, and with closed
 // also the ended ones.
 func (e Env) ListConsults(ctx context.Context, op Operator, hubFlag string, closed bool) ([]ConsultEntry, error) {
-	key, err := e.operatorHub(ctx, op, hubFlag)
+	scope, err := e.operatorScope(ctx, op, hubFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +418,7 @@ func (e Env) ListConsults(ctx context.Context, op Operator, hubFlag string, clos
 	}
 	out := []ConsultEntry{}
 	for _, r := range rs {
-		if r.Hub != key {
+		if !scope.holds(r) {
 			continue
 		}
 		st := e.consultStatus(ctx, r)
@@ -429,6 +429,28 @@ func (e Env) ListConsults(ctx context.Context, op Operator, hubFlag string, clos
 			Harness: r.Harness, Cwd: r.Cwd, Status: st, OpID: r.OpID, OpenedAt: r.OpenedAt, ClosedAt: r.ClosedAt})
 	}
 	return out, nil
+}
+
+// consultScope is whose consults an Operator reads and closes: those of a
+// Hub, or for a personal agent of a Hub session with no key, those of its
+// own session.
+type consultScope struct {
+	hub     core.HubKey
+	session string
+}
+
+func (s consultScope) holds(r store.ConsultReceipt) bool {
+	return r.Hub == s.hub && (s.hub != "" || r.SessionID == s.session)
+}
+
+// operatorScope is op's consult scope (operatorHub).
+func (e Env) operatorScope(ctx context.Context, op Operator, hubFlag string) (consultScope, error) {
+	key, err := e.operatorHub(ctx, op, hubFlag)
+	s := consultScope{hub: key}
+	if op.Personal() {
+		s.session = op.Agent.SessionID
+	}
+	return s, err
 }
 
 // operatorHub is the Hub op reads: a personal agent's own, else --hub's,
@@ -470,7 +492,7 @@ type ConsultCloseResult struct {
 // changes nothing: the agent keeps running, adopted.
 func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force, dry bool) (ConsultCloseResult, error) {
 	res := ConsultCloseResult{Block: block}
-	key, err := e.operatorHub(ctx, op, "")
+	scope, err := e.operatorScope(ctx, op, "")
 	if err != nil {
 		return res, err
 	}
@@ -478,7 +500,7 @@ func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force,
 	if err != nil {
 		return res, err
 	}
-	rcpt, rec, live, err := e.consultClosePlan(ctx, block, key, force, &res)
+	rcpt, rec, live, err := e.consultClosePlan(ctx, block, scope, force, &res)
 	if err != nil || res.Action != "" || dry {
 		unlock()
 		if dry && err == nil && res.Action == "" {
@@ -518,17 +540,17 @@ func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force,
 }
 
 // consultClosePlan checks block's consult under the lifecycle lock: its
-// receipt is of key's Hub, its block is still where it was opened, and the
+// receipt is in scope, its block is still where it was opened, and the
 // foreground still runs the consult's own process; then its activity,
 // which only force overrides. It sets res.Action for a consult already
 // ended (nothing to do).
-func (e Env) consultClosePlan(ctx context.Context, block string, key core.HubKey, force bool, res *ConsultCloseResult) (store.ConsultReceipt, agent, bool, error) {
+func (e Env) consultClosePlan(ctx context.Context, block string, scope consultScope, force bool, res *ConsultCloseResult) (store.ConsultReceipt, agent, bool, error) {
 	rs, err := e.Store.Consults()
 	if err != nil {
 		return store.ConsultReceipt{}, agent{}, false, err
 	}
 	i := slices.IndexFunc(rs, func(r store.ConsultReceipt) bool { return r.Block == block && block != "" })
-	if i < 0 || rs[i].Hub != key {
+	if i < 0 || !scope.holds(rs[i]) {
 		return store.ConsultReceipt{}, agent{}, false, fault.New(fault.NotFound, "no consult of this Hub runs in block %s (`rex-amq-adapter consult list` lists them)", block).With("kind", "block")
 	}
 	rcpt := rs[i]
