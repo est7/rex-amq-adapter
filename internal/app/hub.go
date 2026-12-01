@@ -97,7 +97,8 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 		err.With("policy_conflict", true)
 	}
 	if reason == core.ReasonSessionPure {
-		err.WithNext(`rex-amq-adapter epic open <name> --cwd <dir> --asked "<the user's words>"`)
+		err.WithNext(`rex-amq-adapter epic open <name> --cwd <dir> --asked "<the user's words>"`).
+			WithHint("a question the user wants to watch in a pane beside the personal agent is a consult: " + core.ConsultOpenCommand + " (L2); an Epic (L3) is for multi-agent work")
 	}
 	return err
 }

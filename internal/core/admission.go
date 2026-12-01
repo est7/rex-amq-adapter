@@ -115,7 +115,7 @@ func AutoPersonal(f SessionFacts, labelled, summoned, unattended, inHub bool) bo
 
 // HubRefusalNotice is what an agent refused admission to a Hub session is
 // told instead of an identity.
-const HubRefusalNotice = "AMQ: this Rex session is a Hub, for personal agents only, so this agent got no AMQ identity, mailbox, or lease. Multi-agent work opens an Epic: `rex-amq-adapter epic open <name> --cwd <dir> --asked \"<the user's words>\"`."
+const HubRefusalNotice = "AMQ: this Rex session is a Hub, for personal agents only, so this agent got no AMQ identity, mailbox, or lease. A question to watch in a pane beside the personal agent is a consult: `rex-amq-adapter consult open <name> --cwd <dir> --asked \"<the user's words>\"` (L2); multi-agent work opens an Epic: `rex-amq-adapter epic open <name> --cwd <dir> --asked \"<the user's words>\"` (L3)."
 
 // ObligationNotice is the start-notice line for n (> 0) Epics linked to a
 // personal agent's Hub whose hand-back waits for it; "" for none.
