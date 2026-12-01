@@ -92,14 +92,21 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 		r.Brief = r.Asked
 	}
 	hash := requestHash(consultIdentity{r.Name, r.Cwd, r.Harness, r.Asked, r.Brief, r.Hub, r.Session})
-	if prev, ok, err := e.Store.ConsultByOp(r.OpID); err != nil {
-		return ConsultResult{}, err
-	} else if ok {
-		return e.replayConsult(ctx, prev, hash)
+	if r.OpID != "" && !r.DryRun {
+		unlock, err := e.Store.LockConsultOp(ctx, r.OpID)
+		if err != nil {
+			return ConsultResult{}, err
+		}
+		defer unlock()
 	}
 	host, err := e.consultHost(ctx, op, r)
 	if err != nil {
 		return ConsultResult{}, err
+	}
+	if prev, ok, err := e.Store.ConsultByOp(r.OpID); err != nil {
+		return ConsultResult{}, err
+	} else if ok {
+		return e.replayConsult(ctx, host, prev, hash)
 	}
 	cwd := r.Cwd
 	if cwd == "" {
@@ -111,6 +118,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
 		return ConsultResult{}, fmt.Errorf("%w: --cwd %s is not a directory", ErrUsage, cwd)
 	}
+	e.preview = r.DryRun // the trust preflight then only reads
 	kind, passed, err := e.consultHarness(ctx, cwd, r.Harness)
 	if err != nil {
 		return ConsultResult{}, err
@@ -127,7 +135,7 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if err != nil {
 		return res, err
 	}
-	rcpt := store.ConsultReceipt{ID: id, OpID: r.OpID, RequestHash: hash, Server: host.server, SessionID: host.session, Hub: host.hub,
+	rcpt := store.ConsultReceipt{ID: id, OpID: r.OpID, RequestHash: hash, State: store.ConsultPending, Server: host.server, SessionID: host.session, Hub: host.hub,
 		Harness: kind, Cwd: cwd, Name: r.Name, OpenedAt: e.Now().UTC()}
 	if host.opener != nil {
 		rcpt.Opener = host.opener.Handle
@@ -147,34 +155,26 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	return res, nil
 }
 
-// launchConsult persists the receipt, then asks Rex for its tab, under the
-// lifecycle lock (so no adoption reads a half-written launch), and binds
-// the reply: a lost reply leaves the receipt unbound, which fails closed.
+// launchConsult persists the receipt pending, asks Rex for its tab, and
+// binds the reply, under the receipt's own lock (no global lock is held
+// across Rex). A lost reply leaves the receipt pending for good: its tab
+// may exist and nothing can tell which, so it fails closed.
 func (e Env) launchConsult(ctx context.Context, rcpt store.ConsultReceipt, label string, argv []string) (window, block string, err error) {
-	unlock, err := e.Store.LockLifecycle(ctx)
+	unlock, err := e.Store.LockConsult(ctx, rcpt.ID)
 	if err != nil {
 		return "", "", err
 	}
 	defer unlock()
-	if prev, ok, err := e.Store.ConsultByOp(rcpt.OpID); err != nil {
-		return "", "", err
-	} else if ok {
-		return "", "", fault.New(fault.Conflict, "op id %q was taken by another consult open meanwhile (%s); retry it to replay that one", rcpt.OpID, prev.ID).With("reason", "op_id_reused")
-	}
 	if err := e.Store.PutConsult(rcpt); err != nil {
 		return "", "", err
 	}
 	window, block, err = e.Rex.NewWindow(ctx, rcpt.SessionID, label, label, rcpt.Cwd, argv)
 	if err != nil {
-		rcpt.Unbound = true
-		if perr := e.Store.PutConsult(rcpt); perr != nil {
-			err = errors.Join(err, perr)
-		}
-		return "", "", fmt.Errorf("Rex did not confirm the consult's tab (%w); the launch is recorded unbound and is never bound to a tab by guess: look for a %q tab in the Hub session and close it there", err, label)
+		return "", "", fmt.Errorf("Rex did not confirm the consult's tab (%w); the launch stays unbound and is never bound to a tab by guess: look for a %q tab in the Hub session and close it there", err, label)
 	}
-	rcpt.Window, rcpt.Block = window, block
+	rcpt.State, rcpt.Window, rcpt.Block = store.ConsultBound, window, block
 	if err := e.Store.PutConsult(rcpt); err != nil {
-		return window, block, err
+		return window, block, fmt.Errorf("the consult's tab %s opened, but its receipt could not record it (%w); the launch stays unbound", block, err)
 	}
 	if err := e.Store.PutTab(store.Tab{WindowID: window, SessionID: rcpt.SessionID, Mode: core.WindowAuto, LastLabel: label}); err != nil {
 		fmt.Fprintf(Diagnostics, "record the tab %s: %v\n", window, err)
@@ -189,7 +189,7 @@ func (e Env) launchConsult(ctx context.Context, rcpt store.ConsultReceipt, label
 func (e Env) consultCommand(rcpt store.ConsultReceipt, kind core.Kind, brief string, l core.Launch) []string {
 	harness := l.Args(kind, consultStart(kind, e.consultBrief(rcpt, brief)))
 	harness = e.trustGate().Args(rcpt.Cwd, harness)
-	cmd := withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...))
+	cmd := withUnattendedEnv(withLaunchEnv(l, append([]string{e.SelfBin, "__internal", "consult-exec", rcpt.ID, "--"}, harness...)))
 	return append([]string{"env", ConsultEnv + "=" + rcpt.ID}, cmd[1:]...)
 }
 
@@ -334,18 +334,19 @@ func noHubSession(format string, a ...any) error {
 		WithHint("consult open never creates a Hub session: the user starts the Hub's personal agent first")
 }
 
-// replayConsult answers an op id already used: the same request replays
-// the launch's outcome (even closed); another request under it is exit 5;
-// a launch whose tab was never confirmed fails closed.
-func (e Env) replayConsult(ctx context.Context, prev store.ConsultReceipt, hash string) (ConsultResult, error) {
-	if prev.RequestHash != hash {
+// replayConsult answers an op id already used, for a caller whose host is
+// host: the same request replays the launch's outcome (even closed);
+// another request, or one of another host, under it is exit 5; a launch
+// Rex never confirmed fails closed (exit 5, uncertain_binding).
+func (e Env) replayConsult(ctx context.Context, host consultHost, prev store.ConsultReceipt, hash string) (ConsultResult, error) {
+	if prev.RequestHash != hash || prev.SessionID != host.session || prev.Server != host.server {
 		return ConsultResult{}, fault.New(fault.Conflict, "op id %q names another consult request", prev.OpID).With("reason", "op_id_reused")
+	}
+	if !prev.Bound() {
+		return ConsultResult{}, fault.New(fault.Conflict, "op id %q's launch never got Rex's confirmation, so its tab cannot be told; nothing was opened again", prev.OpID).With("reason", "uncertain_binding")
 	}
 	res := e.consultResult(ctx, prev)
 	res.Replayed = true
-	if prev.Unbound {
-		return res, fault.New(fault.Conflict, "op id %q's launch never got Rex's reply, so its tab cannot be told; nothing was opened again", prev.OpID).With("reason", "uncertain_binding")
-	}
 	return res, nil
 }
 
@@ -360,7 +361,7 @@ func (e Env) consultStatus(ctx context.Context, rcpt store.ConsultReceipt) strin
 	switch {
 	case !rcpt.Open():
 		return rcpt.Closed
-	case rcpt.Unbound:
+	case !rcpt.Bound():
 		return ConsultUnbound
 	case rcpt.Handle != "":
 		if rec, ok, err := e.agentOf(rcpt.Handle); err == nil && ok && rec.Live() && rec.BlockID == rcpt.Block {
@@ -374,17 +375,20 @@ func (e Env) consultStatus(ctx context.Context, rcpt store.ConsultReceipt) strin
 	return ConsultLaunched
 }
 
-// AwaitConsult waits for the consult's adoption, as agent await does.
+// AwaitConsult waits for the consult's adoption: adopted only when this
+// launch's receipt names its consultant, live in its block.
 func (e Env) AwaitConsult(ctx context.Context, res ConsultResult) (ConsultResult, core.Startup, error) {
 	s, err := e.AwaitStartup(ctx, res.Block)
 	if err != nil {
 		return res, s, err
 	}
-	if rcpt, ok, err := e.Store.Consult(res.receipt); err == nil && ok {
-		res.Handle = rcpt.Handle
+	rcpt, ok, err := e.Store.Consult(res.receipt)
+	if err != nil || !ok {
+		return res, s, err
 	}
-	if s.Handle != "" {
-		res.Handle, res.Status = s.Handle, ConsultAdopted
+	res.Handle, res.Status = rcpt.Handle, e.consultStatus(ctx, rcpt)
+	if res.Status != ConsultAdopted && s.Handle != "" {
+		s.Status = "not_the_consult"
 	}
 	return res, s, nil
 }
@@ -485,134 +489,216 @@ type ConsultCloseResult struct {
 	Session string      `json:"session_id"`
 }
 
-// CloseConsult closes the consult whose tab is block, for op: it checks
-// the block's binding (its receipt, the foreground the consult runs as, the
-// Hub session it was opened in), then its activity (unless force), and only
-// then departs the consultant and closes that block alone. A refused close
-// changes nothing: the agent keeps running, adopted.
+// CloseConsult closes the consult whose tab is block, for op, in this
+// order: it checks the block's binding (a receipt Rex confirmed for it, of
+// op's scope, the block still alone in that tab of that session, and the
+// consult's own bootstrap process in its foreground), then activity
+// (unless force), then asks Rex to close that block alone; only once the
+// block is gone does it depart the consultant and stamp the receipt. A
+// refused or failed close changes nothing: the consultant keeps running,
+// adopted. Every step is idempotent, so a retry finishes a close that
+// stopped halfway. No global lock is held across Rex.
 func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force, dry bool) (ConsultCloseResult, error) {
 	res := ConsultCloseResult{Block: block}
-	scope, err := e.operatorScope(ctx, op, "")
+	rcpt, err := e.consultOfBlock(ctx, op, block)
 	if err != nil {
 		return res, err
 	}
-	unlock, err := e.Store.LockLifecycle(ctx)
-	if err != nil {
-		return res, err
-	}
-	rcpt, rec, live, err := e.consultClosePlan(ctx, block, scope, force, &res)
-	if err != nil || res.Action != "" || dry {
-		unlock()
-		if dry && err == nil && res.Action == "" {
-			res.Action, res.DryRun = "closed", true
-		}
-		return res, err
-	}
-	var left agent
-	if live {
-		if left, err = e.departQuietly(rec, store.DepartRetired); err != nil {
-			unlock()
-			return res, fmt.Errorf("depart %s: %w", rec.Handle, err)
-		}
-	}
-	cerr := e.Rex.CloseBlock(ctx, block)
-	switch {
-	case cerr == nil:
-		res.Pane = PaneClosed
-	case errors.Is(cerr, rex.ErrNotFound):
-		res.Pane, cerr = PaneGone, nil
-	}
-	if cerr != nil {
-		unlock()
-		return res, fmt.Errorf("%s departed, but its tab did not close (%w); close it with `rex block close %s`", rec.Handle, cerr, block)
-	}
-	rcpt.ClosedAt, rcpt.Closed = e.Now().UTC(), store.ConsultClosed
-	err = e.Store.PutConsult(rcpt)
-	unlock()
-	res.Action = "closed"
-	if live {
-		err = errors.Join(err, e.finishQuietly(ctx, []agent{left}))
-		if rep, rerr := e.retireRoster(ctx, []core.Handle{rec.Handle}, nil); rerr != nil || len(rep.Kept) > 0 {
-			fmt.Fprintf(Diagnostics, "retire %s from the roster: kept %v: %v\n", rec.Handle, rep.Kept, rerr)
-		}
-	}
-	return res, err
-}
-
-// consultClosePlan checks block's consult under the lifecycle lock: its
-// receipt is in scope, its block is still where it was opened, and the
-// foreground still runs the consult's own process; then its activity,
-// which only force overrides. It sets res.Action for a consult already
-// ended (nothing to do).
-func (e Env) consultClosePlan(ctx context.Context, block string, scope consultScope, force bool, res *ConsultCloseResult) (store.ConsultReceipt, agent, bool, error) {
-	rs, err := e.Store.Consults()
-	if err != nil {
-		return store.ConsultReceipt{}, agent{}, false, err
-	}
-	i := slices.IndexFunc(rs, func(r store.ConsultReceipt) bool { return r.Block == block && block != "" })
-	if i < 0 || !scope.holds(rs[i]) {
-		return store.ConsultReceipt{}, agent{}, false, fault.New(fault.NotFound, "no consult of this Hub runs in block %s (`rex-amq-adapter consult list` lists them)", block).With("kind", "block")
-	}
-	rcpt := rs[i]
 	res.Handle, res.Session = rcpt.Handle, rcpt.SessionID
+	unlock, err := e.Store.LockConsult(ctx, rcpt.ID)
+	if err != nil {
+		return res, err
+	}
+	defer unlock()
+	if rcpt, _, err = e.Store.Consult(rcpt.ID); err != nil {
+		return res, err
+	}
 	if !rcpt.Open() {
 		res.Action = "already_" + rcpt.Closed
-		return rcpt, agent{}, false, nil
+		return res, e.finishConsult(ctx, rcpt, rcpt.Closed)
 	}
-	blk, err := e.Rex.InspectBlock(ctx, block)
-	if errors.Is(err, rex.ErrNotFound) {
-		// The tab is gone already (closed by the user, or its harness
-		// exited): the consult ended on its own.
-		rcpt.ClosedAt, rcpt.Closed = e.Now().UTC(), store.ConsultExited
+	gone, err := e.consultBindingHolds(ctx, rcpt, force)
+	if err != nil {
+		return res, err
+	}
+	if dry {
+		res.Action, res.DryRun = "closed", true
+		if gone {
+			res.Action = "exited"
+		}
+		return res, nil
+	}
+	how := store.ConsultExited
+	if !gone {
+		cctx, cancel := context.WithTimeout(ctx, retireRexFor)
+		cerr := e.Rex.CloseBlock(cctx, block)
+		cancel()
+		switch {
+		case cerr == nil:
+			res.Pane, how = PaneClosed, store.ConsultClosed
+		case errors.Is(cerr, rex.ErrNotFound):
+			res.Pane = PaneGone
+		default:
+			return res, fmt.Errorf("the consult's tab did not close (%w); nothing changed, and the consultant still runs: run consult close again", cerr)
+		}
+		if _, err := e.Rex.InspectBlock(ctx, block); err == nil {
+			return res, fmt.Errorf("Rex reported the consult's block %s closed, yet it is still there; nothing changed: run consult close again", block)
+		} else if !errors.Is(err, rex.ErrNotFound) {
+			return res, fmt.Errorf("the consult's block %s may still be open (%w); its consultant was not departed: run consult close again", block, err)
+		}
+	}
+	res.Action = "closed"
+	if how == store.ConsultExited && res.Pane == "" {
 		res.Action = "exited"
-		return rcpt, agent{}, false, e.Store.PutConsult(rcpt)
+	}
+	return res, e.finishConsult(ctx, rcpt, how)
+}
+
+// consultOfBlock is the receipt Rex confirmed for block, of op's scope: a
+// personal agent's own Hub (or, with no Hub key, its session); for an
+// outside Operator, any Hub session of this server.
+func (e Env) consultOfBlock(ctx context.Context, op Operator, block string) (store.ConsultReceipt, error) {
+	rs, err := e.Store.Consults()
+	if err != nil {
+		return store.ConsultReceipt{}, err
+	}
+	i := slices.IndexFunc(rs, func(r store.ConsultReceipt) bool { return block != "" && r.Bound() && r.Block == block })
+	notFound := fault.New(fault.NotFound, "no consult runs in block %s (`rex-amq-adapter consult list` lists them)", block).With("kind", "block")
+	if i < 0 {
+		return store.ConsultReceipt{}, notFound
+	}
+	r := rs[i]
+	if op.Personal() {
+		scope, err := e.operatorScope(ctx, op, "")
+		if err != nil {
+			return r, err
+		}
+		if !scope.holds(r) {
+			return r, notFound
+		}
+		return r, nil
+	}
+	srv, err := e.Rex.Whoami(ctx)
+	if err != nil {
+		return r, err
+	}
+	if r.Server != srv.Endpoint {
+		return r, notFound
+	}
+	return r, nil
+}
+
+// consultBindingHolds checks, with Rex, that rcpt's block may be closed:
+// gone already (gone true: the consult ended on its own), or still in the
+// tab it was opened in, alone there, running the consult's own bootstrap
+// process, and at rest unless force. Anything Rex cannot confirm refuses.
+func (e Env) consultBindingHolds(ctx context.Context, rcpt store.ConsultReceipt, force bool) (gone bool, err error) {
+	blk, err := e.Rex.InspectBlock(ctx, rcpt.Block)
+	if errors.Is(err, rex.ErrNotFound) {
+		return true, nil
 	}
 	if err != nil {
-		return rcpt, agent{}, false, err
+		return false, err
 	}
 	if blk.SessionID != rcpt.SessionID || blk.WindowID != rcpt.Window {
-		return rcpt, agent{}, false, consultMoved("its block moved out of the tab it was opened in (now %s in %s)", blk.WindowID, blk.SessionID)
+		return false, consultMoved("its block moved out of the tab it was opened in (now %s in %s)", blk.WindowID, blk.SessionID)
 	}
-	if blocks, err := e.Rex.ListBlocks(ctx, rcpt.SessionID); err == nil {
-		for _, b := range blocks {
-			if b.WindowID == rcpt.Window && b.ID != block {
-				return rcpt, agent{}, false, consultMoved("its tab holds another pane now (%s)", b.ID)
-			}
-		}
-	}
-	fg, ok, err := e.Rex.Foreground(ctx, block)
+	blocks, err := e.Rex.ListBlocks(ctx, rcpt.SessionID)
 	if err != nil {
-		return rcpt, agent{}, false, err
+		return false, fmt.Errorf("the tab of the consult cannot be read (%w), so it is not closed", err)
 	}
-	if !ok || rcpt.Process.PID == 0 || fg.PID != rcpt.Process.PID || !sameStartStrict(rcpt.Process) {
-		if rcpt.Process.PID == 0 && rcpt.Handle == "" {
-			// Never started its harness (the bootstrap did not run): the
-			// block shows only its launch, so closing it by id is safe.
-			return rcpt, agent{}, false, nil
+	for _, b := range blocks {
+		if b.WindowID == rcpt.Window && b.ID != rcpt.Block {
+			return false, consultMoved("its tab holds another pane now (%s)", b.ID)
 		}
-		return rcpt, agent{}, false, consultMoved("its tab's foreground is no longer the consult's process")
 	}
-	rec, live := agent{}, false
+	fg, ok, err := e.Rex.Foreground(ctx, rcpt.Block)
+	if err != nil {
+		return false, err
+	}
+	if rcpt.Process.PID == 0 {
+		return false, consultMoved("its harness never bound its process to the launch (its bootstrap did not run), so what its tab shows is unproven: close the tab yourself once you see it is the consult's")
+	}
+	if !ok || fg.PID != rcpt.Process.PID || !sameStartStrict(rcpt.Process) {
+		return false, consultMoved("its tab's foreground is no longer the consult's process")
+	}
+	if force {
+		return false, nil
+	}
+	var rec *agent
+	name := rcpt.Name
 	if rcpt.Handle != "" {
 		if r, ok, err := e.agentOf(rcpt.Handle); err != nil {
-			return rcpt, agent{}, false, err
-		} else if ok && r.Live() && r.BlockID == block {
-			rec, live = r, true
+			return false, err
+		} else if ok && r.Live() && r.BlockID == rcpt.Block {
+			rec, name = &r, string(r.Handle)
 		}
 	}
-	if live && !force {
-		why, err := e.unrest(ctx, e.Rex, rec)
+	why, err := e.unrestIn(ctx, e.Rex, rec, rcpt.Block, name)
+	if err != nil {
+		return false, err
+	}
+	if why != "" {
+		return false, fault.New(fault.Busy, "%s: the consultant is not at rest (%s); wait for it to finish", ErrRefused, why).
+			WithCause(ErrRefused).With("reason", "not_at_rest").
+			WithHint("--force closes it anyway; use it only when the user says to close it while it works").
+			WithNext("rex-amq-adapter consult close " + rcpt.Block + " --force")
+	}
+	return false, nil
+}
+
+// finishConsult ends rcpt, whose block is gone: it departs its consultant
+// (only one still live in that block), finishes the departure, and stamps
+// the receipt how; a retry after any failure does what is left.
+func (e Env) finishConsult(ctx context.Context, rcpt store.ConsultReceipt, how string) error {
+	var errs []error
+	if rcpt.Handle != "" {
+		if err := e.departConsultant(ctx, rcpt); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if rcpt.Open() {
+		rcpt.ClosedAt, rcpt.Closed = e.Now().UTC(), how
+		if err := e.Store.PutConsult(rcpt); err != nil {
+			errs = append(errs, fmt.Errorf("stamp the consult's receipt closed: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// departConsultant departs rcpt's consultant as retired when it is still
+// live in rcpt's block, and finishes its departure, which a retry or
+// collection finishes too.
+func (e Env) departConsultant(ctx context.Context, rcpt store.ConsultReceipt) error {
+	left, err := func() (agent, error) {
+		unlock, err := e.Store.LockLifecycle(ctx)
 		if err != nil {
-			return rcpt, rec, live, err
+			return agent{}, err
 		}
-		if why != "" {
-			return rcpt, rec, live, fault.New(fault.Busy, "%s: the consultant is not at rest (%s); wait for it to finish", ErrRefused, why).
-				WithCause(ErrRefused).With("reason", "not_at_rest").
-				WithHint("--force closes it anyway; use it only when the user says to close it while it works").
-				WithNext("rex-amq-adapter consult close " + block + " --force")
+		defer unlock()
+		rec, ok, err := e.agentOf(rcpt.Handle)
+		if err != nil || !ok {
+			return agent{}, err
 		}
+		if !rec.Live() {
+			return rec, nil
+		}
+		if rec.BlockID != rcpt.Block || rec.Role != core.ConsultantRole {
+			return agent{}, nil
+		}
+		return e.departQuietly(rec, store.DepartRetired)
+	}()
+	if err != nil {
+		return fmt.Errorf("depart %s: %w", rcpt.Handle, err)
 	}
-	return rcpt, rec, live, nil
+	if left.Handle == "" {
+		return nil
+	}
+	err = e.finishQuietly(ctx, []agent{left})
+	if rep, rerr := e.retireRoster(ctx, []core.Handle{rcpt.Handle}, nil); rerr != nil || len(rep.Kept) > 0 {
+		fmt.Fprintf(Diagnostics, "retire %s from the roster: kept %v: %v\n", rcpt.Handle, rep.Kept, rerr)
+	}
+	return err
 }
 
 func consultMoved(format string, a ...any) error {

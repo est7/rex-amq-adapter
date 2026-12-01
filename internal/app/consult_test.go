@@ -3,10 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -21,6 +24,7 @@ func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal 
 	t.Helper()
 	e, term, hubDir = hubWorld(t)
 	e.TranscriptHome = t.TempDir()
+	e.FenceDir = filepath.Join(t.TempDir(), "fence")
 	trustTemp(t, e)
 	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
 	rec, ok, err := e.agentAt("block:a")
@@ -52,7 +56,7 @@ func startConsult(t *testing.T, e *Env, term *fakeTerm, res ConsultResult, sessi
 		t.Fatal(err)
 	}
 	term.mu.Lock()
-	term.fgs[res.Block] = rex.Process{PID: pid, Name: "pi", Cwd: res.Cwd}
+	term.fgs[res.Block] = rex.Process{PID: pid, Name: string(res.Harness), Cwd: res.Cwd}
 	term.label = core.ConsultantRole + " | x"
 	term.mu.Unlock()
 	defer func() {
@@ -63,7 +67,7 @@ func startConsult(t *testing.T, e *Env, term *fakeTerm, res ConsultResult, sessi
 	prev := e.Ancestors
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
 	defer func() { e.Ancestors = prev }()
-	a, err := e.Adopt(context.Background(), Location{Block: res.Block}, core.Pi, HookInput{SessionID: session, AgentPID: pid, Consult: res.Receipt()})
+	a, err := e.Adopt(context.Background(), Location{Block: res.Block}, res.Harness, HookInput{SessionID: session, AgentPID: pid, Consult: res.Receipt()})
 	if err != nil {
 		t.Fatalf("adopt the consultant: %v", err)
 	}
@@ -154,6 +158,13 @@ func TestConsultReceiptReplay(t *testing.T) {
 		t.Fatalf("two op ids gave one consult: %+v", other)
 	}
 	// After close, the same op id still replays, and opens nothing.
+	pid := orphan(t)
+	if err := e.bindConsultProcess(ctx, first.Receipt(), pid); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[first.Block] = rex.Process{PID: pid, Name: "claude"}
+	term.mu.Unlock()
 	if _, err := e.CloseConsult(ctx, personal, first.Block, false, false); err != nil {
 		t.Fatalf("close an unadopted consult by block: %v", err)
 	}
@@ -264,8 +275,20 @@ func TestConsultClose(t *testing.T) {
 	if res, err := e.CloseConsult(ctx, personal, one.Block, false, false); err != nil || res.Action != "already_closed" {
 		t.Fatalf("a second close: %+v %v", res, err)
 	}
-	// An unadopted consult closes by its block.
+	// An unadopted consult whose harness runs closes by its block; one
+	// whose bootstrap never bound its process is refused: what its tab
+	// shows is unproven.
 	three := openConsult(t, e, personal, "three")
+	if _, err := e.CloseConsult(ctx, personal, three.Block, true, false); func() bool { c, r := faultOf(err); return c != fault.Conflict || r != "binding_changed" }() {
+		t.Fatalf("a consult that never bound its process: %v", err)
+	}
+	pid3 := orphan(t)
+	if err := e.bindConsultProcess(ctx, three.Receipt(), pid3); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[three.Block] = rex.Process{PID: pid3, Name: "claude"}
+	term.mu.Unlock()
 	if res, err := e.CloseConsult(ctx, personal, three.Block, false, false); err != nil || res.Action != "closed" || !slices.Contains(term.closed, three.Block) {
 		t.Fatalf("an unadopted consult: %+v %v", res, err)
 	}
@@ -352,15 +375,28 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	}
 	e.Ancestors = nil
 
-	// After close, the process is no consult's any more.
+	// Another state directory (REX_AMQ_ADAPTER_HOME moved) reads the same
+	// registry: the fence holds.
+	other := e
+	other.Paths = store.Paths{Home: t.TempDir()}
+	other.Store = store.Store{P: other.Paths}
+	other.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid()}, {PID: pid}}, nil }
+	if code, reason := faultOf(other.HumanGate(func(string) string { return "" })); code != fault.GuardDenied || reason != GuardConsult {
+		t.Errorf("another state directory escaped the fence: %s %s", code, reason)
+	}
+	// An unreadable ancestry is refused, not taken for the user.
+	other.Ancestors = func() ([]proc, error) { return nil, errors.New("sysctl failed") }
+	if code, reason := faultOf(other.fenceConsult()); code != fault.GuardDenied || reason != GuardConsult {
+		t.Errorf("an unreadable ancestry passed the fence: %s %s", code, reason)
+	}
+	// After close, the process is still the consult's while it lives.
+	term.mu.Lock()
+	term.fgs[res.Block] = rex.Process{PID: pid, Name: "pi"}
+	term.mu.Unlock()
 	if _, err := e.CloseConsult(ctx, personal, res.Block, true, false); err != nil {
 		t.Fatal(err)
 	}
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
-	if err := e.fenceConsult(); err != nil {
-		t.Errorf("a closed consult still fences: %v", err)
-	}
-	e.Ancestors = nil
+	fenced("after its consult closed")
 }
 
 // A consultant and the personal agents of its Hub mail each other through
@@ -445,4 +481,239 @@ func TestConsultMail(t *testing.T) {
 	if strings.Contains(core.SessionNotice(c1.Handle, core.ConsultantRole, "/x/rex-amq-adapter", 0), "skill show peers") {
 		t.Error("a consultant is pointed at starting peers")
 	}
+}
+
+// Review S2-1, S2-4, S2-5: a close needs a proven binding and an at-rest
+// harness, adopted or not; a failed close leaves the consultant adopted
+// and the receipt open, and a retry finishes it.
+func TestConsultCloseNeedsProof(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	refused := func(what string, err error, code fault.Code, reason string) {
+		t.Helper()
+		if c, r := faultOf(err); c != code || r != reason {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	// Bound but its bootstrap never ran, an editor in the tab: refused even
+	// with --force.
+	one := openConsult(t, e, personal, "one")
+	for _, fg := range []rex.Process{{PID: orphan(t), Name: "vim"}, {}} {
+		term.mu.Lock()
+		term.fgs[one.Block] = fg
+		term.mu.Unlock()
+		_, err := e.CloseConsult(ctx, personal, one.Block, true, false)
+		refused(fmt.Sprintf("an unproven foreground %+v", fg), err, fault.Conflict, "binding_changed")
+		if slices.Contains(term.closed, one.Block) {
+			t.Fatal("an unproven tab was closed")
+		}
+	}
+	// A tab whose layout cannot be read: refused.
+	c1, _ := startConsult(t, &e, term, one, "c1")
+	term.mu.Lock()
+	term.listErr = errors.New("rex timed out")
+	term.mu.Unlock()
+	if _, err := e.CloseConsult(ctx, personal, one.Block, true, false); err == nil {
+		t.Fatal("closed with the tab's layout unknown")
+	}
+	term.mu.Lock()
+	term.listErr = nil
+	term.mu.Unlock()
+	// A bound, unadopted harness that works: busy unless forced.
+	two := openConsult(t, e, personal, "two")
+	pid2 := orphan(t)
+	if err := e.bindConsultProcess(ctx, two.Receipt(), pid2); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[two.Block] = rex.Process{PID: pid2, Name: "claude"}
+	term.states = map[string]rex.Status{two.Block: {State: "working"}}
+	term.mu.Unlock()
+	_, err := e.CloseConsult(ctx, personal, two.Block, false, false)
+	refused("a working unadopted harness", err, fault.Busy, "not_at_rest")
+	// Rex refuses the close: nothing changes; a retry finishes it.
+	term.mu.Lock()
+	term.closeErr = errors.New("rex rejected the call")
+	term.mu.Unlock()
+	if _, err := e.CloseConsult(ctx, personal, one.Block, true, false); err == nil {
+		t.Fatal("a failed close reported success")
+	}
+	if r := recordNamed(t, e, c1.Handle); !r.Live() || !r.Adopted() {
+		t.Fatalf("a failed close detached the consultant: %+v", r)
+	}
+	if rc, _, _ := e.Store.Consult(one.Receipt()); !rc.Open() {
+		t.Fatalf("a failed close stamped the receipt: %+v", rc)
+	}
+	term.mu.Lock()
+	term.closeErr = nil
+	term.mu.Unlock()
+	if res, err := e.CloseConsult(ctx, personal, one.Block, true, false); err != nil || res.Action != "closed" {
+		t.Fatalf("the retry: %+v %v", res, err)
+	}
+	if r := recordNamed(t, e, c1.Handle); r.Live() {
+		t.Fatal("closed, yet live")
+	}
+}
+
+// Review S2-2: adoption needs a receipt Rex confirmed for that very block,
+// on the receipt's harness; an unbound receipt admits nobody.
+func TestConsultAdoptionNeedsTheBoundBlock(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	res := openConsult(t, e, personal, "q")
+	pid := orphan(t)
+	if err := e.bindConsultProcess(ctx, res.Receipt(), pid); err != nil {
+		t.Fatal(err)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
+	defer func() { e.Ancestors = nil }()
+	term.mu.Lock()
+	term.fgs["block:b"] = rex.Process{PID: pid, Name: "claude"}
+	term.fgs[res.Block] = rex.Process{PID: pid, Name: "claude"}
+	term.mu.Unlock()
+	for name, c := range map[string]struct {
+		block string
+		kind  core.Kind
+	}{
+		"another block of the session": {"block:b", core.Claude},
+		"another harness":              {res.Block, core.Pi},
+	} {
+		if _, err := e.Adopt(ctx, Location{Block: c.block}, c.kind, HookInput{SessionID: "x-" + name, AgentPID: pid, Consult: res.Receipt()}); err == nil {
+			t.Errorf("%s: adopted", name)
+		}
+	}
+	// A pending receipt (Rex's reply lost): nobody is adopted from it.
+	term.mu.Lock()
+	term.launchThenFail = errors.New("rex timed out")
+	term.mu.Unlock()
+	if _, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "lost", Harness: "claude", Asked: "x", OpID: "op:lost"}); err == nil {
+		t.Fatal("a lost reply opened a consult")
+	}
+	term.mu.Lock()
+	term.launchThenFail = nil
+	l := term.launches[len(term.launches)-1]
+	term.mu.Unlock()
+	rs, _ := e.Store.Consults()
+	lost := rs[len(rs)-1]
+	if lost.Bound() || lost.State != store.ConsultPending {
+		t.Fatalf("lost receipt %+v", lost)
+	}
+	if err := e.bindConsultProcess(ctx, lost.ID, orphan(t)); err != nil {
+		t.Fatal(err)
+	}
+	lost, _, _ = e.Store.Consult(lost.ID)
+	// Even when it names the tab Rex opened (a guess the adapter never
+	// makes), a pending receipt admits nobody.
+	lost.Window, lost.Block = l.Window, l.Block
+	if err := e.Store.PutConsult(lost); err != nil {
+		t.Fatal(err)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: lost.Process.PID}}, nil }
+	term.mu.Lock()
+	term.fgs[l.Block] = rex.Process{PID: lost.Process.PID, Name: "claude"}
+	term.mu.Unlock()
+	if _, err := e.Adopt(ctx, Location{Block: l.Block}, core.Claude, HookInput{SessionID: "lost", AgentPID: lost.Process.PID, Consult: lost.ID}); err == nil {
+		t.Fatal("an unbound receipt admitted its tab's agent")
+	}
+}
+
+// Review S2-6, S2-7, S2-8, S2-9: an outside Operator closes a consult it
+// opened in another Hub; replay is checked against the caller's host and
+// a pending receipt fails closed; a dry run writes nothing; the launch
+// runs unattended.
+func TestConsultOpenAndCloseContracts(t *testing.T) {
+	e, term, hubDir, personal := consultWorld(t)
+	ctx := context.Background()
+	// A second Hub, with its own live session.
+	second := t.TempDir()
+	putHub(t, e, "session:t", core.NewHubKey(fakeServer, physical(t, second)))
+	outside := Operator{}
+	res, err := e.OpenConsult(ctx, outside, ConsultRequest{Name: "x", Harness: "claude", Asked: "x", Hub: second, OpID: "op:x"})
+	if err != nil || res.SessionID != "session:t" {
+		t.Fatalf("open in the second Hub: %+v %v", res, err)
+	}
+	if l := term.launches[len(term.launches)-1]; !slices.Contains(l.Command, UnattendedEnv+"=1") {
+		t.Errorf("the consult does not run unattended: %q", l.Command)
+	}
+	pid := orphan(t)
+	if err := e.bindConsultProcess(ctx, res.Receipt(), pid); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[res.Block] = rex.Process{PID: pid, Name: "claude"}
+	term.mu.Unlock()
+	if r, err := e.CloseConsult(ctx, outside, res.Block, false, false); err != nil || r.Action != "closed" {
+		t.Fatalf("an outside Operator closes the consult it opened in another Hub: %+v %v", r, err)
+	}
+	// The personal agent of the first Hub may not close another Hub's.
+	other, _ := e.OpenConsult(ctx, outside, ConsultRequest{Name: "y", Harness: "claude", Asked: "y", Hub: second})
+	if _, err := e.CloseConsult(ctx, personal, other.Block, true, false); func() bool { c, _ := faultOf(err); return c != fault.NotFound }() {
+		t.Errorf("a personal agent closed another Hub's consult: %v", err)
+	}
+	// Replay from another host is no replay.
+	if _, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "x", Harness: "claude", Asked: "x", Hub: second, OpID: "op:x"}); func() bool { c, r := faultOf(err); return c != fault.Conflict || r != "op_id_reused" }() {
+		t.Errorf("another host replayed the op: %v", err)
+	}
+	// A receipt left pending (the open died before Rex replied).
+	if err := e.Store.PutConsult(store.ConsultReceipt{ID: "pend", OpID: "op:pend", RequestHash: requestHash(consultIdentity{"p", "", "claude", "p", "p", "", ""}),
+		State: store.ConsultPending, Server: fakeServer, SessionID: "session:s", Hub: core.NewHubKey(fakeServer, hubDir), Harness: core.Claude, Name: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	launched := len(term.launches)
+	if _, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "p", Harness: "claude", Asked: "p", OpID: "op:pend"}); func() bool { c, r := faultOf(err); return c != fault.Conflict || r != "uncertain_binding" }() {
+		t.Errorf("a pending receipt replayed: %v", err)
+	}
+	if len(term.launches) != launched {
+		t.Error("a pending receipt's retry launched")
+	}
+	// Dry runs write nothing.
+	before := stateFiles(t, e)
+	if r, err := e.OpenConsult(ctx, personal, ConsultRequest{Name: "d", Harness: "claude", Asked: "d", Cwd: t.TempDir(), DryRun: true}); err != nil || !r.DryRun {
+		t.Fatalf("dry open: %+v %v", r, err)
+	}
+	gone := openConsult(t, e, personal, "gone")
+	before = stateFiles(t, e)
+	term.mu.Lock()
+	delete(term.windows, gone.Block)
+	term.closed = append(term.closed, gone.Block)
+	term.mu.Unlock()
+	if r, err := e.CloseConsult(ctx, personal, gone.Block, false, true); err != nil || !r.DryRun {
+		t.Fatalf("dry close: %+v %v", r, err)
+	}
+	sameState(t, "consult close --dry-run", before, stateFiles(t, e))
+}
+
+// Review S2-10: a Rex call that stalls during consult open or close holds
+// no global lock: hooks still take the lifecycle lock meanwhile.
+func TestConsultHoldsNoGlobalLockAcrossRex(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	one := openConsult(t, e, personal, "one")
+	startConsult(t, &e, term, one, "c1")
+	free := func(what string) {
+		t.Helper()
+		lctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		unlock, err := e.Store.LockLifecycle(lctx)
+		if err != nil {
+			t.Errorf("%s holds the lifecycle lock: %v", what, err)
+			return
+		}
+		unlock()
+	}
+	term.mu.Lock()
+	term.closeHangs = true
+	term.started = func(launch) { free("consult open's NewWindow") }
+	term.mu.Unlock()
+	openConsult(t, e, personal, "two")
+	done := make(chan struct{})
+	go func() {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, _ = e.CloseConsult(cctx, personal, one.Block, true, false)
+		close(done)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	free("a stalled consult close")
+	<-done
 }
