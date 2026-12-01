@@ -2164,10 +2164,16 @@ unplaced, so nothing new reaches it, while what it sent keeps its send-time
 provenance.
 
 `consult close <block>` checks, holding only the receipt's lock, that the
-block is the receipt's, still alone in its tab, and runs the bootstrap's own
-process; then that it is at rest, adopted or not (`--force` skips only that);
-then asks Rex to close that block, and departs the consultant and stamps the
-receipt only once the block is gone. A refused or failed close changes
+consultant is at rest by one full snapshot of its pane, adopted or not
+(`--force` skips only that); then that the block is the receipt's, still
+alone in its tab, and runs the bootstrap's own process. It never names the
+block to Rex, whose close cannot be conditioned on the foreground: it
+checks the bootstrap's incarnation once more and sends that process
+`SIGHUP`, and Rex removes the tab of a program that exits. A program that
+replaced the consult, a split, or a move after the checks is therefore
+never what ends. Once the process is gone it departs the consultant the
+receipt names (under the lifecycle lock adoption commits under) and stamps
+the receipt. A refused close, or a process that does not exit, changes
 nothing, and a retry finishes one that stopped halfway. Closing the tab or the
 harness exiting ends a consult too: `agent collect` retires its lease, and
 `consult list` shows it exited.

@@ -553,9 +553,11 @@ The consultant mails one actionable summary to the personal agent that opened
 it when you conclude, and answers any personal agent of the Hub by handle
 (`personal_consultant_same_hub`); it mails no other consultant, worker, or
 narrator, and nothing reaches the Hub inbox or a link. `consult close` checks
-the block is still the consult's (refused even with `--force` when another
-program or pane is there), then that it is at rest (`--force` skips only
-that), and closes that one block; closing the tab or quitting the harness ends
+that the consultant is at rest (`--force` skips only that), then that the
+block is still the consult's (refused even with `--force` when another
+program or pane is there), and then ends the consult's own process, which
+Rex follows by removing its tab, so nothing else is ever closed; a process
+that does not exit is reported and left running; closing the tab or quitting the harness ends
 it too, and `agent collect` retires its lease. Mail it sent before it ended
 stays readable.
 
