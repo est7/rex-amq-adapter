@@ -353,6 +353,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			return 0, m.printKept(*asJSON, route, pendingState)
 		}
 	}
+	if sent.ID != "" && m.rec.Role == core.NarratorRole {
+		m.e.failoverDepartedPersonal(ctx, sent.To, o.To)
+	}
 	if *asJSON {
 		if len(receipt) > 0 {
 			_, err := m.stdout.Write(receipt)
@@ -474,6 +477,45 @@ func (e Env) repairWakers(ctx context.Context, to []string) {
 		if err := e.ensureWaker(ctx, rec); err != nil {
 			fmt.Fprintf(Diagnostics, "the waker of %s: %v\n", h, err)
 		}
+	}
+}
+
+// failoverDepartedPersonal redelivers unread narrator mail from any personal
+// recipient that departed mid-delivery (whose finishDeparture may already have
+// scanned an empty inbox and cleared Unfinished before AMQ wrote the message),
+// then repairs wakers for any live failover targets.
+func (e Env) failoverDepartedPersonal(ctx context.Context, sentTo []string, origTo []core.Handle) {
+	var handles []core.Handle
+	for _, h := range sentTo {
+		if h != "" && !slices.Contains(handles, core.Handle(h)) {
+			handles = append(handles, core.Handle(h))
+		}
+	}
+	if len(handles) == 0 {
+		handles = uniqueHandles(origTo)
+	}
+	var wake []string
+	for _, h := range handles {
+		rec, ok, err := e.agentOf(h)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "check departed recipient %s: %v\n", h, err)
+			continue
+		}
+		if !ok || rec.Live() || rec.Role != core.PersonalRole {
+			continue
+		}
+		targets, err := e.redeliverFromTargets(ctx, rec)
+		if err != nil {
+			fmt.Fprintf(Diagnostics, "failover from departed %s: %v\n", h, err)
+		}
+		for _, t := range targets {
+			if s := string(t); s != "" && !slices.Contains(wake, s) {
+				wake = append(wake, s)
+			}
+		}
+	}
+	if len(wake) > 0 {
+		e.repairWakers(ctx, wake)
 	}
 }
 

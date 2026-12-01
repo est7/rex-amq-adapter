@@ -2077,13 +2077,17 @@ at a trailing line with no newline; the next writer cuts such a line off.
   delivered, best effort, to a live, reachable personal agent of the Hub;
   with none, or when the delivery fails, the inbox alone keeps it and the
   send answers `routed_to: hub` (exit 0). amq gives the id only on delivery,
-  so the line holds an immutable `delivery` token separate from delivery state
-  (`pending`, `attempted`, `hub_only`, `delivered`) in `delivered/<token>.json`,
-  which also saves the public amq receipt JSON; before spawning amq on an
-  `--op-id` send, `attempted` (with target recipients) must be persisted, and
-  retries reconcile sender outbox and recipient mailboxes before allowing a
-  resend, failing closed to `delivery_state: pending` when an attempt is
-  unresolved. `--op-id` is scoped by Hub and Epic (checking caller ownership
+  so the line holds an immutable `delivery` token separate from its sidecar in
+  `delivered/<token>.json` (`attempted`, `hub_only`, or `delivered`, which also
+  saves the public amq receipt JSON; in memory `store.HubInbox` resolves a
+  missing sidecar as `pending` and an unreadable or structurally invalid
+  sidecar as `uncertain`, which `hubInbox` still reconciles from mailboxes);
+  before spawning amq on an `--op-id` send, `attempted` (with target
+  recipients) must be persisted, and retries reconcile sender outbox and
+  recipient mailboxes before allowing a resend, failing closed to public
+  `delivery_state: pending` (without auto-resending) when an attempt is
+  unresolved, mailbox reads are uncertain, or the sidecar cannot be read or
+  validated. `--op-id` is scoped by Hub and Epic (checking caller ownership
   and hashing the normalized message-affecting request, separate from
   amq-assigned thread or dynamically selected live recipient); settled
   Hub-only retries replay `routed_to: hub`. On a session-keyed link without a
@@ -2095,7 +2099,9 @@ at a trailing line with no newline; the next writer cuts such a line off.
   the relay above, subject `operator hub:<seq>: …`, which the narrator
   passes to the lead under `--control hub:<seq>`. Only an Epic linked to the
   Hub with a live narrator takes one; `--op-id` serialises under `ops/` and
-  reconciles the narrator's mailbox so retries send once.
+  reconciles the narrator's mailbox so retries send once, failing closed
+  (`relay_delivery_pending`) when an attempt is unresolved, mailbox reads are
+  uncertain, or the sidecar is unreadable or invalid.
 - **Replies** (`reply`): a personal agent's mail to a narrator, once
   delivered, is kept with `in_reply_to` the entry of the message it names by
   id, followed through a reply's refs and a delivery again's

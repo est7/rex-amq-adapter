@@ -153,15 +153,20 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 		if x.Thread != "" {
 			res.Thread = x.Thread
 		}
-		d, hasSidecar, _ := e.Store.HubInboxDelivery(scope.hubDir, x.Delivery)
-		if hasSidecar && d.State == store.DeliveryDelivered && d.MsgID != "" {
+		d, hasSidecar, sidecarErr := e.Store.HubInboxDelivery(scope.hubDir, x.Delivery)
+		if sidecarErr == nil && hasSidecar && d.State == store.DeliveryDelivered && d.MsgID != "" {
 			if d.Thread != "" {
 				res.Thread = d.Thread
 			}
 			res.MsgID = d.MsgID
 			return res, nil
 		}
-		scanHandles := uniqueHandles(d.AttemptedTo, []core.Handle{narr.Handle})
+		var scanHandles []core.Handle
+		if sidecarErr == nil {
+			scanHandles = uniqueHandles(d.AttemptedTo, []core.Handle{narr.Handle})
+		} else {
+			scanHandles = []core.Handle{narr.Handle}
+		}
 		if id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
 			res.MsgID = id
 			if thread != "" {
@@ -173,7 +178,7 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 				})
 			}
 			return res, nil
-		} else if uncertain || (hasSidecar && d.State == store.DeliveryAttempted) {
+		} else if uncertain || sidecarErr != nil || hasSidecar {
 			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, narr.Handle).
 				With("reason", "relay_delivery_pending")
 		}

@@ -273,3 +273,184 @@ func TestHubNotifyMostRecent(t *testing.T) {
 	}
 	noLaunches(t, term)
 }
+
+// departDuringPost runs a callback immediately before AMQ writes the recipient
+// inbox, reproducing mid-delivery personal departure races deterministically.
+type departDuringPost struct {
+	Queue
+	beforePost func()
+}
+
+func (q departDuringPost) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	if q.beforePost != nil {
+		q.beforePost()
+	}
+	return q.Queue.Post(ctx, root, verb, args...)
+}
+
+// F1 (managed.post): When the routed personal agent departs and finishes
+// finishDeparture (clearing Unfinished=false on an empty inbox) immediately
+// before AMQ.Post writes its inbox, managed.post detects !rec.Live() post-send
+// and immediately fails the message over to the Hub's live personal peer.
+func TestMidDeliveryPersonalDepartureFailsOverToLivePeer(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	e.touchActivity(recordNamed(t, e, "claude-03"))
+
+	real := e.AMQ
+	var departed atomic.Bool
+	e.AMQ = departDuringPost{
+		Queue: real,
+		beforePost: func() {
+			if !departed.CompareAndSwap(false, true) {
+				return
+			}
+			// Park claude-02 before AMQ writes its inbox; finishDeparture sees
+			// an empty inbox and clears Unfinished=false.
+			if err := e.park(ctx, recordNamed(t, e, "claude-02"), store.DepartSessionEnd); err != nil {
+				t.Errorf("park claude-02: %v", err)
+			}
+		},
+	}
+
+	sent, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "hand-back", "--body", "ready", "--op-id", "mid-dep-1")
+	if err != nil {
+		t.Fatalf("managedSend: %v", err)
+	}
+	origID, _ := sent["id"].(string)
+	if origID == "" {
+		t.Fatalf("expected delivered origID, got %v", sent)
+	}
+	p2 := recordNamed(t, e, "claude-02")
+	if p2.Live() {
+		t.Fatalf("setup: claude-02 stayed live")
+	}
+	if d := p2.departure(); d == nil || d.Unfinished {
+		t.Fatalf("setup: expected claude-02 departure finished before AMQ write, got %+v", d)
+	}
+
+	// Without waiting for Collect or a new adoption, live peer claude-03 must
+	// already hold the failover copy and admit it cleanly.
+	r, ok, err := e.Store.Redelivered(origID)
+	if err != nil || !ok || r.To != "claude-03" || r.Left != "claude-02" {
+		t.Fatalf("redelivery of %s: %+v ok=%v err=%v, want To=claude-03", origID, r, ok, err)
+	}
+	c3Unread, err := amq.Unread(e.Paths.Root(), "claude-03")
+	if err != nil || len(c3Unread) != 1 || c3Unread[0] != r.NewID {
+		t.Fatalf("claude-03 unread = %v (%v), want [%s]", c3Unread, err, r.NewID)
+	}
+	if kept, err := e.admit(ctx, recordNamed(t, e, "claude-03")); err != nil || len(kept) != 1 || kept[0] != r.NewID {
+		t.Fatalf("claude-03 admit = %v (%v), want [%s]", kept, err, r.NewID)
+	}
+
+	// Retrying the same --op-id replays without posting duplicates.
+	e.AMQ = real
+	replay, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "hand-back", "--body", "ready", "--op-id", "mid-dep-1")
+	if err != nil || replay["id"] != origID {
+		t.Fatalf("op-id replay after mid-delivery failover: %v %v", replay, err)
+	}
+	if c3After, _ := amq.Unread(e.Paths.Root(), "claude-03"); len(c3After) != 1 {
+		t.Errorf("claude-03 unread after replay = %v, want 1", c3After)
+	}
+}
+
+// F1 (redeliverOne): When a failover recipient itself departs and finishes its
+// departure mid-Env.post while another Hub personal peer is live, redeliverOne
+// follows up outside LockRedelivery and delivers to the next live peer instead
+// of stranding the failover copy.
+func TestRedeliverOneTargetDepartsMidPostFailsOverToNextLivePeer(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	// Make claude-03 most recent so claude-02's departure selects claude-03 first,
+	// while claude-01 stays live as the fallback peer.
+	e.touchActivity(recordNamed(t, e, "claude-03"))
+
+	sent, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "chain", "--body", "keep going")
+	if err != nil || sent["routed_to"] != "claude-02" {
+		t.Fatalf("initial send: %v %v", sent, err)
+	}
+	origID, _ := sent["id"].(string)
+
+	real := e.AMQ
+	var departedC3 atomic.Bool
+	e.AMQ = departDuringPost{
+		Queue: real,
+		beforePost: func() {
+			if !departedC3.CompareAndSwap(false, true) {
+				return
+			}
+			// Park claude-03 mid-redeliverOne before AMQ writes claude-03's copy.
+			if err := e.park(ctx, recordNamed(t, e, "claude-03"), store.DepartSessionEnd); err != nil {
+				t.Errorf("park claude-03: %v", err)
+			}
+		},
+	}
+
+	if err := e.park(ctx, recordNamed(t, e, "claude-02"), store.DepartSessionEnd); err != nil {
+		t.Fatalf("park claude-02: %v", err)
+	}
+	r1, ok, err := e.Store.Redelivered(origID)
+	if err != nil || !ok || r1.To != "claude-03" {
+		t.Fatalf("first hop redelivery of %s: %+v ok=%v err=%v", origID, r1, ok, err)
+	}
+	r2, ok, err := e.Store.Redelivered(r1.NewID)
+	if err != nil || !ok || r2.Left != "claude-03" || r2.To != "claude-01" {
+		t.Fatalf("second hop redelivery of %s: %+v ok=%v err=%v, want Left=claude-03 To=claude-01", r1.NewID, r2, ok, err)
+	}
+	c1Unread, err := amq.Unread(e.Paths.Root(), "claude-01")
+	if err != nil || len(c1Unread) != 1 || c1Unread[0] != r2.NewID {
+		t.Fatalf("claude-01 unread = %v (%v), want [%s]", c1Unread, err, r2.NewID)
+	}
+	if kept, err := e.admit(ctx, recordNamed(t, e, "claude-01")); err != nil || len(kept) != 1 || kept[0] != r2.NewID {
+		t.Fatalf("claude-01 admit = %v (%v), want [%s]", kept, err, r2.NewID)
+	}
+}
+
+// F1 (Collect safety net): If an unread linked-narrator message lands in a
+// departed personal agent's mailbox after its departure already finished
+// (Unfinished=false, e.g., caller crashed right after AMQ.Post before post-send
+// failover), Collect still redelivers it to a live Hub personal peer.
+func TestCollectFailsOverUnreadMailInFinishedDepartedPersonal(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	e.touchActivity(recordNamed(t, e, "claude-03"))
+
+	// Depart claude-02 cleanly while its inbox is empty (Unfinished=false).
+	if err := e.park(ctx, recordNamed(t, e, "claude-02"), store.DepartSessionEnd); err != nil {
+		t.Fatalf("park claude-02: %v", err)
+	}
+	p2 := recordNamed(t, e, "claude-02")
+	if p2.Live() || p2.departure() == nil || p2.departure().Unfinished {
+		t.Fatalf("setup: expected finished departure for claude-02, got live=%v dep=%+v", p2.Live(), p2.departure())
+	}
+
+	// Simulate AMQ delivery landing in departed claude-02's inbox after
+	// finishDeparture completed, without managed.post's post-send hook running.
+	sent, _, err := e.post(ctx, Outgoing{
+		Op:   core.Operation{Kind: core.OpSend},
+		From: "agy-05",
+		To:   []core.Handle{"claude-02"},
+		Args: []string{"--subject", "late arrival", "--body", "do not strand"},
+	})
+	if err != nil || sent.ID == "" {
+		t.Fatalf("direct post to departed claude-02: %+v %v", sent, err)
+	}
+	if c3Before, _ := amq.Unread(e.Paths.Root(), "claude-03"); len(c3Before) != 0 {
+		t.Fatalf("setup: claude-03 unread before Collect = %v, want empty", c3Before)
+	}
+
+	if err := e.Collect(ctx); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	r, ok, err := e.Store.Redelivered(sent.ID)
+	if err != nil || !ok || r.Left != "claude-02" || r.To != "claude-03" {
+		t.Fatalf("Collect redelivery of %s: %+v ok=%v err=%v, want To=claude-03", sent.ID, r, ok, err)
+	}
+	c3After, err := amq.Unread(e.Paths.Root(), "claude-03")
+	if err != nil || len(c3After) != 1 || c3After[0] != r.NewID {
+		t.Fatalf("claude-03 unread after Collect = %v (%v), want [%s]", c3After, err, r.NewID)
+	}
+	if kept, err := e.admit(ctx, recordNamed(t, e, "claude-03")); err != nil || len(kept) != 1 || kept[0] != r.NewID {
+		t.Fatalf("claude-03 admit = %v (%v), want [%s]", kept, err, r.NewID)
+	}
+}

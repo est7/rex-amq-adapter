@@ -404,6 +404,11 @@ func (e Env) collectOne(ctx context.Context, rec agent) error {
 			defer cancel()
 			return e.finishDeparture(ctx, rec)
 		}
+		if rec.Role == core.PersonalRole && placed(rec) && !quietDeparture(rec.departReason()) {
+			ctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
+			defer cancel()
+			return e.redeliverFrom(ctx, rec)
+		}
 		return nil
 	}
 	_, err := e.parkIfGone(ctx, rec)

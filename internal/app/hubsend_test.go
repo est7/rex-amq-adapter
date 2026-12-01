@@ -363,3 +363,139 @@ func TestOperatorReplyOpIDReplayKeepsOriginalThread(t *testing.T) {
 		t.Fatalf("replayed reply: %+v (%v), want msg_id=%q thread=%q", replay, err, first.MsgID, first.Thread)
 	}
 }
+
+// F2b: Corrupt or structurally invalid sidecar while an orphan operator relay
+// AMQ child is in flight must fail closed (FailedPrecondition /
+// relay_delivery_pending) instead of auto-resending, and once the orphan lands
+// its relay, a subsequent retry reconciles that single message and repairs the
+// sidecar.
+func TestOperatorSendOpIDCorruptSidecarWithOrphanChildFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt string
+	}{
+		{"corrupt_json", "{corrupt"},
+		{"unknown_state", `{"state":"bogus"}`},
+		{"delivered_missing_id", `{"state":"delivered"}`},
+		{"invalid_attempted", `{"state":"attempted"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, hub := relayWorld(t)
+			ctx := context.Background()
+			real := e.AMQ
+			hubKey := core.NewHubKey(fakeServer, hub)
+			entry, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
+				Epic: "session:e", HubKey: hubKey, Kind: store.InboxOperator, Thread: "hub/e/op-orphan", Body: "go",
+				By: core.UserHandle, DedupeKey: "operator:op-corrupt-orphan", Delivery: "tok-op-corrupt-orphan",
+			}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.Store.PutHubInboxDelivery(hub, "tok-op-corrupt-orphan", store.HubInboxDelivery{
+				State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"agy-05"}, RoutedTo: "agy-05",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			orphan := &gatedOrphanPost{Queue: real, gate: make(chan struct{}), done: make(chan error, 1)}
+			var releaseOnce sync.Once
+			releaseOrphan := func() error {
+				var oerr error
+				releaseOnce.Do(func() {
+					close(orphan.gate)
+					oerr = <-orphan.done
+				})
+				return oerr
+			}
+			t.Cleanup(func() { _ = releaseOrphan() })
+
+			e.AMQ = orphan
+			rc := []byte(`{"rex_amq_adapter_hub":{"hub":"` + hub + `","seq":1},"rex_amq_adapter_delivery":{"token":"tok-op-corrupt-orphan"}}`)
+			_, _, _ = e.post(ctx, Outgoing{
+				From: "agy-05", To: []core.Handle{"agy-05"}, Check: true, Context: rc,
+				Op:   core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: hubKey},
+				Args: []string{"--allow-self", "--labels", amq.SystemLabel, "--thread", "hub/e/op-orphan", "--subject", "operator hub:1: go", "--body", "go"},
+			})
+
+			deliveredDir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath(hub)), "delivered")
+			entries, err := os.ReadDir(deliveredDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("delivered dir: %v %v", entries, err)
+			}
+			if err := os.WriteFile(filepath.Join(deliveredDir, entries[0].Name()), []byte(tc.corrupt), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			bp := &blockingPost{Queue: real, entered: make(chan struct{}), release: make(chan struct{})}
+			close(bp.release)
+			e.AMQ = bp
+			req := HubSendRequest{Hub: hub, Session: "session:e", Body: "go", OpID: "op-corrupt-orphan"}
+			if res, err := e.SendToNarrator(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
+				t.Fatalf("SendToNarrator retry on %s sidecar: got res=%+v err=%v, want failed_precondition", tc.name, res, err)
+			}
+			if got := bp.calls.Load(); got != 0 {
+				t.Fatalf("SendToNarrator retry on %s sidecar auto-resent %d time(s), want 0", tc.name, got)
+			}
+
+			if oerr := releaseOrphan(); oerr != nil {
+				t.Fatalf("orphan relay post: %v", oerr)
+			}
+			ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread)
+			if len(ids) != 1 {
+				t.Fatalf("agy-05 unread = %v, want exactly 1 relay message", ids)
+			}
+
+			// Subsequent retry reconciles the orphan's relay and repairs the sidecar.
+			reconciled, err := e.SendToNarrator(ctx, userEnv, req)
+			if err != nil || !reconciled.Replayed || reconciled.Seq != entry.Seq || reconciled.MsgID != ids[0] {
+				t.Fatalf("post-orphan SendToNarrator retry: got %+v (%v), want reconciled msg_id=%s", reconciled, err, ids[0])
+			}
+			if got := bp.calls.Load(); got != 0 {
+				t.Errorf("post-orphan SendToNarrator called AMQ Post %d time(s), want 0", got)
+			}
+			if d, ok, derr := e.Store.HubInboxDelivery(hub, "tok-op-corrupt-orphan"); derr != nil || !ok || d.State != store.DeliveryDelivered || d.MsgID != ids[0] {
+				t.Errorf("repaired operator sidecar: %+v ok=%v err=%v", d, ok, derr)
+			}
+		})
+	}
+}
+
+// F2b: When a narrator rotates after an attempt and the sidecar becomes
+// unreadable, SendToNarrator --op-id retry fails closed rather than sending a
+// duplicate relay to the new narrator.
+func TestOperatorSendOpIDCorruptSidecarAfterNarratorRotationFailsClosed(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	real := e.AMQ
+	req := HubSendRequest{Hub: hub, Session: "session:e", Body: "pause slice 2", OpID: "op-rot-corrupt"}
+	first, err := e.SendToNarrator(ctx, userEnv, req)
+	if err != nil || first.MsgID == "" {
+		t.Fatalf("first relay: %+v %v", first, err)
+	}
+	// Narrator rotates from agy-05 to agy-07, and the delivery sidecar corrupts.
+	leave(t, e, "agy-05")
+	put(t, e, seed{Handle: "agy-07", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:e", AdoptedAt: time.Now()})
+	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "agy-07"); err != nil {
+		t.Fatal(err)
+	}
+	deliveredDir := filepath.Join(filepath.Dir(e.Paths.HubInboxPath(hub)), "delivered")
+	entries, err := os.ReadDir(deliveredDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("delivered dir: %v %v", entries, err)
+	}
+	if err := os.WriteFile(filepath.Join(deliveredDir, entries[0].Name()), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bp := &blockingPost{Queue: real, entered: make(chan struct{}), release: make(chan struct{})}
+	close(bp.release)
+	e.AMQ = bp
+	if res, err := e.SendToNarrator(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
+		t.Fatalf("retry after narrator rotation + corrupt sidecar: got res=%+v err=%v, want failed_precondition", res, err)
+	}
+	if got := bp.calls.Load(); got != 0 {
+		t.Fatalf("retry auto-resent %d time(s) to rotated narrator, want 0", got)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-07", amq.BoxUnread); len(ids) != 0 {
+		t.Errorf("rotated narrator agy-07 received duplicate relay %v", ids)
+	}
+}

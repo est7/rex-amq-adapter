@@ -56,6 +56,7 @@ const (
 	DeliveryNone      DeliveryState = ""          // no deferred delivery
 	DeliveryPending   DeliveryState = "pending"   // kept before delivery; no AMQ attempt recorded
 	DeliveryAttempted DeliveryState = "attempted" // AMQ send started; outcome unresolved until reconciled
+	DeliveryUncertain DeliveryState = "uncertain" // delivery sidecar could not be read or was structurally invalid
 	DeliveryHubOnly   DeliveryState = "hub_only"  // settled without amq delivery (no live personal agent)
 	DeliveryDelivered DeliveryState = "delivered" // settled with amq delivery (MsgID set)
 )
@@ -238,44 +239,32 @@ func (s Store) HubInbox(dir string) ([]HubInboxEntry, error) {
 			x.DeliveryState = DeliveryDelivered
 			continue
 		}
-		// A record that cannot be read leaves the entry pending with its
-		// durable Delivery token intact so the app can recover it from
-		// sent mail or retry with the same correlation token.
-		var d HubInboxDelivery
-		if ok, err := readJSON(s.hubInboxDeliveryPath(dir, x.Delivery), &d); err == nil && ok {
-			state := d.State
-			if state == "" {
-				// Legacy sidecar written before explicit state.
-				if d.MsgID != "" {
-					state = DeliveryDelivered
-				} else {
-					state = DeliveryHubOnly
-				}
-			}
-			switch {
-			case state == DeliveryDelivered && d.MsgID != "":
-				x.DeliveryState = DeliveryDelivered
-				x.MsgID = d.MsgID
-				if x.Thread == "" {
-					x.Thread = d.Thread
-				}
-				x.DeliveryRoutedTo = d.RoutedTo
-				x.DeliveryReroutedFrom = d.ReroutedFrom
-			case state == DeliveryHubOnly && d.MsgID == "":
-				x.DeliveryState = DeliveryHubOnly
-				x.DeliveryRoutedTo = d.RoutedTo
-				x.DeliveryReroutedFrom = d.ReroutedFrom
-			case state == DeliveryAttempted && d.MsgID == "" && len(d.AttemptedTo) > 0:
-				x.DeliveryState = DeliveryAttempted
-				x.DeliveryRoutedTo = d.RoutedTo
-				x.DeliveryReroutedFrom = d.ReroutedFrom
-			default:
-				// Corrupt or inconsistent sidecar: leave pending so the app
-				// can recover from sent mail via the durable Delivery token.
-				x.DeliveryState = DeliveryPending
-			}
-		} else {
+		// An unreadable or structurally invalid sidecar stays DeliveryUncertain
+		// (never downgraded to clean DeliveryPending) while keeping its durable
+		// Delivery token intact so callers can reconcile from mailboxes or fail
+		// closed instead of auto-resending.
+		d, ok, err := s.HubInboxDelivery(dir, x.Delivery)
+		switch {
+		case err != nil:
+			x.DeliveryState = DeliveryUncertain
+		case !ok:
 			x.DeliveryState = DeliveryPending
+		case d.State == DeliveryDelivered:
+			x.DeliveryState = DeliveryDelivered
+			x.MsgID = d.MsgID
+			if x.Thread == "" {
+				x.Thread = d.Thread
+			}
+			x.DeliveryRoutedTo = d.RoutedTo
+			x.DeliveryReroutedFrom = d.ReroutedFrom
+		case d.State == DeliveryHubOnly:
+			x.DeliveryState = DeliveryHubOnly
+			x.DeliveryRoutedTo = d.RoutedTo
+			x.DeliveryReroutedFrom = d.ReroutedFrom
+		case d.State == DeliveryAttempted:
+			x.DeliveryState = DeliveryAttempted
+			x.DeliveryRoutedTo = d.RoutedTo
+			x.DeliveryReroutedFrom = d.ReroutedFrom
 		}
 	}
 	return entries, nil
@@ -301,14 +290,55 @@ func (s Store) hubInboxDeliveryPath(dir, delivery string) string {
 	return filepath.Join(s.P.hubInboxDir(dir), "delivered", fileKey(delivery)+".json")
 }
 
-// HubInboxDelivery reads the delivery record for delivery in the Hub dir.
+// normalizeHubInboxDelivery maps legacy empty-state sidecars and rejects
+// structurally inconsistent records so callers fail closed instead of treating
+// a damaged sidecar as absent.
+func normalizeHubInboxDelivery(d HubInboxDelivery) (HubInboxDelivery, error) {
+	if d.State == "" {
+		// Legacy sidecar written before explicit state.
+		if d.MsgID != "" {
+			d.State = DeliveryDelivered
+		} else {
+			d.State = DeliveryHubOnly
+		}
+	}
+	switch d.State {
+	case DeliveryDelivered:
+		if d.MsgID == "" {
+			return HubInboxDelivery{}, errors.New("delivered record missing amq message id")
+		}
+	case DeliveryHubOnly:
+		if d.MsgID != "" {
+			return HubInboxDelivery{}, errors.New("hub_only record carries an amq message id")
+		}
+	case DeliveryAttempted:
+		if d.MsgID != "" || len(d.AttemptedTo) == 0 {
+			return HubInboxDelivery{}, errors.New("attempted record needs attempted recipients and no message id")
+		}
+	default:
+		return HubInboxDelivery{}, fmt.Errorf("unknown delivery state %q", d.State)
+	}
+	return d, nil
+}
+
+// HubInboxDelivery reads and validates the delivery record for delivery in the
+// Hub dir. A genuinely absent file returns (zero, false, nil); unreadable,
+// corrupt, or structurally inconsistent files return (zero, false, err).
 func (s Store) HubInboxDelivery(dir, delivery string) (HubInboxDelivery, bool, error) {
 	if delivery == "" {
 		return HubInboxDelivery{}, false, nil
 	}
+	path := s.hubInboxDeliveryPath(dir, delivery)
 	var d HubInboxDelivery
-	ok, err := readJSON(s.hubInboxDeliveryPath(dir, delivery), &d)
-	return d, ok, err
+	ok, err := readJSON(path, &d)
+	if err != nil || !ok {
+		return HubInboxDelivery{}, false, err
+	}
+	d, err = normalizeHubInboxDelivery(d)
+	if err != nil {
+		return HubInboxDelivery{}, false, fmt.Errorf("invalid delivery record %s: %w", path, err)
+	}
+	return d, true, nil
 }
 
 // PutHubInboxDelivery records delivery state d for the entry of the Hub

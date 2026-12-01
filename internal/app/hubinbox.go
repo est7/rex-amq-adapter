@@ -253,20 +253,30 @@ func (e Env) narratorRetry(x store.HubInboxEntry, n agent, hubDir string, req na
 	if x.Epic != n.SessionID || x.By != n.Handle || !sameRequest {
 		return narratorKeepResult{entry: x}, refusal(fault.Conflict, "op_id_reused", "--op-id %q already names another message (Hub inbox entry %d)", opID, x.Seq)
 	}
-	d, _, sidecarErr := e.Store.HubInboxDelivery(hubDir, x.Delivery)
-	if x.DeliveryState == store.DeliveryHubOnly || x.DeliveryState == store.DeliveryDelivered {
+	d, hasSidecar, sidecarErr := e.Store.HubInboxDelivery(hubDir, x.Delivery)
+	if sidecarErr == nil && (x.DeliveryState == store.DeliveryHubOnly || x.DeliveryState == store.DeliveryDelivered) {
 		return narratorKeepResult{entry: x, delivery: d, settled: true}, nil
 	}
-	// Unsettled (DeliveryPending or DeliveryAttempted): reconcile sender outbox
-	// and previous/current recipients' mailboxes before allowing a resend.
-	var scanTo []core.Handle
-	if sidecarErr == nil {
-		scanTo = uniqueHandles(d.AttemptedTo, currentTo)
+	if sidecarErr == nil && hasSidecar && (d.State == store.DeliveryHubOnly || d.State == store.DeliveryDelivered) {
+		x.DeliveryState = d.State
+		x.DeliveryRoutedTo = d.RoutedTo
+		x.DeliveryReroutedFrom = d.ReroutedFrom
+		if d.State == store.DeliveryDelivered {
+			x.MsgID = d.MsgID
+			if x.Thread == "" {
+				x.Thread = d.Thread
+			}
+		}
+		return narratorKeepResult{entry: x, delivery: d, settled: true}, nil
 	}
-	// When sidecar could not be read (or recorded no AttemptedTo), pass nil
+	// Unsettled (DeliveryPending, DeliveryAttempted, or DeliveryUncertain):
+	// reconcile sender outbox and previous/current recipients' mailboxes
+	// before deciding whether delivery can be recovered or must fail closed.
+	// When the sidecar could not be read (or recorded no AttemptedTo), pass nil
 	// recipients so findDeliveredByToken scans every Hub personal mailbox too.
-	if len(d.AttemptedTo) == 0 {
-		scanTo = nil
+	var scanTo []core.Handle
+	if sidecarErr == nil && len(d.AttemptedTo) > 0 {
+		scanTo = uniqueHandles(d.AttemptedTo, currentTo)
 	}
 	hdr, found, uncertain := e.findDeliveredByToken(x.By, x.Delivery, scanTo, currentTo)
 	if found {
@@ -298,10 +308,10 @@ func (e Env) narratorRetry(x store.HubInboxEntry, n agent, hubDir string, req na
 		_ = e.Store.PutHubInboxDelivery(hubDir, x.Delivery, settled)
 		return narratorKeepResult{entry: x, delivery: settled, recovered: &hdr, settled: true}, nil
 	}
-	if uncertain || x.DeliveryState == store.DeliveryAttempted {
-		// DeliveryAttempted without a confirmed delivery means a prior attempt
-		// did not finish cleanly (for example, the parent was SIGKILLed while
-		// its amq child was still running): never auto-resend.
+	if uncertain || sidecarErr != nil || x.DeliveryState == store.DeliveryAttempted || x.DeliveryState == store.DeliveryUncertain || (hasSidecar && d.State == store.DeliveryAttempted) {
+		// DeliveryAttempted, an unreadable/invalid sidecar, or an uncertain
+		// mailbox scan means a prior attempt or settled Hub-only state cannot
+		// be ruled out: never auto-resend.
 		return narratorKeepResult{entry: x, delivery: d, uncertain: true}, nil
 	}
 	return narratorKeepResult{entry: x, delivery: d}, nil
@@ -594,7 +604,7 @@ func (e Env) hubInbox(dir string) ([]store.HubInboxEntry, error) {
 	sentBy := map[core.Handle]map[string]amq.Header{}
 	for i := range all {
 		x := &all[i]
-		if x.Delivery == "" || (x.DeliveryState != store.DeliveryPending && x.DeliveryState != store.DeliveryAttempted) {
+		if x.Delivery == "" || (x.DeliveryState != store.DeliveryPending && x.DeliveryState != store.DeliveryAttempted && x.DeliveryState != store.DeliveryUncertain) {
 			continue
 		}
 		byToken, ok := sentBy[x.By]
