@@ -45,6 +45,9 @@ func (e Env) endpointOf(h core.Handle) (core.Endpoint, error) {
 // the session it left into the one it entered.
 func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 	ep := rec.Endpoint()
+	if rec.Role == core.ConsultantRole {
+		return e.consultantEndpoint(rec, ep)
+	}
 	if rec.Role == core.PersonalRole {
 		if rec.Live() && placed(rec) && rec.Server == ep.Server && rec.SessionID == ep.SessionID {
 			hub, err := e.hubOfSession(ep.SessionID)
@@ -635,4 +638,35 @@ func (e Env) sentHere(rec agent, h amq.Header) bool {
 		return p.From.Server == now.Server && p.From.SessionID == now.SessionID && p.From.Generation == now.Generation
 	}
 	return rec.Fence.Generation == 0 || !h.Created.Before(rec.Fence.PlacedAt)
+}
+
+// consultantEndpoint is a consultant as the gateway sees it now: placed in
+// its Hub session, a member of the Hub its launch receipt names, only while
+// it is live there and its receipt is open; otherwise unplaced, so nothing
+// new reaches it or leaves it (mail it sent before keeps its send-time
+// provenance).
+func (e Env) consultantEndpoint(rec agent, ep core.Endpoint) (core.Endpoint, error) {
+	r, ok, err := e.consultOf(rec.Handle)
+	if err != nil {
+		return core.Endpoint{Handle: rec.Handle, Role: rec.Role}, err
+	}
+	if !ok || !r.Open() || !rec.Live() || !placed(rec) || rec.Server != ep.Server || rec.SessionID != ep.SessionID || r.SessionID != ep.SessionID {
+		return core.Endpoint{Handle: rec.Handle, Role: rec.Role}, nil
+	}
+	ep.Hub = r.Hub
+	return ep, nil
+}
+
+// consultOf is the newest receipt that names h as its consultant.
+func (e Env) consultOf(h core.Handle) (store.ConsultReceipt, bool, error) {
+	rs, err := e.Store.Consults()
+	if err != nil {
+		return store.ConsultReceipt{}, false, err
+	}
+	for i := len(rs) - 1; i >= 0; i-- {
+		if rs[i].Handle == h {
+			return rs[i], true, nil
+		}
+	}
+	return store.ConsultReceipt{}, false, nil
 }

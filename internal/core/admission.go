@@ -19,6 +19,9 @@ const (
 	// ReasonNoPersonal: an Epic session (its policy, crew, or a live worker)
 	// holds no personal agent.
 	ReasonNoPersonal = "epic_session_no_personal"
+	// ReasonConsultLaunchOnly: a consultant is admitted only from its
+	// launch receipt, in a Hub session; a label or a join never makes one.
+	ReasonConsultLaunchOnly = "consultant_launch_only"
 )
 
 // HostMode is what a Rex session's recorded policy makes it: a Hub's, an
@@ -61,18 +64,44 @@ func (f SessionFacts) Conflict() bool {
 }
 
 // AdmitRole decides whether an agent whose role is from ("" for none, or a
-// new agent) may hold role to in a session with facts f: "" admits it,
-// otherwise the reason it is refused.
+// new agent) may hold role to in a session with facts f, on its record, its
+// pane label, a role join, or a summon: "" admits it, otherwise the reason
+// it is refused. A consultant is never admitted so (AdmitConsultant is its
+// one way in), and a personal agent, a narrator, and a consultant never
+// take another role.
 func AdmitRole(f SessionFacts, from, to string) string {
 	switch {
-	case from == PersonalRole && to != PersonalRole, from == NarratorRole && to != NarratorRole:
+	case roleLocked(from) && to != from:
 		return ReasonRoleLocked
+	case to == ConsultantRole && f.Hub():
+		return ReasonSessionPure
+	case to == ConsultantRole:
+		return ReasonConsultLaunchOnly
 	case to == PersonalRole && f.Epic():
 		return ReasonNoPersonal
 	case to != PersonalRole && f.Hub():
 		return ReasonSessionPure
 	}
 	return ""
+}
+
+// AdmitConsultant decides whether an agent whose role is from ("" for a new
+// one) is admitted as the consultant whose open launch receipt its adoption
+// matched, in the session the receipt names, with facts f: only in a Hub
+// session that is not mixed.
+func AdmitConsultant(f SessionFacts, from string) string {
+	switch {
+	case from != "" && from != ConsultantRole:
+		return ReasonRoleLocked
+	case !f.Hub() || f.Conflict():
+		return ReasonSessionPure
+	}
+	return ""
+}
+
+// roleLocked reports whether an agent of role keeps it for good.
+func roleLocked(role string) bool {
+	return role == PersonalRole || role == NarratorRole || role == ConsultantRole
 }
 
 // AutoPersonal reports whether an agent adopted with no role becomes the

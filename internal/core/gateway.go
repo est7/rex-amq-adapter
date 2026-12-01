@@ -51,9 +51,10 @@ type Endpoint struct {
 	SessionID  string `json:"session_id,omitempty"`
 	Generation int    `json:"generation,omitempty"`
 	Lead       bool   `json:"lead,omitempty"`
-	// Hub is the Hub a personal agent is a member of: set by the app only
-	// for a personal agent with a valid lease in a session whose policy is
-	// that Hub's (LinkMatchesPersonal).
+	// Hub is the Hub a personal agent or a consultant is a member of: set
+	// by the app only for a live one with a valid lease in a session whose
+	// policy is that Hub's (LinkMatchesPersonal), and for a consultant only
+	// while its launch receipt is open.
 	Hub HubKey `json:"hub,omitempty"`
 }
 
@@ -134,6 +135,8 @@ const (
 	ReasonSameEpic         = "same_epic"
 	ReasonLinked           = "personal_narrator_linked"
 	ReasonPersonalPeer     = "personal_peer_same_hub"
+	ReasonPersonalConsult  = "personal_consultant_same_hub"
+	ReasonConsultIsolated  = "consultant_reaches_only_its_hubs_personal_agents"
 	ReasonSystem           = "adapter_system_mail"
 	ReasonControl          = "narrator_control"
 	ReasonOutside          = "sender_outside_rex"
@@ -164,8 +167,14 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 	if a := op.Addressed; a != nil && (a.Server != recipient.Server || a.SessionID != recipient.SessionID || a.Generation != recipient.Generation) {
 		return deny(ReasonFenced)
 	}
-	if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == NarratorRole) {
+	if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == NarratorRole || recipient.Role == ConsultantRole) {
 		return deny(ReasonUnverified)
+	}
+	// Before every generic allow (self, outside, same session): a
+	// consultant is the user's collaborator in a Hub tab, never a peer of
+	// anything else there.
+	if sender.Role == ConsultantRole || recipient.Role == ConsultantRole {
+		return consultant(sender, recipient, op)
 	}
 	if op.Kind == OpNotify && op.System && sender.Handle == recipient.Handle && recipient.Role == PersonalRole {
 		if !recipient.Placed() {
@@ -239,6 +248,32 @@ func personalPeers(sender, recipient Endpoint, op Operation) Decision {
 		return allow(ReasonPersonalPeer)
 	}
 	return deny(ReasonPersonalOnly)
+}
+
+// consultant decides an exchange with a consultant on either side: only
+// verified ordinary mail (a send or a reply, never the adapter's own)
+// between a placed consultant and a placed personal agent, in the same Rex
+// session or of the same nonempty Hub. A consultant mails no other
+// consultant, worker, narrator, or itself; an unplaced endpoint (one
+// departed or closed) takes and sends nothing new.
+func consultant(sender, recipient Endpoint, op Operation) Decision {
+	c, other := sender, recipient
+	if recipient.Role == ConsultantRole {
+		c, other = recipient, sender
+	}
+	if sender.Role == ConsultantRole && recipient.Role == ConsultantRole || other.Role != PersonalRole {
+		return deny(ReasonConsultIsolated)
+	}
+	if (op.Kind != OpSend && op.Kind != OpReply) || op.System || op.Unverified {
+		return deny(ReasonConsultIsolated)
+	}
+	if !c.Placed() || !other.Placed() {
+		return deny(ReasonUnplaced)
+	}
+	if c.Session() == other.Session() || (c.Hub != "" && c.Hub == other.Hub) {
+		return allow(ReasonPersonalConsult)
+	}
+	return deny(ReasonConsultIsolated)
 }
 
 // personal decides an exchange between a Personal agent and an agent of

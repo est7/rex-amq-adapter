@@ -22,6 +22,10 @@ const (
 	// StandObserver: an agent that watches an Epic for the user (a
 	// narrator); it is no crew member and no personal agent.
 	StandObserver
+	// StandConsultant: an agent consult open launched in a tab of a Hub
+	// session; it neither makes the session an Epic's nor keeps a personal
+	// agent from starting there.
+	StandConsultant
 )
 
 // MailScope is whom an agent of a role writes to, as its start notice
@@ -34,6 +38,8 @@ const (
 	MailSession MailScope = iota
 	// MailNamed: only the agents its role prompt names.
 	MailNamed
+	// MailHubPersonal: only the personal agents of its Hub, by handle.
+	MailHubPersonal
 )
 
 // Capabilities is one role's row.
@@ -63,6 +69,10 @@ type Capabilities struct {
 // goal, and is a member as its Epic's narrator and panels see it.
 func (c Capabilities) Crew() bool { return c.Standing == StandCrew }
 
+// RetiresPeers reports whether an agent of the row may retire a peer (agent
+// retire): one that may start peers may also close them.
+func (c Capabilities) RetiresPeers() bool { return c.Summons }
+
 // StartsPeers reports whether its start notice points it at starting peers:
 // a crew member that may summon.
 func (c Capabilities) StartsPeers() bool { return c.Crew() && c.Summons }
@@ -74,7 +84,14 @@ var (
 	personalRow = Capabilities{Standing: StandPersonal, Mail: MailNamed}
 	// A narrator observes its Epic and mails no worker.
 	narratorRow = Capabilities{Standing: StandObserver, Summons: true, Mail: MailNamed}
+	// A consultant is the user's collaborator in a tab of the Hub: listed
+	// beside the personal agents, no crew peer, supervised by no watchdog,
+	// in no Epic a close waits on, and it starts or retires nobody.
+	consultantRow = Capabilities{Standing: StandConsultant, Listed: true, Mail: MailHubPersonal}
 )
+
+// ConsultantRole is the role of an agent consult open launched.
+const ConsultantRole = "consultant"
 
 // RoleCaps is the row of role. Every role it does not name (none, a crew
 // role, a custom one) is an ordinary crew member; an orchestrator is one
@@ -85,6 +102,8 @@ func RoleCaps(role string) Capabilities {
 		return personalRow
 	case NarratorRole:
 		return narratorRow
+	case ConsultantRole:
+		return consultantRow
 	case OrchestratorRole:
 		c := crewRow
 		c.Retirable = false

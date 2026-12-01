@@ -132,6 +132,9 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 	if !ok || !caller.Adopted() {
 		return agent{}, nil, left, errors.New("no AMQ identity for this pane, so nothing can retire an agent")
 	}
+	if !core.RoleCaps(caller.Role).RetiresPeers() {
+		return agent{}, nil, left, fmt.Errorf("%w: %s is a %s agent, which retires nobody", ErrRefused, caller.Handle, caller.Role)
+	}
 	target, err = e.retireTarget(caller, r.Handle)
 	if err != nil {
 		return agent{}, nil, left, err

@@ -201,6 +201,10 @@ type HookInput struct {
 	// summon launched this agent with (store.Summon), binding the launch to
 	// this adoption and no other.
 	SummonToken string `json:"-"`
+	// Consult is ConsultEnv in the hook's environment: the launch receipt
+	// of the consult that started this agent, a pointer its ancestry must
+	// confirm (consultOfAdoption).
+	Consult string `json:"-"`
 	// Reservation is ReservationEnv in the hook's environment: the token of
 	// the handle a launcher reserved for this agent (store.Reservation).
 	Reservation string `json:"-"`

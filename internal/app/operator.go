@@ -287,6 +287,9 @@ func (e Env) standalone(rec agent) error {
 // getenv reads, or the guard_denied refusal (exit 6) of a caller that is
 // none. It reads the records and the process tree only.
 func (e Env) ResolveOperator(getenv func(string) string) (Operator, error) {
+	if err := e.fenceConsult(); err != nil {
+		return Operator{}, err
+	}
 	r, err := e.whoRuns(getenv)
 	if err != nil {
 		return Operator{}, err
@@ -345,6 +348,9 @@ func (e Env) epicSelf(rec agent) (bool, error) {
 // Epic's own lead or narrator, whose command then reads its own session
 // only. Every other caller is refused with guard_denied.
 func (e Env) OperatorGate(getenv func(string) string, self bool) error {
+	if err := e.fenceConsult(); err != nil {
+		return err
+	}
 	r, err := e.whoRuns(getenv)
 	if err != nil {
 		return err

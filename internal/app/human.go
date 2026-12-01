@@ -32,6 +32,9 @@ const (
 //
 // A refusal is guard_denied (exit 6) and still matches ErrRefused.
 func (e Env) HumanGate(getenv func(string) string) error {
+	if err := e.fenceConsult(); err != nil {
+		return err
+	}
 	for _, v := range sessionVars {
 		if getenv(v.name) != "" {
 			return humanRefused(GuardHumanOnly, "this command is the human's, and it runs in a %s session (%s is set)", v.kind, v.name)
