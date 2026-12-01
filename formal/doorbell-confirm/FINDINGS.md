@@ -6,7 +6,7 @@ Sync commit audited: `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
 
 - **Go native fuzz suite (`internal/screen/fuzz_test.go`)**: **1 real product bug found** (Finding 1).
 - **TLA+ unconstrained baseline (`formal/doorbell-confirm/DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`)**: **2 real baseline concurrency / liveness findings found** when modeled at Go's true RPC and role boundaries (Findings 2 and 3).
-- **TLA+ scoped verification (`formal/doorbell-confirm/DoorbellConfirmScoped.cfg`, `DoorbellConfirmChart.cfg`)**: **All 6 safety invariants and both temporal liveness properties pass** across 205,468 distinct states (789,283 generated) under explicit assumptions: supervised non-stealth peers (`Roles = {"worker"}`), eventually succeeding watchdog notification, and a quiescent user across the `CaptureVT -> SendKeys("ctrl+u")` RPC gap (`AllowUserEditDuringErase = FALSE`).
+- **TLA+ scoped verification (`formal/doorbell-confirm/DoorbellConfirmScoped.cfg`, `DoorbellConfirmChart.cfg`)**: **All 6 safety invariants and both temporal liveness properties pass** across 273,895 distinct states (1,044,547 generated) under explicit assumptions: supervised non-stealth peers (`Roles = {"worker"}`), eventually succeeding watchdog notification, and a quiescent user across the `CaptureVT -> SendKeys("ctrl+u")` RPC gap (`AllowUserEditDuringErase = FALSE`).
 
 All 3 baseline findings remain unpatched in Slice 3 per contract Boundaries (fixing product code is Reserved; properties and models are kept unweakened).
 
@@ -72,11 +72,12 @@ Reproduced by `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/Doorbe
 ```text
 0. Ready at prompt
 1. ready: check inbox admission: Pending write boundary
-2. record pending doorbell: Pending write boundary
-3. paste doorbell + Enter: Confirming (doorbell in box)
-4. timeout: schedule erase of ours: Erasing leftover doorbell     (InjConfirmTimeoutCapture sees box="ours")
-5. user types draft: Erasing leftover doorbell                   (UserTypesDraft replaces box with "user_draft")
-6. send ctrl+u (erases user draft): User draft erased            (InjEraseSendKeys arrives at box="user_draft")
+2. admitted unread mail: Pending write boundary
+3. record pending doorbell: Pending write boundary
+4. paste doorbell + Enter: Confirming (doorbell in box)
+5. timeout: schedule erase of ours: Erasing leftover doorbell     (InjConfirmTimeoutCapture sees box="ours")
+6. user types draft: Erasing leftover doorbell                   (UserTypesDraft replaces box with "user_draft")
+7. send ctrl+u (erases user draft): User draft erased            (InjEraseSendKeys arrives at box="user_draft")
 ```
 
 An analogous path exists through `clearLeftover`: after a prior write/crash leaves `Pending` set and `box = "ours"`, `InjClearLeftoverCapture` (`inject.go:240-244`) sees `BoxHolds(pending) == true`, the user replaces the box with a draft before `SendKeys("ctrl+u")` (`inject.go:257`) arrives, and `ctrl+u` wipes the user draft. In Round 1 review, `codex-26` also reproduced this directly in a race-enabled Go probe through `Env.Inject` with deterministic fake-terminal scheduling: `Env.Inject` erased the draft and subsequently returned `Accepted`.
@@ -108,7 +109,7 @@ Reproduced by `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/Doorbe
 - **Case A (missing turn ledger, frozen OSC working — matches `codex-26`'s Go probe on a live `narrator`)**:
   - Unread admitted mail waits for a live stealth agent (`role = "stealth"`), `turnPhase = "absent"`, `oscWorking = TRUE` (`frozen_working`).
   - Every `Inject` attempt defers with `working_unconfirmed`; `StuckFor` elapses (`core.Stuck == true`), yet `Env.watchdog` skips `core.Stealth(r.Role)` forever. Mail stays unread with zero watchdog alerts.
-- **Case B (settled turn, frozen OSC working, unsubmitted doorbell loop — 16-step lasso found by TLC on `DoorbellConfirmStealth.cfg`)**:
+- **Case B (settled turn, frozen OSC working, unsubmitted doorbell loop — 19-step lasso found by TLC on `DoorbellConfirmStealth.cfg`)**:
   - `Ready at prompt -> Pending write boundary -> Confirming (doorbell in box) -> Erasing leftover doorbell -> Ready at prompt` repeats indefinitely with `Deferred / not_submitted`, `StuckFor` elapsed, and no watchdog escalation because the handle is stealth.
 
 ### Harm

@@ -21,11 +21,15 @@
  *   - clearLeftover and confirm-timeout cleanup split into 3 RPC steps:
  *       1) CaptureVT + classification (InjClearLeftoverCapture / InjConfirmTimeoutCapture)
  *       2) SendKeys("ctrl+u") (InjEraseSendKeys) — derives erasedUserDraft from actual box at keypress
- *       3) CaptureVT verification (InjEraseVerify) — clears Pending only when box verified empty
+ *       3) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail -> rex_error /
+ *          InjEraseVerifyInterrupted -> cleanup_unverified) — clears Pending only when box verified empty
  *   - Readiness check vs mailbox admission vs SetPending split across:
  *       1) assessActivity(FullScreen) + DecideWrite (InjAssessReady)
- *       2) admit() empty -> Accepted/nothing_unread without Pending or PTY write (InjAdmitEmpty)
- *          or admit() non-empty -> SetPending (InjAdmitAndPend)
+ *       2) admit() empty -> Accepted/nothing_unread without Pending or PTY write (InjAdmitEmpty),
+ *          admit() error -> Deferred/inbox_unreadable (InjAdmitFail),
+ *          or admit() non-empty -> retain admitted IDs (InjAdmitNonEmpty, injPC = "set_pending")
+ *       3) Store.SetPending -> Pending set (InjSetPending) or Deferred/state_unwritable (InjSetPendingFail)
+ *          without PTY write; MailboxDrain can still occur between admit() and SetPending.
  *   - Concurrent mailbox drain (MailboxDrain) can flip unread TRUE -> FALSE at any step.
  *   - Hook working updates separate explicit turn opens (HookOpenTurn, increments Seq) from
  *     same-sequence working heartbeats (HookWorkingHeartbeat, e.g. EventPostTool, refreshes At
@@ -72,7 +76,7 @@ VARIABLES
 
     \* Injector control & confirmation state (internal/app/inject.go)
     injPC,             \* "idle" | "erase_leftover" | "verify_erase_leftover"
-                       \* | "admit" | "pre_write" | "confirming"
+                       \* | "admit" | "set_pending" | "pre_write" | "confirming"
                        \* | "erase_timeout" | "verify_erase_timeout"
     preTurnSeq,        \* 0..MaxSeq
     preOSCWorking,     \* BOOLEAN
@@ -191,7 +195,7 @@ TypeOK ==
     /\ pending \in BOOLEAN
     /\ injPC \in {
         "idle", "erase_leftover", "verify_erase_leftover",
-        "admit", "pre_write", "confirming",
+        "admit", "set_pending", "pre_write", "confirming",
         "erase_timeout", "verify_erase_timeout"
        }
     /\ preTurnSeq \in 0..MaxSeq
@@ -204,7 +208,7 @@ TypeOK ==
         "none", "agent_working", "working_unconfirmed", "draft_in_box",
         "box_not_found", "agent_state_unknown", "not_submitted",
         "cleanup_unverified", "unconfirmed", "rex_error", "box_emptied",
-        "nothing_unread"
+        "nothing_unread", "inbox_unreadable", "state_unwritable"
        }
     /\ stuckElapsed \in BOOLEAN
     /\ wdReported \in BOOLEAN
@@ -329,8 +333,23 @@ InjEraseVerify ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 3 failure — internal/app/inject.go:263-266 (CaptureVT fails during erase verify -> Pending kept).
-InjEraseVerifyFail ==
+\* Step 3 failure A — internal/app/inject.go:263-266, 374-378 (CaptureVT RPC fails during erase verify -> rex_error, Pending kept).
+InjEraseVerifyCaptureFail ==
+    /\ faultsLeft > 0
+    /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "rex_error")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* Step 3 failure B — internal/app/inject.go:260-262 (sleep wait interrupted by ctx.Done() -> cleanup_unverified, Pending kept).
+InjEraseVerifyInterrupted ==
     /\ faultsLeft > 0
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
     /\ faultsLeft' = faultsLeft - 1
@@ -382,10 +401,38 @@ InjAdmitEmpty ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:116-129 (admit finds unread > 0 -> Store.SetPending before write-boundary check)
-InjAdmitAndPend ==
+\* internal/app/inject.go:116-119 (admit fails reading inbox -> Deferred/inbox_unreadable with NO Pending and NO PTY write)
+InjAdmitFail ==
+    /\ faultsLeft > 0
+    /\ injPC = "admit"
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "inbox_unreadable")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:116-124 (admit returns non-empty unread IDs; injector retains IDs before SetPending)
+\* Concurrent MailboxDrain may still drain the mailbox while injPC = "set_pending".
+InjAdmitNonEmpty ==
     /\ injPC = "admit"
     /\ unread
+    /\ injPC' = "set_pending"
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:127-129 (Store.SetPending succeeds -> Pending recorded before write-boundary check)
+InjSetPending ==
+    /\ injPC = "set_pending"
     /\ pending' = TRUE
     /\ injPC' = "pre_write"
     /\ UNCHANGED <<
@@ -393,6 +440,21 @@ InjAdmitAndPend ==
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:127-129 (Store.SetPending fails -> Deferred/state_unwritable with NO Pending and NO PTY write)
+InjSetPendingFail ==
+    /\ faultsLeft > 0
+    /\ injPC = "set_pending"
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "state_unwritable")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -725,9 +787,9 @@ UserTypesDraft ==
     /\ faultsLeft > 0
     /\ injPC \in (
         IF AllowUserEditDuringErase THEN
-            {"idle", "admit", "confirming", "erase_leftover", "erase_timeout", "verify_erase_leftover", "verify_erase_timeout"}
+            {"idle", "admit", "set_pending", "confirming", "erase_leftover", "erase_timeout", "verify_erase_leftover", "verify_erase_timeout"}
         ELSE
-            {"idle", "admit", "confirming"}
+            {"idle", "admit", "set_pending", "confirming"}
        )
     /\ box \in {"empty", "ours"}
     /\ faultsLeft' = faultsLeft - 1
@@ -846,10 +908,14 @@ Next ==
     \/ InjEraseSendKeys
     \/ InjEraseSendKeysFail
     \/ InjEraseVerify
-    \/ InjEraseVerifyFail
+    \/ InjEraseVerifyCaptureFail
+    \/ InjEraseVerifyInterrupted
     \/ InjAssessReady
     \/ InjAdmitEmpty
-    \/ InjAdmitAndPend
+    \/ InjAdmitFail
+    \/ InjAdmitNonEmpty
+    \/ InjSetPending
+    \/ InjSetPendingFail
     \/ InjWriteBoundaryAbort
     \/ InjWriteDoorbell
     \/ InjWriteDoorbellFail
@@ -877,15 +943,16 @@ Next ==
     \/ StealthStuckStutter
 
 \* Weak fairness on progress-making protocol steps (retries, erase completion,
-\* admission, confirm finish, quiet/stuck clocks, and eligible watchdog ticks).
-\* MailboxDrain, crashes, capture/report failures, and user edits are NOT fair.
+\* admission, SetPending, confirm finish, quiet/stuck clocks, and eligible watchdog ticks).
+\* MailboxDrain, crashes, capture/storage/report failures, and user edits are NOT fair.
 Fairness ==
     /\ WF_vars(InjClearLeftoverCapture)
     /\ WF_vars(InjEraseSendKeys)
     /\ WF_vars(InjEraseVerify)
     /\ WF_vars(InjAssessReady)
     /\ WF_vars(InjAdmitEmpty)
-    /\ WF_vars(InjAdmitAndPend)
+    /\ WF_vars(InjAdmitNonEmpty)
+    /\ WF_vars(InjSetPending)
     /\ WF_vars(InjWriteBoundaryAbort)
     /\ WF_vars(InjWriteDoorbell)
     /\ WF_vars(InjConfirmPollTurnSeq)

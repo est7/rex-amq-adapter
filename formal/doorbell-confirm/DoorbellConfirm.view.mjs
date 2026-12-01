@@ -17,7 +17,9 @@ export const state = (v) => {
   if (!v.unread) return "Mail drained";
   if (v.lastOutcome === "accepted") return "Doorbell accepted";
 
-  if (v.injPC === "admit" || v.injPC === "pre_write") return "Pending write boundary";
+  if (v.injPC === "admit" || v.injPC === "set_pending" || v.injPC === "pre_write") {
+    return "Pending write boundary";
+  }
   if (v.injPC === "confirming") {
     if (v.box === "ours") return "Confirming (doorbell in box)";
     return "Confirming (box cleared)";
@@ -74,16 +76,24 @@ export const step = (action, from, to) => {
       return to.pending
         ? "verify erase failed (keep pending)"
         : "verify box empty and clear pending";
-    case "InjEraseVerifyFail":
-      return "verify capture failed (keep pending)";
+    case "InjEraseVerifyCaptureFail":
+      return "verify capture failed (rex_error, keep pending)";
+    case "InjEraseVerifyInterrupted":
+      return "verify wait interrupted (cleanup_unverified, keep pending)";
     case "InjAssessReady":
       return to.injPC === "admit"
         ? "ready: check inbox admission"
         : "defer doorbell";
     case "InjAdmitEmpty":
       return "inbox empty: accept nothing_unread";
-    case "InjAdmitAndPend":
+    case "InjAdmitFail":
+      return "admit failed (inbox_unreadable)";
+    case "InjAdmitNonEmpty":
+      return "admitted unread mail";
+    case "InjSetPending":
       return "record pending doorbell";
+    case "InjSetPendingFail":
+      return "SetPending failed (state_unwritable)";
     case "InjWriteBoundaryAbort":
       return "abort write (turn started)";
     case "InjWriteDoorbell":

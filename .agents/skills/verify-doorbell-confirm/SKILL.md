@@ -210,18 +210,18 @@ When a check fails, do **not** weaken the property to make it pass:
   - `MaxSeq = 2` (covers Turn 0 -> Turn 1 -> Turn 2, competing turns, same-sequence `EventPostTool`
     heartbeats at `MaxSeq`, and stale `PaneTitle` CAS); `MaxSeq = 1` in `DoorbellConfirmChart.cfg`
     to stay under the 500-state chart budget.
-  - `MaxFaults = 2` (any combination of up to 2 crashes, capture/write/erase/report failures,
+  - `MaxFaults = 2` (any combination of up to 2 crashes, capture/write/erase/inbox/state/report failures,
     same-sequence heartbeats, async user draft edits, or normal-OSC flips per trace).
 - **Fairness assumptions for liveness (`DoorbellConfirmScoped.cfg`)**:
   - Weak fairness holds on progress-making protocol steps (`InjClearLeftoverCapture`,
-    `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitAndPend`,
-    `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`, `InjConfirmTimeoutCapture`,
-    `QuietTimeoutMaxQuiet`, `ClockAdvanceStuckFor`, `WatchdogReport`).
+    `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitNonEmpty`,
+    `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`,
+    `InjConfirmTimeoutCapture`, `QuietTimeoutMaxQuiet`, `ClockAdvanceStuckFor`, `WatchdogReport`).
   - Liveness holds for **supervised non-stealth participants** (`role = "worker"`) assuming
     watchdog notification delivery eventually succeeds (`WatchdogReportFail` is bounded by
     `MaxFaults`). `MailboxDrain` is not fair (liveness holds even when mail is never drained
     independently).
-  - Environmental disturbances (crashes, transient Rex/notification RPC errors, spontaneous user
+  - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
 - **Explicitly out of scope**:
   - Pre-write user typing during the `assessActivity(FullScreen)` -> `admit()` -> `assessActivity(NoScreen)` -> `Rex.Write` window (separate from the `ctrl+u` erase race captured by Finding 2).
