@@ -80,6 +80,10 @@ jar_path="$(resolve_tla2tools)" || {
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
+cfg_base="$(basename -- "$cfg" .cfg)"
+java_tmp="$tmpdir/tmp_${cfg_base}"
+mkdir -p "$java_tmp"
+
 out_file="$tmpdir/tlc.out"
 cp "$spec" "$tmpdir/EpicLifecycle.tla"
 cp "$cfg" "$tmpdir/run.cfg"
@@ -87,11 +91,14 @@ cp "$cfg" "$tmpdir/run.cfg"
 # OffHeapDiskFPSet avoids an ArithmeticException in MSBDiskFPSet's fingerprint
 # collision estimate on JetBrains Runtime 21 x86_64 under Rosetta while keeping
 # full TLC safety and deadlock checking identical across all JVMs.
+# -Djava.io.tmpdir isolates each invocation's extracted TLA+ standard modules
+# so concurrent TLC runs never collide in /tmp.
 set +e
 (
 	cd "$tmpdir"
 	"$java_bin" \
 		-XX:+UseParallelGC \
+		-Djava.io.tmpdir="$java_tmp" \
 		-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
 		-cp "$jar_path" \
 		tlc2.TLC \

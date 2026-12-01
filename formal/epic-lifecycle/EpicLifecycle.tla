@@ -551,19 +551,26 @@ OpenRecordLCOpenedAndUnlock ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-\* OpenRecordLCRetry: retry of lockedAdvanceEpic(partial_start | opened) after a
-\* crash between PutEpicOp and PutEpicLifecycle: op.Advance(target) returns false
-\* because op is already at target, so advanceEpic executes PutEpicLifecycle
-\* directly under LockEpicLifecycle (epic_lifecycle.go:197-202, 265-269).
-OpenRecordLCRetry(op) ==
+\* OpenRecordLCRetry: reconcileOpen replay passes closed/session checks
+\* (epic_lifecycle.go:238-245), re-evaluates both panes' readiness independently
+\* of openOpState[op] (ready \in {TRUE, FALSE}, lines 264-268), and when
+\* op.Advance(target) is false (op rank >= target rank), executes
+\* PutEpicLifecycle(AdvanceLC(lcState[s], target)) directly under
+\* LockEpicLifecycle (lines 197-202, 269). Even when openOpState[op] = "opened",
+\* an unready pane (ready = FALSE) requests "partial_start", while AdvanceLC
+\* still preserves monotonic lcState rank when lifecycle.json already exists.
+OpenRecordLCRetry(op, ready) ==
     /\ epicLock = "free"
     /\ openPC = "idle"
     /\ openOpSess[op] # NONE
     /\ openOpState[op] \in {"partial_start", "opened"}
     /\ LET s == openOpSess[op]
-           target == openOpState[op]
+           target == IF ready THEN "opened" ELSE "partial_start"
            newSt == AdvanceLC(lcState[s], target)
-       IN /\ (~lcExists[s] \/ newSt # lcState[s])
+       IN /\ lcState[s] # "closed"
+          /\ s \in rexSessions
+          /\ OpenOpRank(openOpState[op]) >= OpenOpRank(target)
+          /\ (~lcExists[s] \/ newSt # lcState[s])
           /\ lcExists' = [lcExists EXCEPT ![s] = TRUE]
           /\ lcState' = [lcState EXCEPT ![s] = newSt]
           /\ lcOpenOp' = [lcOpenOp EXCEPT ![s] = IF @ = NONE THEN op ELSE @]
@@ -1169,7 +1176,7 @@ Next ==
     \/ \E op \in OpenOps, l \in Links : OpenLinkSession(op, l)
     \/ \E op \in OpenOps : OpenAdvanceOpOpened(op)
     \/ OpenRecordLCOpenedAndUnlock
-    \/ \E op \in OpenOps : OpenRecordLCRetry(op)
+    \/ \E op \in OpenOps, ready \in {TRUE, FALSE} : OpenRecordLCRetry(op, ready)
     \/ \E isEpic \in {TRUE, FALSE} : StrangerCreate(isEpic)
     \/ \E s \in Sessions : StrangerClose(s)
     \/ HandBackBackfill
