@@ -37,15 +37,18 @@ func TinyPane(columns, rows int) bool {
 }
 
 // Stuck reports whether mail is undelivered: it is unread and every doorbell
-// for at least StuckFor deferred with the same code. code is that reason as
-// the injector recorded it (box_not_found, draft_in_box, agent_blocked,
-// trust_screen, working_unconfirmed, …) and since when the run of outcomes
-// began. Reports follow from any code; a move follows only from box_not_found
-// on a tiny pane. A run of CodeAgentWorking (backed by a hook turn ledger or
-// supervisor within Profile.MaxQuiet) is never stuck: a working agent hears of
-// mail through its own hooks and drains it when its step ends. Unbacked
-// CodeWorkingUnconfirmed and stale_quiet (agent_state_unknown) deferrals are
-// not exempt, bounding silent working deferrals.
+// for at least StuckFor deferred without being backed work. When the same
+// deferral code held for StuckFor, code is that reason (box_not_found,
+// draft_in_box, agent_blocked, trust_screen, working_unconfirmed, …). When
+// non-working deferral codes alternated continuously for StuckFor (for example
+// not_submitted <-> unconfirmed), code is ReportUndelivered so alternating
+// failures never reset StuckFor indefinitely while MayMove still requires
+// box_not_found itself to hold for StuckFor. A run of CodeAgentWorking (backed
+// by a hook turn ledger or supervisor within Profile.MaxQuiet) is never stuck:
+// a working agent hears of mail through its own hooks and drains it when its
+// step ends. Unbacked CodeWorkingUnconfirmed and stale_quiet
+// (agent_state_unknown) deferrals are not exempt, bounding silent working
+// deferrals.
 func Stuck(history []Attempt, unread int, now time.Time) (code string, since time.Time, ok bool) {
 	if unread == 0 {
 		return "", time.Time{}, false
@@ -54,7 +57,21 @@ func Stuck(history []Attempt, unread int, now time.Time) (code string, since tim
 	if !ok || last.Progress != Deferred || last.Code == CodeAgentWorking {
 		return "", time.Time{}, false
 	}
-	return last.Code, since, now.Sub(since) >= StuckFor
+	if now.Sub(since) >= StuckFor {
+		return last.Code, since, true
+	}
+	deferredSince := last.At
+	for i := len(history) - 2; i >= 0; i-- {
+		a := history[i]
+		if a.Progress != Deferred || a.Code == CodeAgentWorking {
+			break
+		}
+		deferredSince = a.At
+	}
+	if now.Sub(deferredSince) >= StuckFor {
+		return ReportUndelivered, deferredSince, true
+	}
+	return last.Code, since, false
 }
 
 // MayMove reports whether a stuck pane is the one shape the watchdog fixes
