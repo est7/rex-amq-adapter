@@ -2,22 +2,22 @@
 
 Verified against commit `f7382c1505acc9a7f3ee5de73959371fe91d3a10`.
 
-All findings below were discovered by TLC on true-to-code models and reproduced directly against the Go codebase at `f7382c15` in an isolated scratch checkout (no production `.go` files were modified).
+All findings below were discovered by TLC on true-to-code models and reproduced with `-race` directly against the Go codebase at `f7382c15` in an isolated scratch checkout (no production `.go` files were modified).
 
 ## Summary
 
 | ID | Property Violated | Model / Config | Status on `f7382c15` |
 | --- | --- | --- | --- |
 | **F1** | `EventualPersonalFailover` (liveness) | `PersonalFailover.tla` / `PersonalFailover.cfg` | **FAIL** (real concurrency race) |
-| **F2a** | `SettledHubOnlyNeverSendsAMQ` & `NoDuplicateAMQDelivery` | `HubInboxRelay.tla` / `HubInboxRelaySidecarFault.cfg` | **FAIL** (sidecar error ignored on narrator retry) |
-| **F2b** | `NoDuplicateAMQDelivery` | `HubInboxRelay.tla` / `HubInboxRelayOperatorSidecarFault.cfg` | **FAIL** (sidecar error discarded on operator retry) |
+| **F2a** | `NoAutoResendWhenAttemptedOrUncertain`, `SettledHubOnlyNeverSendsAMQ`, & `NoDuplicateAMQDelivery` | `HubInboxRelay.tla` / `HubInboxRelaySidecarFault.cfg` | **FAIL** (sidecar error ignored on narrator retry) |
+| **F2b** | `NoAutoResendWhenAttemptedOrUncertain` & `NoDuplicateAMQDelivery` | `HubInboxRelay.tla` / `HubInboxRelayOperatorSidecarFault.cfg` | **FAIL** (sidecar error discarded on operator retry) |
 
 Properties that **PASS** on `f7382c15`:
 - `NoSilentDropOnAcceptedWrite`: accepted writes in `inbox.jsonl` survive torn-line crashes, repairs, and AMQ failures (`HubInboxRelay.cfg`, `HubInboxRelayOperator.cfg`).
 - `UniqueRequestHashPerOpScope`: at most one immutable normalized request is accepted per `(Hub, Epic, opID)` or `(Hub, "operator", opID)` (`HubInboxRelay.cfg`, `HubInboxRelayOperator.cfg`).
-- `AttemptMarkerPrecedesAMQ`: `DeliveryAttempted` is persisted before `AMQ.Post` spawns on `--op-id` sends.
-- `NoDuplicateAMQDelivery` and `SettledHubOnlyNeverSendsAMQ` **under intact atomic sidecars** (`AllowSidecarError = FALSE`): crashes before AMQ, parent SIGKILL with orphan AMQ child running, inbox-only partial AMQ writes, failed `DeliveryDelivered` sidecar writes, target rotation, and transient mailbox read errors (`uncertain`) never cause duplicate AMQ delivery (`HubInboxRelay.cfg`: 182 states; `HubInboxRelayOperator.cfg`: 98 states).
-- `HubInboxAlwaysVisible` and `NoSilentAmqDrop`: every completed Hub-linked narrator send stays visible in the Hub inbox (`ReadHubInbox`) regardless of personal departures (`PersonalFailover.cfg`).
+- `AttemptMarkerPrecedesAMQ`: every `AMQ.Post` spawn (including retries after a clean failure) is guarded by a freshly persisted, readable `DeliveryAttempted` sidecar matching the caller's target.
+- `NoAutoResendWhenAttemptedOrUncertain`, `NoDuplicateAMQDelivery`, and `SettledHubOnlyNeverSendsAMQ` **under intact atomic sidecars** (`AllowSidecarError = FALSE`): crashes before AMQ, parent SIGKILL with orphan AMQ child running, inbox-only partial AMQ writes, failed `DeliveryDelivered` sidecar writes, target rotation, and transient mailbox read errors (`uncertain`) never cause unauthorized auto-resend or duplicate AMQ delivery (`HubInboxRelay.cfg`: 334 states; `HubInboxRelayOperator.cfg`: 164 states).
+- `HubInboxAlwaysVisible`, `RefusedNeverKeepsOrDelivers`, and `NoSilentAmqDrop`: every completed Hub-linked narrator send stays visible in the Hub inbox (`ReadHubInbox`) regardless of personal departures, and a pre-append `admits` refusal keeps and delivers nothing (`PersonalFailover.cfg`: 2,136 states).
 
 ---
 
@@ -26,30 +26,38 @@ Properties that **PASS** on `f7382c15`:
 **Property violated:** `EventualPersonalFailover` in `formal/hub-inbox/PersonalFailover.tla` (`PersonalFailover.cfg`).
 
 **Code locations:**
-- `internal/app/route.go:213-272` (`routeNarratorMail`)
-- `internal/app/managed.go:185-190, 286-318, 350-355, 462-478` (`managed.post`, `repairWakers`)
-- `internal/app/gateway.go:46-55, 290-357` (`gatewayEndpoint`, `Env.post`, `checkedRecipients`)
+- `internal/app/route.go:213-272` (`routeNarratorMail`), `361-452` (`redeliverFrom`, `redeliverOne`), `458-481` (`redeliverPending`)
+- `internal/app/managed.go:185-190, 207-209, 242, 286-318, 350-355, 462-478` (`managed.post`, `repairWakers`)
+- `internal/app/gateway.go:46-55, 277-357` (`gatewayEndpoint`, `admits`, `Env.post`, `checkedRecipients`)
 - `internal/core/hub.go:43-45` (`LinkMatchesPersonal`)
 - `internal/app/lifecycle.go:161-193, 262-300, 397-411` (`park`, `finishDeparture`, `collectOne`)
-- `internal/app/adopt.go:516-519` (`Adopt` -> `redeliverPending`)
+- `internal/app/adopt.go:509-519` (`Adopt` -> `redeliverPending`)
 
-**Counterexample (8 steps from TLC / `/statechart`):**
-1. Narrator calls `routeNarratorMail` (`route.go:249`); preferred personal agent `p1` (`l.Personal`) is live, so `o.To = [p1]`.
-2. `p1` departs (`park` -> `releaseBound`, `lifecycle.go:161-193`), while peer `p2` is live in the same Hub.
-3. `finishDeparture(p1)` (`lifecycle.go:262-300`) runs `redeliverFrom(ctx, p1)` (`route.go:361`), sees `amq.Unread(root, p1)` is empty because narrator's `AMQ.Post` has not written `p1`'s inbox yet, and calls `Store.FinishDeparture(p1)` (`lifecycle.go:299`, clearing `Unfinished = false`).
-4. Narrator's `managed.post` writes Hub inbox (`AppendHubInbox`), passes `admits(o)` and `Env.post`'s `checkedRecipients` (for `l.Personal`, `LinkMatchesPersonal` at `core/hub.go:44` matches `p1`'s session even after `!p1.Live()`; for any Hub peer `p`, the same race also occurs whenever `p` departs after `checkedRecipients` at `gateway.go:328` and before `AMQ.Post` at `gateway.go:338` writes `inbox/new`).
-5. `AMQ.Post` writes `msg1` into departed `p1`'s `inbox/new/` and returns `sent.ID = msg1`.
-6. `managed.post` calls `repairWakers(ctx, [p1])` (`managed.go:317, 462-478`), reads `p1`, sees `!rec.Live()` at `managed.go:471`, and skips it without calling `redeliverFrom`.
-7. `managed.post` calls `noteNarratorDelivery` (`managed.go:351`) recording `DeliveryDelivered{MsgID: msg1, RoutedTo: p1}` and exits 0.
-8. System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub and has an empty inbox.
+**TLC / `/statechart` counterexample (11 steps, exact trace from `PersonalFailover.cfg`):**
+1. Starting from `p1` live and `p2` departed, `p2` is adopted (`AdoptPersonal(p2)`) and runs its post-adoption `redeliverPending` sweep (`AdoptSweepSelect(p2)`), leaving both `p1` and `p2` live.
+2. Narrator calls `routeNarratorMail` (`route.go:249`); preferred personal agent `p1` (`l.Personal`) is live, so `o.To = [p1]`.
+3. `p1` departs (`park` -> `releaseBound`, `lifecycle.go:161-193`), entering `departing` (`Unfinished = true`).
+4. Pre-append `admits(o)` (`managed.go:207`) passes because `p1`'s session is `l.Personal`, which `LinkMatchesPersonal` (`core/hub.go:44`) still matches even after `!p1.Live()`.
+5. `finishDeparture(p1)` scans `amq.Unread(root, p1)` (`route.go:366`), finds no unread message yet (`FinishDepScanSelect(p1)`), and advances to `Store.FinishDeparture(p1)`.
+6. Narrator runs `keepNarratorMail` -> `AppendHubInbox` (`managed.go:242`, `store/hubinbox.go:125`), durably persisting entry `#1` to `inbox.jsonl`.
+7. Narrator calls `Env.post` (`managed.go:288`), passing `checkedRecipients` (`gateway.go:328`) and starting `AMQ.Post`.
+8. `AMQ.Post` (`gateway.go:338`) writes `msg1` into `p1`'s `inbox/new/`.
+9. `managed.post` calls `repairWakers(ctx, [p1])` (`managed.go:317, 462-478`), sees `!rec.Live()` at `managed.go:471` and skips it, then records `DeliveryDelivered{MsgID: msg1, RoutedTo: p1}` (`managed.go:351`) and exits 0.
+10. `finishDeparture(p1)` calls `Store.FinishDeparture(p1)` (`lifecycle.go:299`, clearing `Unfinished = false`).
+11. System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub with an empty inbox.
+
+**Separate direct Go witness (both peers already live, no adoption needed):**
+Even when `p1` (`claude-02`) and `p2` (`claude-03`) are both already live before the send starts, `p1` can pass `routeNarratorMail` (`route.go:249`), pre-append `admits(o)` (`managed.go:207`), `AppendHubInbox` (`managed.go:242`), and `Env.post`'s `checkedRecipients` (`gateway.go:328`), then depart and finish `park` -> `finishDeparture` (`redeliverFrom` sees empty inbox, `Store.FinishDeparture` clears `Unfinished = false`) immediately before `AMQ.Post` (`gateway.go:338`) writes `p1`'s inbox. This applies to *any* live personal target (preferred or non-preferred peer).
 
 **Harm:**
 - Already-live personal peer `p2` never receives `msg1` or a doorbell notice: `Collect` (`lifecycle.go:402`) skips `p1` because `Unfinished` is already `false`, `redeliverPending` (`adopt.go:518`) runs only when a *new* personal agent is adopted, narrator `--op-id` retries see `DeliveryDelivered` and replay `routed_to: p1`, and after `ReserveFor` (7 days) `forgetIfOver` deletes `p1`'s identity so even future adoptions cannot discover it.
 - On a Hub link, the entry remains readable only if the Operator manually polls `hub inbox`. On a session-keyed link (`l.Hub == ""`), there is no Hub inbox fallback at all.
-- The same race window exists inside `redeliverOne` (`route.go:418-451`) if failover target `p2` departs mid-`Env.post` while a third personal agent is live.
+- The same race window exists inside `redeliverOne` (`route.go:418-451`) when a failover target departs mid-`Env.post` while another personal agent is live.
 
-**Go reproduction (verified against `f7382c15`):**
-Replayed in scratch `TestProbeS1_MidDeliveryPersonalDepartureStrandsMessage` using a `departDuringPost` wrapper that invokes `e.park(ctx, claude-02, DepartSessionEnd)` immediately before `AMQ.Post` writes `claude-02`'s inbox, followed by `e.Collect(ctx)`. Result: `managedSend` returned exit 0 with `routed_to: claude-02`, `claude-02` had `live=false unfinished=false unread=[msg1]`, live most-recent `claude-03` had `unread=[]`, and `Store.Redelivered(msg1) == false`.
+**Go reproduction (verified with `go test -race` against `f7382c15`):**
+- `TestProbeS1_MidDeliveryPersonalDepartureStrandsMessage` (already-live-peer Go witness): parked `claude-02` immediately before `AMQ.Post` wrote its inbox, then ran `e.Collect(ctx)`. Result: `managedSend` exited 0 with `routed_to: claude-02`, `claude-02` had `live=false unfinished=false unread=[msg1]`, live most-recent `claude-03` had `unread=[]`, and `Store.Redelivered(msg1) == false`.
+- `TestProbeS1_RedeliveryDuringDepartureInterleaves` (split-step `redeliverOne` witness): confirmed `claude-03` can park and finish its own departure while `claude-02`'s `redeliverOne` is in `AMQ.Post` with `claude-02` still `unfinished=true` and `Redelivered(orig)=false`.
+- `TestProbeS1_PreAppendGatewayRefusesDepartedPeer` (`admits`-before-append witness): confirmed a non-preferred Hub peer (`claude-03`) departing between `routeNarratorMail` and pre-append `admits` returns `ErrRefused` with `hub_len=0`.
 
 **Suggested fix direction (reserved for est9):**
 After `e.post` delivers (`sent.ID != ""`) in `managed.post` (and `redeliverOne`), inspect each personal recipient: if `!rec.Live()`, invoke `e.redeliverFrom(ctx, rec)` so mid-delivery departures fail over immediately to the Hub's live personal agent.
@@ -58,7 +66,7 @@ After `e.post` delivers (`sent.ID != ""`) in `managed.post` (and `redeliverOne`)
 
 ## F2a: Unreadable or corrupt delivery sidecar bypasses fail-closed guard on narrator `--op-id` retry
 
-**Properties violated:** `SettledHubOnlyNeverSendsAMQ` (6 steps) and `NoDuplicateAMQDelivery` (8 steps) in `formal/hub-inbox/HubInboxRelay.tla` (`HubInboxRelaySidecarFault.cfg`).
+**Properties violated:** `NoAutoResendWhenAttemptedOrUncertain` (5 steps), `SettledHubOnlyNeverSendsAMQ` (7 steps), and `NoDuplicateAMQDelivery` (9 steps) in `formal/hub-inbox/HubInboxRelay.tla` (`HubInboxRelaySidecarFault.cfg`).
 
 **Code locations:**
 - `internal/store/hubinbox.go:244-279` (`Store.HubInbox`)
@@ -66,50 +74,58 @@ After `e.post` delivers (`sent.ID != ""`) in `managed.post` (and `redeliverOne`)
 
 **Counterexamples (from TLC / `/statechart`):**
 
-*Path 1 (`SettledHubOnlyNeverSendsAMQ`, 6 steps):*
+*Path 1 (`NoAutoResendWhenAttemptedOrUncertain` at step 5 -> `SettledHubOnlyNeverSendsAMQ` at step 7):*
 1. Narrator sends with `--op-id` while no personal agent is live; `AppendHubInbox` keeps the entry.
 2. `noteNarratorDelivery` records `DeliveryHubOnly` sidecar.
 3. Sidecar file becomes unreadable or corrupt (`readJSON` returns `sidecarErr != nil`).
-4. Narrator retries with the same `--op-id` after a personal agent is online: `Store.HubInbox` (`store/hubinbox.go:278`) downgrades the unreadable sidecar to `DeliveryPending`, `narratorRetry` (`hubinbox.go:256`) gets `sidecarErr != nil`, `findDeliveredByToken` finds no AMQ message and returns `uncertain = false`, and `hubinbox.go:301` checks `if uncertain || x.DeliveryState == store.DeliveryAttempted` without checking `sidecarErr != nil`.
-5. `narratorRetry` returns ready-to-deliver; `managed.post` writes `DeliveryAttempted`.
-6. `managed.post` spawns `AMQ.Post`, sending an already-settled `DeliveryHubOnly` entry to AMQ.
+4. Narrator retries with the same `--op-id` after a personal agent is online: `Store.HubInbox` (`store/hubinbox.go:278`) downgrades the unreadable sidecar to `DeliveryPending`, `narratorRetry` (`hubinbox.go:256`) gets `sidecarErr != nil`, and `findDeliveredByToken` finds no AMQ message (`uncertain = false`).
+5. `hubinbox.go:301` checks `if uncertain || x.DeliveryState == store.DeliveryAttempted` without checking `sidecarErr != nil`, so `narratorRetry` returns ready-to-deliver (`NoAutoResendWhenAttemptedOrUncertain` violated).
+6. `managed.post` writes a fresh `DeliveryAttempted` sidecar.
+7. `managed.post` spawns `AMQ.Post`, sending an already-settled `DeliveryHubOnly` entry to AMQ (`SettledHubOnlyNeverSendsAMQ` violated).
 
-*Path 2 (`NoDuplicateAMQDelivery`, 8 steps):*
+*Path 2 (`NoDuplicateAMQDelivery`, 9 steps):*
 1. Narrator keeps entry, writes `DeliveryAttempted`, spawns `AMQ.Post`, and is SIGKILLed while the orphan AMQ child is still running (mailbox still empty).
 2. Sidecar becomes unreadable or corrupt (`sidecarErr != nil`).
 3. Narrator retries with the same `--op-id`: `Store.HubInbox` maps the unreadable sidecar to `DeliveryPending`, `findDeliveredByToken` returns `found = false, uncertain = false`, and `hubinbox.go:301` omits `sidecarErr != nil`.
 4. `managed.post` writes a fresh `DeliveryAttempted` and spawns a second `AMQ.Post` while the orphan AMQ child is still in flight -> duplicate AMQ delivery.
 
 **Harm:**
-The code explicitly anticipates unreadable/corrupt sidecars (`store/hubinbox.go:273`, `hubinbox.go:266`), yet fails open instead of failing closed whenever `findDeliveredByToken` finds no message yet. An orphan AMQ child in flight causes duplicate delivery to the personal agent, and an already-settled `DeliveryHubOnly` entry can be unexpectedly sent over AMQ.
+The code explicitly anticipates unreadable/corrupt sidecars (`store/hubinbox.go:273`, `hubinbox.go:266`), yet fails open instead of failing closed whenever `findDeliveredByToken` finds no message yet. An orphan AMQ child in flight produces two AMQ messages in the recipient inbox, and an already-settled `DeliveryHubOnly` entry is unexpectedly sent over AMQ when a personal agent later joins.
 
-**Go reproduction (verified against `f7382c15`):**
-Replayed in scratch `TestProbeS1_CorruptSidecarAllowsNarratorOpIDDuplicateResend`: persisted an entry with `DeliveryAttempted` sidecar, overwrote the sidecar with `{corrupt`, and retried `managedSend` with the same `--op-id`. Result: `managedSend` returned `err = nil` and invoked `AMQ.Post` (`amq_calls = 1`).
+**Go reproductions (verified with `go test -race` against `f7382c15`):**
+- `TestProbeS1_CorruptAttemptedSidecarOrphanChildDuplicates`: spawned a gated orphan AMQ child, corrupted the `DeliveryAttempted` sidecar with `{corrupt`, retried `managedSend` with the same `--op-id`, then released the orphan child. Result: `claude-02` received **2 duplicate unread AMQ messages**.
+- `TestProbeS1_CorruptHubOnlySidecarSendsToAMQ`: settled a real Hub-only send with no live personal agents (`routed_to: hub`), brought `claude-04` online, corrupted the `DeliveryHubOnly` sidecar with `{corrupt`, and retried with the same `--op-id`. Result: `managedSend` delivered **1 unexpected AMQ message** to `claude-04`.
 
 **Suggested fix direction (reserved for est9):**
-In `narratorRetry` (`internal/app/hubinbox.go:301`), fail closed when `sidecarErr != nil` (`if uncertain || sidecarErr != nil || x.DeliveryState == store.DeliveryAttempted`), and also treat structurally invalid sidecars (`store/hubinbox.go:272-276`) as uncertain rather than clean `DeliveryPending`.
+In `narratorRetry` (`internal/app/hubinbox.go:301`), fail closed when `sidecarErr != nil` (`if uncertain || sidecarErr != nil || x.DeliveryState == store.DeliveryAttempted`), and treat structurally invalid sidecars (`store/hubinbox.go:272-276`) as uncertain rather than clean `DeliveryPending`.
 
 ---
 
 ## F2b: Discarded sidecar read error bypasses fail-closed guard on Operator `SendToNarrator --op-id` retry
 
-**Property violated:** `NoDuplicateAMQDelivery` (8 steps) in `formal/hub-inbox/HubInboxRelay.tla` (`HubInboxRelayOperatorSidecarFault.cfg`).
+**Properties violated:** `NoAutoResendWhenAttemptedOrUncertain` (6 steps) and `NoDuplicateAMQDelivery` (9 steps) in `formal/hub-inbox/HubInboxRelay.tla` (`HubInboxRelayOperatorSidecarFault.cfg`).
 
 **Code locations:**
 - `internal/app/hubsend.go:156-179` (`SendToNarrator`)
 
-**Counterexample (8 steps from TLC / `/statechart`):**
+**Counterexamples (from TLC / `/statechart`):**
+
+*Path 1 (`NoAutoResendWhenAttemptedOrUncertain`, 6 steps):*
+1. Operator runs `SendToNarrator --op-id`, keeps entry in Hub inbox, writes `DeliveryAttempted{AttemptedTo: [narr1]}`, and crashes before `AMQ.Post`.
+2. Sidecar becomes unreadable or corrupt (`sidecarErr != nil`).
+3. On retry, `hubsend.go:156` executes `d, hasSidecar, _ := e.Store.HubInboxDelivery(...)`, discarding `sidecarErr`; `relayedAlready` returns `ok = false, uncertain = false` and `hubsend.go:176` evaluates to `false`, proceeding to `ready_to_attempt` past an unresolved corrupt sidecar.
+
+*Path 2 (`NoDuplicateAMQDelivery`, 9 steps):*
 1. Operator runs `SendToNarrator --op-id`, keeps entry in Hub inbox, writes `DeliveryAttempted{AttemptedTo: [narr1]}`, spawns `AMQ.Post`, and is SIGKILLed while the orphan AMQ child is still running (or after `narr1` received the relay and the Epic was later revived with narrator `narr2`).
-2. Sidecar file becomes unreadable or corrupt (`readJSON` returns `sidecarErr != nil`).
-3. Operator retries `SendToNarrator` with the same `--op-id`: `hubsend.go:156` executes `d, hasSidecar, _ := e.Store.HubInboxDelivery(...)`, discarding `sidecarErr`.
-4. Because `hasSidecar` is `false` and `d.AttemptedTo` is empty, `relayedAlready` scans only the current narrator (missing `narr1` if the narrator rotated) and returns `ok = false, uncertain = false`; `hubsend.go:176` (`uncertain || (hasSidecar && d.State == store.DeliveryAttempted)`) evaluates to `false`.
-5. `SendToNarrator` writes a new `DeliveryAttempted` and spawns a second `AMQ.Post` relay -> duplicate operator control relay to the Epic's narrator.
+2. Sidecar becomes unreadable or corrupt (`sidecarErr != nil`).
+3. On retry, `hubsend.go:156` discards `sidecarErr`, `hasSidecar` is `false`, and `d.AttemptedTo` is empty (`relayedAlready` scans only the current narrator, missing `narr1` after narrator rotation).
+4. `SendToNarrator` writes a new `DeliveryAttempted` and spawns a second `AMQ.Post` relay -> duplicate `OpOperatorRelay` delivery.
 
 **Harm:**
 Duplicate `OpOperatorRelay` messages can be delivered to an Epic's narrator after an orphan crash or narrator rotation when the sidecar fails to read.
 
-**Go reproduction (verified against `f7382c15`):**
-Replayed in scratch `TestProbeS1_CorruptSidecarAllowsOperatorRelayDuplicateResend`: persisted an operator entry with `DeliveryAttempted` sidecar, overwrote the sidecar with `{corrupt`, and retried `SendToNarrator` with the same `--op-id`. Result: `SendToNarrator` returned `err = nil` and invoked `AMQ.Post` (`amq_calls = 1`).
+**Go reproduction (verified with `go test -race` against `f7382c15`):**
+- `TestProbeS1_CorruptOperatorSidecarOrphanChildDuplicates`: spawned a gated orphan relay AMQ child, corrupted the `DeliveryAttempted` sidecar with `{corrupt`, retried `SendToNarrator` with the same `--op-id`, then released the orphan child. Result: `agy-05` received **2 duplicate unread relay messages**.
 
 **Suggested fix direction (reserved for est9):**
 In `SendToNarrator` (`internal/app/hubsend.go:156, 176`), capture `sidecarErr` and return `FailedPrecondition` (`relay_delivery_pending`) whenever `sidecarErr != nil` and `relayedAlready` does not confirm delivery.

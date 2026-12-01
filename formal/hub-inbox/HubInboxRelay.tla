@@ -27,12 +27,14 @@
  *     delivery targets ("t1" initial, "t2" after personal failover or narrator
  *     revival).
  *   - Models torn-line writer crashes and repair on inbox.jsonl, LockHubInboxOp
- *     serialization, DeliveryAttempted pre-spawn markers, parent SIGKILL leaving
- *     orphan AMQ child processes, partial AMQ writes (inbox without outbox),
- *     transient mailbox read errors (uncertain reconciliation), and optionally
- *     unreadable/corrupt sidecar reads (AllowSidecarError = TRUE).
- *   - Bounds amqSpawned <= 2 so a single duplicate resend is observable while
- *     keeping the state space finite.
+ *     serialization, per-attempt DeliveryAttempted markers, parent SIGKILL
+ *     leaving orphan AMQ child processes, partial AMQ writes (inbox without
+ *     outbox), explicit per-retry mailbox reconciliation outcomes (found,
+ *     uncertain, clean_negative), and optionally unreadable/corrupt sidecar
+ *     reads (AllowSidecarError = TRUE).
+ *   - Bounds amqSpawned <= 2 so both legitimate retry after a clean failure
+ *     and a duplicate resend are observable while keeping the state space
+ *     finite.
  *)
 EXTENDS Naturals, FiniteSets
 
@@ -46,8 +48,10 @@ ASSUME AllowSidecarError \in BOOLEAN
 Targets == {"t1", "t2"}
 Requests == {"r1", "r2"}
 SidecarStates == {"absent", "attempted", "delivered", "hub_only"}
+ReconcileOutcomes == {"none", "found", "uncertain", "clean_negative"}
 CallerPcs == {
     "idle",
+    "retry_reconciled",
     "ready_hub_only",
     "ready_to_attempt",
     "attempt_marked",
@@ -67,20 +71,35 @@ VARIABLES
     currentTarget,          \* Targets: currently resolved live recipient/narrator
     callerPc,               \* CallerPcs: active caller holding LockHubInboxOp (or "idle")
     callerTarget,           \* "none" | Targets: recipient chosen before LockHubInboxOp
+    reconcileOutcome,       \* ReconcileOutcomes: per-retry mailbox scan outcome
+    retryObsSidecar,        \* "none" | "absent" | "attempted": sidecar observed by retry
+    retryTrueSidecar,       \* "none" | SidecarStates: true on-disk sidecar when retry ran
+    retrySidecarCorrupt,    \* BOOLEAN: whether retry hit sidecarErr != nil
+    attemptIsRetry,         \* BOOLEAN: current delivery attempt originated from retry
     amqInFlight,            \* [Targets -> 0..2]: live or orphan AMQ child processes
     amqSpawned,             \* 0..2: total AMQ.Post invocations for this opID
     amqInbox,               \* [Targets -> 0..2]: messages written to target's AMQ mailbox
     amqOutbox,              \* 0..2: messages written to narrator sender's BoxSent
-    everMarkedAttempt,      \* BOOLEAN: DeliveryAttempted persisted before AMQ spawn
     everSettledHubOnly,     \* BOOLEAN: entry settled as DeliveryHubOnly
     everSettledDelivered    \* BOOLEAN: entry settled as DeliveryDelivered
 
 vars == <<
     tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
     sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
-    callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-    everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+    callerTarget, reconcileOutcome, retryObsSidecar, retryTrueSidecar,
+    retrySidecarCorrupt, attemptIsRetry, amqInFlight, amqSpawned, amqInbox,
+    amqOutbox, everSettledHubOnly, everSettledDelivered
 >>
+
+ResetRetryCtx ==
+    /\ reconcileOutcome' = "none"
+    /\ retryObsSidecar' = "none"
+    /\ retryTrueSidecar' = "none"
+    /\ retrySidecarCorrupt' = FALSE
+    /\ attemptIsRetry' = FALSE
+
+KeepRetryCtx ==
+    UNCHANGED <<reconcileOutcome, retryObsSidecar, retryTrueSidecar, retrySidecarCorrupt, attemptIsRetry>>
 
 Init ==
     /\ tornTail = FALSE
@@ -93,11 +112,15 @@ Init ==
     /\ currentTarget = "t1"
     /\ callerPc = "idle"
     /\ callerTarget = "none"
+    /\ reconcileOutcome = "none"
+    /\ retryObsSidecar = "none"
+    /\ retryTrueSidecar = "none"
+    /\ retrySidecarCorrupt = FALSE
+    /\ attemptIsRetry = FALSE
     /\ amqInFlight = [t \in Targets |-> 0]
     /\ amqSpawned = 0
     /\ amqInbox = [t \in Targets |-> 0]
     /\ amqOutbox = 0
-    /\ everMarkedAttempt = FALSE
     /\ everSettledHubOnly = FALSE
     /\ everSettledDelivered = FALSE
 
@@ -138,11 +161,12 @@ AppendTornCrash ==
     /\ callerPc = "idle"
     /\ ~tornTail
     /\ tornTail' = TRUE
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 2a. First accepted AppendHubInbox with a live target
@@ -157,10 +181,11 @@ AppendFirstLive ==
     /\ acceptedHashes' = acceptedHashes \cup {"r1"}
     /\ callerPc' = "ready_to_attempt"
     /\ callerTarget' = currentTarget
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         sidecar, sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 2b. First accepted narrator AppendHubInbox when no personal agent is live
@@ -175,10 +200,11 @@ AppendFirstHubOnly ==
     /\ acceptedHashes' = acceptedHashes \cup {"r1"}
     /\ callerPc' = "ready_hub_only"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         sidecar, sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 3. Conflicting retry (different RequestHash / payload or caller) refused
@@ -188,11 +214,12 @@ RetryConflictRefused ==
     /\ callerPc = "idle"
     /\ inboxEntry /= "none"
     /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 4a. Narrator settles Hub-only entry without spawning AMQ
@@ -206,10 +233,10 @@ NoteNarratorHubOnly ==
     /\ everSettledHubOnly' = TRUE
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, currentTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledDelivered
        >>
 
 (* 4b. Sidecar write fails or parent crashes before DeliveryHubOnly is persisted
@@ -219,11 +246,12 @@ NoteNarratorHubOnlySidecarFail ==
     /\ callerPc = "ready_hub_only"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 5a. Persist DeliveryAttempted before spawning AMQ
@@ -233,8 +261,8 @@ NoteAttemptMark ==
     /\ sidecar' = "attempted"
     /\ sidecarAttemptedTarget' = callerTarget
     /\ sidecarCorrupt' = FALSE
-    /\ everMarkedAttempt' = TRUE
     /\ callerPc' = "attempt_marked"
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, currentTarget,
         callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
@@ -247,23 +275,25 @@ NoteAttemptFail ==
     /\ callerPc = "ready_to_attempt"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 6. Parent crashes before spawning AMQ (releasing LockHubInboxOp). *)
 ParentCrashBeforeAMQ ==
-    /\ callerPc \in {"ready_to_attempt", "attempt_marked"}
+    /\ callerPc \in {"retry_reconciled", "ready_to_attempt", "attempt_marked"}
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 7. Spawn AMQ.Post subprocess carrying the durable Delivery token
@@ -275,11 +305,11 @@ SpawnAMQPost ==
     /\ amqSpawned' = amqSpawned + 1
     /\ amqInFlight' = [amqInFlight EXCEPT ![callerTarget] = @ + 1]
     /\ callerPc' = "amq_running"
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
-        amqInbox, amqOutbox, everMarkedAttempt, everSettledHubOnly,
-        everSettledDelivered
+        amqInbox, amqOutbox, everSettledHubOnly, everSettledDelivered
        >>
 
 (* 8. Adapter parent receives SIGKILL while AMQ child is still running:
@@ -288,11 +318,12 @@ ParentCrashDuringAMQ ==
     /\ callerPc = "amq_running"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
         amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 9a. AMQ child exits with error before writing any mailbox. *)
@@ -301,11 +332,12 @@ AMQChildFailClean ==
     /\ amqInFlight[callerTarget] > 0
     /\ amqInFlight' = [amqInFlight EXCEPT ![callerTarget] = @ - 1]
     /\ callerPc' = "post_failed_reconcile"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
-        amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 9b. AMQ child writes recipient inbox, then crashes before outbox/stdout
@@ -317,11 +349,11 @@ AMQChildDeliverInboxThenFail ==
     /\ amqInFlight' = [amqInFlight EXCEPT ![callerTarget] = @ - 1]
     /\ amqInbox' = [amqInbox EXCEPT ![callerTarget] = @ + 1]
     /\ callerPc' = "post_failed_reconcile"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
-        amqSpawned, amqOutbox, everMarkedAttempt, everSettledHubOnly,
-        everSettledDelivered
+        amqSpawned, amqOutbox, everSettledHubOnly, everSettledDelivered
        >>
 
 (* 9c. AMQ child delivers inbox + outbox and returns sent.ID != "" (or Env.post
@@ -335,11 +367,11 @@ AMQChildDeliverAndSucceed ==
     /\ amqInbox' = [amqInbox EXCEPT ![callerTarget] = @ + 1]
     /\ amqOutbox' = IF Channel = "narrator" THEN amqOutbox + 1 ELSE amqOutbox
     /\ callerPc' = "post_delivered"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
-        amqSpawned, everMarkedAttempt, everSettledHubOnly,
-        everSettledDelivered
+        amqSpawned, everSettledHubOnly, everSettledDelivered
        >>
 
 (* 10a. Orphan AMQ child (from a killed parent) delivers to target inbox. *)
@@ -349,11 +381,12 @@ OrphanAMQDeliver(t) ==
     /\ amqInbox[t] < 2
     /\ amqInFlight' = [amqInFlight EXCEPT ![t] = @ - 1]
     /\ amqInbox' = [amqInbox EXCEPT ![t] = @ + 1]
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
-        callerTarget, amqSpawned, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        callerTarget, amqSpawned, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 10b. Orphan AMQ child exits cleanly without delivering. *)
@@ -361,11 +394,12 @@ OrphanAMQFail(t) ==
     /\ amqInFlight[t] > 0
     /\ (callerPc /= "amq_running" \/ callerTarget /= t \/ amqInFlight[t] > 1)
     /\ amqInFlight' = [amqInFlight EXCEPT ![t] = @ - 1]
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
-        callerTarget, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        callerTarget, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 11a. Post-error reconciliation finds delivered copy in mailbox
@@ -374,11 +408,12 @@ PostFailRecover ==
     /\ callerPc = "post_failed_reconcile"
     /\ (amqInbox[callerTarget] > 0 \/ (Channel = "narrator" /\ amqOutbox > 0))
     /\ callerPc' = "post_delivered"
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 11b. Post-error reconciliation sees mailbox read error (uncertain = TRUE):
@@ -388,11 +423,12 @@ PostFailUncertain ==
     /\ callerPc = "post_failed_reconcile"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 11c. Post-error reconciliation confirms clean negative after AMQ exited:
@@ -409,10 +445,11 @@ PostFailCleanNegativeClear ==
            UNCHANGED <<sidecar, sidecarAttemptedTarget>>
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecarCorrupt,
         currentTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
 (* 12a. Persist DeliveryDelivered sidecar after delivery
@@ -424,10 +461,11 @@ NoteDeliveryDelivered ==
     /\ everSettledDelivered' = TRUE
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes,
         sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
-        amqInbox, amqOutbox, everMarkedAttempt, everSettledHubOnly
+        amqInbox, amqOutbox, everSettledHubOnly
        >>
 
 (* 12b. DeliveryDelivered sidecar write fails or parent crashes after AMQ
@@ -436,11 +474,12 @@ NoteDeliverySidecarFail ==
     /\ callerPc = "post_delivered"
     /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 13. Target rotates between attempts (personal failover p1->p2 or narrator
@@ -449,11 +488,12 @@ RotateTarget ==
     /\ callerPc = "idle"
     /\ currentTarget = "t1"
     /\ currentTarget' = "t2"
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, callerPc, callerTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 14. Optional fault: existing sidecar file becomes unreadable or corrupt
@@ -465,109 +505,170 @@ CorruptSidecar ==
     /\ sidecar /= "absent"
     /\ ~sidecarCorrupt
     /\ sidecarCorrupt' = TRUE
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, currentTarget, callerPc, callerTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox, everMarkedAttempt,
-        everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* 15a. Retry sees settled sidecar (DeliveryDelivered or DeliveryHubOnly) ->
- * replays without calling AMQ
+ * replays immediately without scanning mailboxes or calling AMQ
  * (internal/app/hubinbox.go:257-259, internal/app/hubsend.go:157-163). *)
 RetryReplaySettled ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
     /\ (ObservedSidecar = "delivered" \/ (Channel = "narrator" /\ ObservedSidecar = "hub_only"))
     /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
+    /\ KeepRetryCtx
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
         callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        everSettledHubOnly, everSettledDelivered
        >>
 
-(* 15b. Retry reconciles unsettled entry and finds delivered copy in mailbox ->
- * persists DeliveryDelivered and replays without resending
- * (internal/app/hubinbox.go:272-300, internal/app/hubsend.go:165-175). *)
-RetryRecoverFromMailbox ==
+(* 15b. Retry mailbox reconciliation step (findDeliveredByToken at hubinbox.go:271,
+ * relayedAlready at hubsend.go:165): records observed sidecar, true on-disk
+ * sidecar, sidecarErr state, and mailbox scan outcome before deciding. *)
+RetryReconcileFound ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
     /\ ObservedSidecar \in {"absent", "attempted"}
     /\ RetryTokenPresent
-    /\ sidecar' = "delivered"
-    /\ sidecarCorrupt' = FALSE
-    /\ everSettledDelivered' = TRUE
-    /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
-    /\ UNCHANGED <<
-        inboxEntry, accepted, acceptedHashes, sidecarAttemptedTarget,
-        currentTarget, callerPc, callerTarget, amqInFlight, amqSpawned,
-        amqInbox, amqOutbox, everMarkedAttempt, everSettledHubOnly
-       >>
-
-(* 15c1. Retry refuses auto-resend because DeliveryAttempted is unresolved
- * (internal/app/hubinbox.go:301-306, internal/app/hubsend.go:176-179). *)
-RetryRefuseAttempted ==
-    /\ callerPc = "idle"
-    /\ inboxEntry = "r1"
-    /\ ObservedSidecar = "attempted"
-    /\ ~RetryTokenPresent
+    /\ callerPc' = "retry_reconciled"
+    /\ reconcileOutcome' = "found"
+    /\ retryObsSidecar' = ObservedSidecar
+    /\ retryTrueSidecar' = sidecar
+    /\ retrySidecarCorrupt' = sidecarCorrupt
+    /\ attemptIsRetry' = TRUE
     /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
-        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
-        callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
-(* 15c2. Retry refuses auto-resend because mailbox reconciliation returned
- * uncertain = TRUE (transient mailbox read failure). *)
-RetryRefuseUncertain ==
+RetryReconcileUncertain ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
     /\ ObservedSidecar \in {"absent", "attempted"}
+    /\ callerPc' = "retry_reconciled"
+    /\ reconcileOutcome' = "uncertain"
+    /\ retryObsSidecar' = ObservedSidecar
+    /\ retryTrueSidecar' = sidecar
+    /\ retrySidecarCorrupt' = sidecarCorrupt
+    /\ attemptIsRetry' = TRUE
     /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
-        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerPc,
-        callerTarget, amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
-(* 15d. Retry proceeds to live delivery when ObservedSidecar = "absent" and
- * mailbox reconciliation returns clean negative (!found && !uncertain).
- * TRUE TO CODE: neither hubinbox.go:301 nor hubsend.go:176 checks sidecarErr != nil,
- * so when sidecarCorrupt = TRUE, ObservedSidecar = "absent" allows a resend! *)
-RetryAllowPendingLive ==
+RetryReconcileCleanNegative ==
     /\ callerPc = "idle"
     /\ inboxEntry = "r1"
-    /\ ObservedSidecar = "absent"
+    /\ ObservedSidecar \in {"absent", "attempted"}
     /\ ~RetryTokenPresent
+    /\ callerPc' = "retry_reconciled"
+    /\ reconcileOutcome' = "clean_negative"
+    /\ retryObsSidecar' = ObservedSidecar
+    /\ retryTrueSidecar' = sidecar
+    /\ retrySidecarCorrupt' = sidecarCorrupt
+    /\ attemptIsRetry' = TRUE
     /\ tornTail' = IF Channel = "operator" THEN FALSE ELSE tornTail
-    /\ callerPc' = "ready_to_attempt"
-    /\ callerTarget' = currentTarget
     /\ UNCHANGED <<
         inboxEntry, accepted, acceptedHashes, sidecar,
-        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget, callerTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
-(* 15e. Narrator retry proceeds to Hub-only settle when ObservedSidecar = "absent",
- * clean negative, and no personal agent is live. *)
-RetryAllowPendingHubOnly ==
-    /\ Channel = "narrator"
-    /\ callerPc = "idle"
-    /\ inboxEntry = "r1"
-    /\ ObservedSidecar = "absent"
-    /\ ~RetryTokenPresent
-    /\ callerPc' = "ready_hub_only"
+(* 16a. Retry decision: token found in mailbox -> persist DeliveryDelivered and
+ * replay without resending (hubinbox.go:272-300, hubsend.go:165-175). *)
+RetryRecoverFromMailbox ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "found"
+    /\ sidecar' = "delivered"
+    /\ sidecarCorrupt' = FALSE
+    /\ everSettledDelivered' = TRUE
+    /\ callerPc' = "idle"
     /\ callerTarget' = "none"
+    /\ ResetRetryCtx
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes,
+        sidecarAttemptedTarget, currentTarget, amqInFlight, amqSpawned,
+        amqInbox, amqOutbox, everSettledHubOnly
+       >>
+
+(* 16b. Retry decision: mailbox reconciliation returned uncertain = TRUE ->
+ * refuse auto-resend (hubinbox.go:301-306, hubsend.go:176-179). *)
+RetryRefuseUncertain ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "uncertain"
+    /\ callerPc' = "idle"
+    /\ callerTarget' = "none"
+    /\ ResetRetryCtx
     /\ UNCHANGED <<
         tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
         sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
-        amqInFlight, amqSpawned, amqInbox, amqOutbox,
-        everMarkedAttempt, everSettledHubOnly, everSettledDelivered
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
+       >>
+
+(* 16c. Retry decision: clean negative, but observed DeliveryAttempted ->
+ * refuse auto-resend (hubinbox.go:301-306, hubsend.go:176-179). *)
+RetryRefuseAttempted ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "clean_negative"
+    /\ retryObsSidecar = "attempted"
+    /\ callerPc' = "idle"
+    /\ callerTarget' = "none"
+    /\ ResetRetryCtx
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
+       >>
+
+(* 16d. Retry decision: clean negative and observed sidecar absent -> proceed
+ * to live AMQ delivery. TRUE TO CODE: neither hubinbox.go:301 nor hubsend.go:176
+ * checks sidecarErr != nil, so when retrySidecarCorrupt = TRUE, retryObsSidecar
+ * is "absent" and this branch proceeds! *)
+RetryAllowPendingLive ==
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "clean_negative"
+    /\ retryObsSidecar = "absent"
+    /\ callerPc' = "ready_to_attempt"
+    /\ callerTarget' = currentTarget
+    /\ KeepRetryCtx
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
+       >>
+
+(* 16e. Narrator retry decision: clean negative, observed sidecar absent, and
+ * no live personal agent -> settle Hub-only. *)
+RetryAllowPendingHubOnly ==
+    /\ Channel = "narrator"
+    /\ callerPc = "retry_reconciled"
+    /\ reconcileOutcome = "clean_negative"
+    /\ retryObsSidecar = "absent"
+    /\ callerPc' = "ready_hub_only"
+    /\ callerTarget' = "none"
+    /\ KeepRetryCtx
+    /\ UNCHANGED <<
+        tornTail, inboxEntry, accepted, acceptedHashes, sidecar,
+        sidecarAttemptedTarget, sidecarCorrupt, currentTarget,
+        amqInFlight, amqSpawned, amqInbox, amqOutbox, everSettledHubOnly,
+        everSettledDelivered
        >>
 
 (* Terminal stuttering action so valid end states never fail NoDeadlock. *)
@@ -602,9 +703,12 @@ Next ==
     \/ RotateTarget
     \/ CorruptSidecar
     \/ RetryReplaySettled
+    \/ RetryReconcileFound
+    \/ RetryReconcileUncertain
+    \/ RetryReconcileCleanNegative
     \/ RetryRecoverFromMailbox
-    \/ RetryRefuseAttempted
     \/ RetryRefuseUncertain
+    \/ RetryRefuseAttempted
     \/ RetryAllowPendingLive
     \/ RetryAllowPendingHubOnly
     \/ Done
@@ -624,11 +728,15 @@ TypeOK ==
     /\ currentTarget \in Targets
     /\ callerPc \in CallerPcs
     /\ callerTarget \in {"none"} \cup Targets
+    /\ reconcileOutcome \in ReconcileOutcomes
+    /\ retryObsSidecar \in {"none", "absent", "attempted"}
+    /\ retryTrueSidecar \in {"none"} \cup SidecarStates
+    /\ retrySidecarCorrupt \in BOOLEAN
+    /\ attemptIsRetry \in BOOLEAN
     /\ amqInFlight \in [Targets -> 0..2]
     /\ amqSpawned \in 0..2
     /\ amqInbox \in [Targets -> 0..2]
     /\ amqOutbox \in 0..2
-    /\ everMarkedAttempt \in BOOLEAN
     /\ everSettledHubOnly \in BOOLEAN
     /\ everSettledDelivered \in BOOLEAN
 
@@ -645,13 +753,23 @@ UniqueRequestHashPerOpScope ==
     /\ Cardinality(acceptedHashes) <= 1
     /\ (inboxEntry /= "none" => acceptedHashes = {inboxEntry})
 
-(* Invariant 3: No duplicate auto-resend / AMQ delivery under --op-id.
- * Legitimate retry after a clean AMQ exit + clean-negative ClearHubInboxAttempt
- * may spawn a fresh attempt (when in-flight = 0 and delivered = 0), but neither
- * an unresolved DeliveryAttempted (including an orphan AMQ child), nor
- * uncertain mailbox reconciliation, nor narrator/target rotation, nor a
- * corrupt/unreadable sidecar may allow concurrent AMQ children or a second
- * delivery after one has already landed. *)
+(* Invariant 3a: Direct guard against unauthorized auto-resend (independent of
+ * copy counts). An automatic retry may enter the AMQ send path only after a
+ * clean-negative reconciliation of a genuinely absent, readable sidecar — never
+ * after an uncertain mailbox scan, an unresolved DeliveryAttempted sidecar, a
+ * settled sidecar, or an unreadable/corrupt sidecar error. *)
+NoAutoResendWhenAttemptedOrUncertain ==
+    callerPc \in {"ready_to_attempt", "attempt_marked", "amq_running"} =>
+        /\ reconcileOutcome /= "uncertain"
+        /\ (attemptIsRetry =>
+                /\ reconcileOutcome = "clean_negative"
+                /\ retryTrueSidecar = "absent"
+                /\ ~retrySidecarCorrupt)
+
+(* Invariant 3b: No duplicate AMQ delivery or concurrent AMQ children under
+ * --op-id. Legitimate retry after a clean AMQ exit + clean-negative
+ * ClearHubInboxAttempt may spawn a fresh attempt when in-flight = 0 and
+ * delivered = 0, but never concurrently with an orphan child or after delivery. *)
 NoDuplicateAMQDelivery ==
     /\ amqInFlight["t1"] + amqInFlight["t2"] + amqInbox["t1"] + amqInbox["t2"] <= 1
     /\ amqOutbox <= 1
@@ -660,8 +778,13 @@ NoDuplicateAMQDelivery ==
 SettledHubOnlyNeverSendsAMQ ==
     everSettledHubOnly => (amqInFlight["t1"] + amqInFlight["t2"] + amqInbox["t1"] + amqInbox["t2"] = 0)
 
-(* Invariant 5: DeliveryAttempted marker always precedes AMQ.Post for --op-id. *)
+(* Invariant 5: Every AMQ.Post spawn (including retries after a clean failure)
+ * is guarded by a freshly persisted, readable DeliveryAttempted sidecar whose
+ * AttemptedTo matches the caller's target (managed.go:272-288, hubsend.go:181-204). *)
 AttemptMarkerPrecedesAMQ ==
-    amqSpawned > 0 => everMarkedAttempt
+    callerPc \in {"attempt_marked", "amq_running"} =>
+        /\ sidecar = "attempted"
+        /\ ~sidecarCorrupt
+        /\ sidecarAttemptedTarget = callerTarget
 
 =============================================================================

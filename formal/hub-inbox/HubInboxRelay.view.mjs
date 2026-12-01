@@ -3,6 +3,22 @@ export const title = "Hub inbox write and --op-id crash recovery";
 const totalInFlight = (v) => (v.amqInFlight?.t1 ?? 0) + (v.amqInFlight?.t2 ?? 0);
 const totalInbox = (v) => (v.amqInbox?.t1 ?? 0) + (v.amqInbox?.t2 ?? 0);
 
+const isUnauthorizedAutoResend = (v) =>
+  (v.callerPc === "ready_to_attempt" ||
+    v.callerPc === "attempt_marked" ||
+    v.callerPc === "amq_running") &&
+  (v.reconcileOutcome === "uncertain" ||
+    (v.attemptIsRetry &&
+      (v.reconcileOutcome !== "clean_negative" ||
+        v.retryTrueSidecar !== "absent" ||
+        v.retrySidecarCorrupt)));
+
+const isMissingAttemptMarker = (v) =>
+  (v.callerPc === "attempt_marked" || v.callerPc === "amq_running") &&
+  (v.sidecar !== "attempted" ||
+    v.sidecarCorrupt ||
+    v.sidecarAttemptedTarget !== v.callerTarget);
+
 export const state = (v) => {
   const inflight = totalInFlight(v);
   const delivered = totalInbox(v);
@@ -13,11 +29,31 @@ export const state = (v) => {
   if (inflight + delivered > 1 || (v.amqOutbox ?? 0) > 1) {
     return "Bug: duplicate AMQ delivery";
   }
+  if (isMissingAttemptMarker(v)) {
+    return "Bug: spawn without fresh attempt marker";
+  }
+  if (isUnauthorizedAutoResend(v)) {
+    if (v.reconcileOutcome === "uncertain") {
+      return "Bug: auto-resend on uncertain mailbox";
+    }
+    if (v.retrySidecarCorrupt) {
+      return "Bug: retry past corrupt sidecar";
+    }
+    return "Bug: auto-resend on unresolved attempt";
+  }
   if (v.inboxEntry === "none") {
     return "Empty";
   }
-  if (v.callerPc === "ready_to_attempt" && v.sidecarCorrupt) {
-    return "Kept, retry past corrupt sidecar";
+  if (v.callerPc === "retry_reconciled") {
+    if (v.retrySidecarCorrupt) {
+      return "Retry scanned (corrupt sidecar)";
+    }
+    if (v.sidecar === "attempted") {
+      if (inflight > 0) return "Attempted (orphan AMQ running)";
+      if (delivered > 0) return "Attempted (delivered, unrecorded)";
+      return "Attempted (unresolved)";
+    }
+    return "Kept, delivery pending";
   }
   if (v.callerPc === "ready_hub_only" || v.callerPc === "ready_to_attempt") {
     return "Kept, delivery pending";
@@ -34,7 +70,6 @@ export const state = (v) => {
   if (v.callerPc === "post_delivered") {
     return "AMQ delivered, recording sidecar";
   }
-  // Idle states after entry is kept
   if (v.sidecarCorrupt) {
     if (v.sidecar === "hub_only") return "Hub-only (corrupt sidecar)";
     if (v.sidecar === "delivered") return "Delivered (corrupt sidecar)";
@@ -57,7 +92,9 @@ export const group = (v) => {
   if (
     (v.everSettledHubOnly && inflight + delivered > 0) ||
     inflight + delivered > 1 ||
-    (v.amqOutbox ?? 0) > 1
+    (v.amqOutbox ?? 0) > 1 ||
+    isUnauthorizedAutoResend(v) ||
+    isMissingAttemptMarker(v)
   ) {
     return "Violation";
   }
@@ -125,12 +162,18 @@ export const step = (action, from, to) => {
       return "sidecar becomes unreadable";
     case "RetryReplaySettled":
       return "retry replays settled outcome";
+    case "RetryReconcileFound":
+      return "retry scans mailboxes (found copy)";
+    case "RetryReconcileUncertain":
+      return "retry scans mailboxes (read error)";
+    case "RetryReconcileCleanNegative":
+      return "retry scans mailboxes (none found)";
     case "RetryRecoverFromMailbox":
       return "retry reconciles delivery from mailbox";
-    case "RetryRefuseAttempted":
-      return "retry refuses unresolved attempt";
     case "RetryRefuseUncertain":
       return "retry refuses uncertain mailbox";
+    case "RetryRefuseAttempted":
+      return "retry refuses unresolved attempt";
     case "RetryAllowPendingLive":
       return "retry proceeds to AMQ send";
     case "RetryAllowPendingHubOnly":

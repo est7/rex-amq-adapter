@@ -7,10 +7,15 @@ export const state = (v) => {
     (v.pState?.p2 === "live" && v.inbox?.p2 === "unread");
   const anyLive = v.pState?.p1 === "live" || v.pState?.p2 === "live";
   const anyDeparting = v.pState?.p1 === "departing" || v.pState?.p2 === "departing";
+  const anySweep = v.adoptSweep?.p1 !== "none" || v.adoptSweep?.p2 !== "none";
 
   if (v.sendPc === "init") return "Ready to route";
   if (v.sendPc === "routed") {
     return v.target === "hub" ? "Routed to Hub inbox" : "Routed to live personal";
+  }
+  if (v.sendPc === "refused") return "Refused before Hub append";
+  if (v.sendPc === "admitted") {
+    return v.target === "hub" ? "Admitted for Hub-only" : "Admitted before Hub append";
   }
   if (v.sendPc === "kept") {
     return v.pState?.[v.target] === "live"
@@ -33,8 +38,10 @@ export const state = (v) => {
   if (anyRead) return "Read by personal agent";
   if (liveHasUnread) return "Visible in live personal inbox";
   if (!anyLive) return "Waiting for next personal adoption";
-  if (anyDeparting) return "Departure finishing (pending redelivery)";
-  return "Stranded in departed inbox (peer live)";
+  if (anyDeparting || anySweep) return "Failover sweep in progress";
+  return v.adoptCount < 1
+    ? "Stranded in departed inbox (peer live)"
+    : "Stranded in departed inbox (peer live, no further adoption)";
 };
 
 export const group = (v) => {
@@ -44,11 +51,20 @@ export const group = (v) => {
     (v.pState?.p2 === "live" && v.inbox?.p2 === "unread");
   const anyLive = v.pState?.p1 === "live" || v.pState?.p2 === "live";
   const anyDeparting = v.pState?.p1 === "departing" || v.pState?.p2 === "departing";
+  const anySweep = v.adoptSweep?.p1 !== "none" || v.adoptSweep?.p2 !== "none";
 
-  if (v.sendPc === "done" && v.target !== "hub" && !anyRead && !liveHasUnread && anyLive && !anyDeparting) {
+  if (
+    v.sendPc === "done" &&
+    v.target !== "hub" &&
+    !anyRead &&
+    !liveHasUnread &&
+    anyLive &&
+    !anyDeparting &&
+    !anySweep
+  ) {
     return "Stranded";
   }
-  if (v.sendPc === "done") return "Delivered";
+  if (v.sendPc === "done" || v.sendPc === "refused") return "Delivered";
   if (v.sendPc === "posting" || v.sendPc === "post_done") return "MidDelivery";
   return "Routing";
 };
@@ -66,6 +82,10 @@ export const step = (action, from, to) => {
       return to.target === "hub"
         ? "route to Hub inbox (no live personal)"
         : "route to live personal agent";
+    case "AdmitsPass":
+      return "pre-append gateway check passes";
+    case "AdmitsRefuse":
+      return "pre-append gateway check refuses departed peer";
     case "KeepInHubInbox":
       return to.sendPc === "done"
         ? "keep in Hub inbox and settle Hub-only"
@@ -73,17 +93,29 @@ export const step = (action, from, to) => {
     case "StartAMQPost":
       return "start AMQ delivery";
     case "StartAMQPostRefused":
-      return "gateway refuses departed peer (fall back to Hub)";
+      return "post gateway refuses departed peer (fall back to Hub)";
     case "AMQPostDeliver":
       return "AMQ writes target inbox";
     case "FinishNarratorPost":
       return "repair wakers and finish send";
     case "PersonalDepart":
       return "personal agent departs";
-    case "FinishDeparture":
-      return "finish departure (sweep unread mail)";
+    case "FinishDepScanSelect":
+      return "departure scans unread mail";
+    case "RedelAMQWrite":
+      return "departure writes failover copy";
+    case "RedelPutRecord":
+      return "record redelivery";
+    case "StoreFinishDeparture":
+      return "mark departure finished";
     case "AdoptPersonal":
-      return "adopt personal agent (redeliver pending)";
+      return "adopt personal agent";
+    case "AdoptSweepSelect":
+      return "adoption scans departed peers";
+    case "AdoptSweepAMQWrite":
+      return "adoption writes failover copy";
+    case "AdoptSweepPutRecord":
+      return "adoption records redelivery";
     case "PersonalRead":
       return "live personal agent reads mail";
     case "Done":
