@@ -98,17 +98,13 @@ run_tlc() {
 }
 
 case "${1:-}" in
-	--scoped)
-		run_tlc "$script_dir/DoorbellConfirmScoped.cfg" "scoped"
-		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart"
+	--unfenced-erase)
+		run_tlc "$script_dir/DoorbellConfirmUnfencedErase.cfg" "unfenced-erase"
 		;;
-	"")
-		rc=0
-		run_tlc "$script_dir/DoorbellConfirmScoped.cfg" "scoped" || rc=$?
-		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart" || rc=$?
-		run_tlc "$script_dir/DoorbellConfirm.cfg" "baseline" || rc=$?
-		run_tlc "$script_dir/DoorbellConfirmStealth.cfg" "stealth" || rc=$?
-		exit "$rc"
+	""|--scoped)
+		run_tlc "$script_dir/DoorbellConfirm.cfg" "in-adapter"
+		run_tlc "$script_dir/DoorbellConfirmStealth.cfg" "stealth"
+		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart"
 		;;
 	*)
 		run_tlc "$1" "custom"

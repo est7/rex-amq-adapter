@@ -25,6 +25,7 @@ export const state = (v) => {
     return "Confirming (box cleared)";
   }
   if (
+    v.injPC === "pre_erase_timeout" ||
     v.injPC === "erase_leftover" ||
     v.injPC === "verify_erase_leftover" ||
     v.injPC === "erase_timeout" ||
@@ -114,9 +115,15 @@ export const step = (action, from, to) => {
         : "poll empty box";
     case "InjConfirmTimeoutCapture":
       if (to.lastOutcome === "accepted") return "confirm via two empty polls";
-      if (to.injPC === "erase_timeout") return "timeout: schedule erase of ours";
+      if (to.injPC === "pre_erase_timeout") return "timeout: verify before erase";
       if (from.box === "user_draft") return "timeout: leave user draft";
       return "timeout: unconfirmed";
+    case "InjPreEraseTimeoutCapture":
+      if (to.injPC === "erase_timeout") return "pre-erase matches ours: schedule ctrl+u";
+      if (from.box === "user_draft") return "pre-erase saw user draft: abort erase";
+      return "pre-erase saw box cleared: abort erase";
+    case "InjPreEraseTimeoutCaptureFail":
+      return "pre-erase capture failed (keep pending)";
     case "InjConfirmCaptureFail":
       return "confirm capture failed (keep pending)";
     case "InjCrash":

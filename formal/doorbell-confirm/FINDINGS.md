@@ -1,121 +1,82 @@
-# Formal & Fuzz Verification Findings (`feat/s3-formal-doorbell-screen`)
+# Formal & Fuzz Verification Findings (`fix/s3-doorbell-screen-watchdog`)
 
-Sync commit audited: `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
+Sync commit audited: `f431e7bf9eb7ffc067b0c5c254eeb621385ccf79` (prior baseline audited at `f7382c1505acc9a7f3ee5de73959371fe91d3a10`)
 
 ## Summary
 
-- **Go native fuzz suite (`internal/screen/fuzz_test.go`)**: **1 real product bug found** (Finding 1).
-- **TLA+ unconstrained baseline (`formal/doorbell-confirm/DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`)**: **2 real baseline concurrency / liveness findings found** when modeled at Go's true RPC and role boundaries (Findings 2 and 3).
-- **TLA+ scoped verification (`formal/doorbell-confirm/DoorbellConfirmScoped.cfg`, `DoorbellConfirmChart.cfg`)**: **All 6 safety invariants and both temporal liveness properties pass** across 273,895 distinct states (1,044,547 generated) under explicit assumptions: supervised non-stealth peers (`Roles = {"worker"}`), eventually succeeding watchdog notification, and a quiescent user across the `CaptureVT -> SendKeys("ctrl+u")` RPC gap (`AllowUserEditDuringErase = FALSE`).
-
-All 3 baseline findings remain unpatched in Slice 3 per contract Boundaries (fixing product code is Reserved; properties and models are kept unweakened).
+- **Finding 1 (Claude permission/countdown & trust scrollback shadow + `AssessActivity` block)**: **Fixed** in `ec2d4ef` (`internal/screen/promptbox.go`, `inspect.go`, `trust.go`, `internal/core/activity.go`). All 4 `internal/screen` `Fuzz*` targets pass both `-race` seed corpus runs and bounded fuzz runs with zero weakened assertions.
+- **Finding 3 (Stealth roles `narrator` / `personal` & unsupervised handles frozen-OSC starvation, plus alternating non-working deferral reset in `core.Stuck`)**: **Fixed** in `ec2d4ef` and `f431e7b` (`internal/app/watchdog.go`, `internal/app/inject.go`, `internal/core/watchdog.go`). Both `DoorbellConfirm.cfg` (`Roles = {"worker", "stealth"}`, 653,632 distinct states, 2,553,604 generated) and `DoorbellConfirmStealth.cfg` (`Roles = {"stealth"}`, 2,069 distinct states) pass all 6 safety invariants and both temporal liveness properties cleanly.
+- **Finding 2 (`CaptureVT` -> `SendKeys("ctrl+u")` erase race)**: **Structurally narrowed in-adapter** in `ec2d4ef` (`internal/app/inject.go`, sole `eraseIfOurs` guard with immediate pre-erase `CaptureVT` + `OursInBox` check and abort without `ctrl+u` if the box changed), with the **residual external Rex server RPC boundary documented explicitly** below and kept reproducible via `./formal/doorbell-confirm/check.sh --unfenced-erase` (`DoorbellConfirmUnfencedErase.cfg`).
 
 ---
 
-## Finding 1: Active Claude Self-Denying Permission Countdown Dialog Misclassified as `BoxEmpty` When an Empty Prompt Box Exists Earlier in Scrollback
+## Finding 1: Active Claude Self-Denying Permission Countdown & Trust Dialogs Shadowed by Scrollback Empty Box
 
 - **Severity**: High (safety — risk of auto-approving an unattended permission dialog with Enter)
-- **Status**: Open (Reserved product fix; fuzz invariant intentionally unweakened)
+- **Status**: **Fixed** (`ec2d4ef`)
 - **Locations**:
-  - `internal/screen/promptbox.go:426-448` (`ruledBox`)
-  - `internal/screen/inspect.go:47-68` (`Inspect`)
-  - `internal/screen/trust.go:40-45` (`TrustScreen` — same scrollback shadow affects trust dialogs below a scrollback empty box)
-  - Downstream impact: `internal/core/activity.go:231-340` (`AssessActivity`) and `internal/core/inject.go:114-154` (`DecideWrite`)
+  - `internal/screen/promptbox.go` (`ruledBox`, `hasActiveDialogBelow`, `Check`, `BoxHolds`)
+  - `internal/screen/inspect.go` (`Inspect`)
+  - `internal/screen/trust.go` (`TrustScreen`)
+  - `internal/core/activity.go` (`AssessActivity`)
 
-### Counterexample / Crashing Inputs
+### Resolution
 
-Reproduced by `go test -race -v ./internal/screen -run '^Fuzz'` on unmodified `HEAD`:
+1. `ruledBox` (`internal/screen/promptbox.go:426-476`) checks all lines below the closing horizontal rule (`lines[end+1:]`) via `hasActiveDialogBelow`: if any interactive prompt/dialog/menu line (`interactive(t)`), dialog footer (`Esc to cancel`), or trust phrase appears below the closing rule, the ruled box is rejected as scrollback (`nil, false` -> `BoxMissing`).
+2. `Inspect` (`internal/screen/inspect.go:47-71`) computes `SelfDenyingCountdown` before finalizing `s.Box` and `s.TrustPhrase`, ensuring `kind == "claude" && s.SelfDenyingCountdown` can never produce `BoxEmpty` (even on adversarial dim-styled inputs) and never suppresses `TrustPhrase` below a scrollback box. `Check`, `BoxHolds`, and `TrustScreen` delegate directly to `Inspect` as the single source of truth so all exported screen APIs agree by construction.
+3. `AssessActivity` (`internal/core/activity.go:254-312`) checks `selfDenying` (`profile.HasSelfDenyingCountdown && ev.Surface.SelfDenyingCountdown`) outside `ext.State == StateBlocked` (both under `SignalSupervisor` at-rest and ahead of the turn-ledger/OSC fallback), returning `AwaitingUser{Kind: "permission", SelfDenying: true}` so `core.DecideWrite` returns `Deferred / agent_blocked` (`ok = false`) even when OSC 7501 is `StateAbsent`, `StateIdle`, or `StateDone` — while `blocked.go` continues ignoring `SelfDenying: true` so no spurious human alert fires.
 
-1. **Minimal synthetic VT input** (`FuzzInspectAndParsersNoPanic/seed#5` and `FuzzCountdownNeverBoxEmpty/seed#2`):
-   ```go
-   rule := strings.Repeat("─", 40)
-   vt := rule + "\n❯ \n" + rule + "\n" +
-       "╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n" +
-       "⚠ Claude Code will automatically block this request in 1:24, to avoid holding up an unattended session\n" +
-       "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
-   ```
-2. **Existing repo fixture combination** (`FuzzCountdownNeverBoxEmpty/seed#3`, directly matching `"box in the scrollback"` in `internal/screen/screen_test.go:331-332`):
-   - `testdata/claude-empty.ansi` + `"\n"` + the Claude countdown dialog above.
+### Verification
 
-On both inputs, `screen.Inspect("claude", vt)` returns `Box == screen.BoxEmpty` (and `screen.Check("claude", vt) == screen.Empty`) alongside `SelfDenyingCountdown == true` and `TrustPhrase == ""`.
-
-### Root Cause
-
-1. `ruledBox` (`internal/screen/promptbox.go:426-448`) scans backwards for the last `❯` line immediately preceded by `isTopBorder` and closed by `isRule`. When an active Claude Code permission dialog sits at the bottom of the screen, its highlighted option `❯ 1. Yes` is preceded by `Do you want to proceed?` (not a horizontal rule), so `ruledBox` skips the dialog and continues walking backwards into scrollback/transcript, matching an older empty ruled box and returning `("", true)` (`BoxEmpty`).
-   - By contrast, Codex (`internal/screen/promptbox.go:299-313`) scans for the last `›` unconditionally, so `› 1. Yes` masks any earlier empty `›` box as `BoxDraft`.
-2. `Inspect` (`internal/screen/inspect.go:47-68`) computes `s.Box` via `boxText` first and `s.SelfDenyingCountdown` via `selfDenyingCountdownFromPlain` last without reconciling them. Even though `selfDenyingCountdownFromPlain` (`internal/screen/countdown.go:63, 90-97`) proves no interactive prompt exists below `Esc to cancel`, `Inspect` still returns `s.Box = BoxEmpty` alongside `s.SelfDenyingCountdown = true`.
-3. For the same reason, if an earlier empty Claude ruled box sits in scrollback above a live trust/MCP approval dialog, `s.Box == BoxEmpty` suppresses `TrustPhrase` (`internal/screen/inspect.go:64`, `internal/screen/trust.go:41`).
-
-### Harm
-
-In `internal/core/activity.go:231-340` (`AssessActivity`), `ev.Surface.SelfDenyingCountdown` is only read inside `if ext.State == StateBlocked` (`L261-279`). Whenever OSC 7501 is absent (`StateAbsent` / `no_signal`) or stale at-rest (`StateIdle`/`StateDone`/`TurnIdle`), `AssessActivity` sees `TrustPhrase == ""` and `Box == BoxEmpty`, returning `AtPrompt{Box: BoxEmpty}` (or `Unknown{Why: "no_signal", Box: BoxEmpty}`). `core.DecideWrite` (`internal/core/inject.go:130-154`) then returns `ok = true`, causing `Env.inject` to paste the doorbell plus `\r` (`Enter`) straight into the live Claude permission dialog where `❯ 1. Yes` is preselected — **auto-approving an unattended dangerous command (such as `rm -rf`)**.
-
-### Suggested Fix Direction (Reserved — Not Applied in Slice 3)
-
-- In `internal/screen/promptbox.go` (`ruledBox`), verify that no interactive dialog/menu lines appear below the box's bottom rule `end`.
-- In `internal/screen/inspect.go` (`Inspect`), when `s.SelfDenyingCountdown` is true (a live bottom-anchored permission dialog), never report `s.Box = BoxEmpty` (downgrade to `BoxMissing` and re-evaluate `TrustPhrase` without empty-box suppression).
+- `go test -race -v ./internal/screen -run '^Fuzz'` (including `FuzzInspectAndParsersNoPanic/seed#5` and `FuzzCountdownNeverBoxEmpty/seed#2,#3`) and bounded 3s fuzz runs across all 4 `Fuzz*` targets pass cleanly.
+- Regression tests added in `internal/screen/inspect_test.go`, `internal/core/activity_test.go`, and `internal/app/inject_test.go` (`TestInjectBlocksClaudeCountdownShadowedByScrollbackBox`).
 
 ---
 
-## Finding 2: Unprotected `CaptureVT` -> `SendKeys("ctrl+u")` TOCTOU Window Can Erase a User Draft (`NeverEraseUserDraft` Violated)
+## Finding 2: `CaptureVT` -> `SendKeys("ctrl+u")` TOCTOU Window (`NeverEraseUserDraft`)
 
-- **Severity**: Medium-High (safety — unsent user text wiped by leftover/timeout cleanup)
-- **Status**: Open (Reserved product/architecture decision; faithfully exposed by unconstrained `DoorbellConfirm.cfg`)
+- **Severity**: Medium-High (safety — unsent user text typed during the RPC gap can be wiped by leftover/timeout cleanup)
+- **Status**: **Narrowed in-adapter (`ec2d4ef`); residual external Rex server RPC boundary open**
 - **Locations**:
-  - `internal/app/inject.go:240-245` (`clearLeftover` `CaptureVT` + `screen.BoxHolds`) -> `internal/app/inject.go:256-267` (`erase` `SendKeys("ctrl+u")` + verify `CaptureVT`)
-  - `internal/app/inject.go:335-345` (`confirm` timeout `inspectSurface` -> `DecideConfirm` -> `erase` `SendKeys("ctrl+u")`)
+  - `internal/app/inject.go:233-286` (`clearLeftover`, `eraseIfOurs`)
+  - `internal/app/inject.go:349-375` (`confirm` timeout `inspectSurface` -> `DecideConfirm` -> `eraseIfOurs`)
+  - External Rex API inspected via `rex api list` and `rex api describe`: `com.superlogical.terminal.format`, `com.superlogical.terminal.write`, `block.event`, `client.key`.
 
-### Counterexample (TLC & `/statechart` on `DoorbellConfirm.cfg`)
+### What Was Fixed In-Adapter
 
-Reproduced by `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirm.cfg` (exit 12, `Invariant NeverEraseUserDraft is violated`) and `/statechart`:
+1. Removed the unguarded `erase(ctx, rec)` helper and routed every `ctrl+u` send through the sole guarded primitive `eraseIfOurs(ctx, rec, expected)` (`internal/app/inject.go:261-286`), which rejects empty `expected`, runs a fresh `inspectSurface` (`CaptureVT` + `OursInBox`) immediately adjacent to `SendKeys("ctrl+u")` with zero intervening I/O, locks, or sleeps, and aborts without sending `ctrl+u` if the box no longer holds `expected`.
+2. In `confirm` (`internal/app/inject.go:358-373`), if a user types a draft or the harness submits the doorbell between `confirm`'s timeout `inspectSurface` (`L350`) and `eraseIfOurs`'s pre-erase capture (`L265`), `eraseIfOurs` sends zero keystrokes and `confirm` re-classifies conservatively from the fresh `Surface` (with stale `EmptiedTwice` cleared, returning `Deferred / draft_in_box` or `Deferred / unconfirmed`).
+3. Modeled explicitly in `DoorbellConfirm.tla` (`pre_erase_timeout`, `InjPreEraseTimeoutCapture`, `InjPreEraseTimeoutCaptureFail`, with `UserTypesDraft` always enabled in `pre_erase_timeout` even when `AllowUserEditDuringErase = FALSE`) and tested in `internal/app/inject_test.go` (`TestConfirmEraseAbortsWhenUserTypesBeforePreEraseCapture`).
 
-```text
-0. Ready at prompt
-1. ready: check inbox admission: Pending write boundary
-2. admitted unread mail: Pending write boundary
-3. record pending doorbell: Pending write boundary
-4. paste doorbell + Enter: Confirming (doorbell in box)
-5. timeout: schedule erase of ours: Erasing leftover doorbell     (InjConfirmTimeoutCapture sees box="ours")
-6. user types draft: Erasing leftover doorbell                   (UserTypesDraft replaces box with "user_draft")
-7. send ctrl+u (erases user draft): User draft erased            (InjEraseSendKeys arrives at box="user_draft")
-```
+### Unfixable External Rex Server RPC Boundary
 
-An analogous path exists through `clearLeftover`: after a prior write/crash leaves `Pending` set and `box = "ours"`, `InjClearLeftoverCapture` (`inject.go:240-244`) sees `BoxHolds(pending) == true`, the user replaces the box with a draft before `SendKeys("ctrl+u")` (`inject.go:257`) arrives, and `ctrl+u` wipes the user draft. In Round 1 review, `codex-26` also reproduced this directly in a race-enabled Go probe through `Env.Inject` with deterministic fake-terminal scheduling: `Env.Inject` erased the draft and subsequently returned `Accepted`.
+Live inspection of the Rex server API (`rex api list` and `rex api describe`) confirms that Rex exposes `com.superlogical.terminal.format` (`CaptureVT`) and `block.event` (`SendKeys`) as separate stateless RPCs with **no** atomic compare-and-erase or screen-generation precondition (e.g., `SendKeysIfScreenUnchanged(block, expectedGeneration, keys)`). Therefore, a human keystroke arriving at the PTY in the residual sub-millisecond IPC gap **after** `eraseIfOurs`'s `CaptureVT` returns and **before** `SendKeys("ctrl+u")` lands on the Rex server cannot be fenced from inside `rex-amq-adapter` alone.
 
-### Root Cause & Harm
-
-`Rex.CaptureVT` and `Rex.SendKeys("ctrl+u")` are separate RPCs with no atomic compare-and-erase guard on the box content at keypress. When a user edits the prompt box between the capture classification and the `ctrl+u` delivery, the injector erases unsent user work instead of our leftover doorbell.
-
-### Suggested Fix / Mitigation Direction (Reserved — Not Applied in Slice 3)
-
-- Either add an atomic compare-and-clear primitive or screen-generation fence in Rex (`SendKeysIfScreenUnchanged`), or explicitly accept and bound the physical PTY TOCTOU risk in product documentation while keeping `DoorbellConfirmScoped.cfg` (`AllowUserEditDuringErase = FALSE`) as the software-decision verification gate.
+- Default `./formal/doorbell-confirm/check.sh` verifies all in-adapter properties under `AllowUserEditDuringErase = FALSE` (quiescent user across only that residual external Rex IPC gap).
+- `./formal/doorbell-confirm/check.sh --unfenced-erase` (`formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg`, `AllowUserEditDuringErase = TRUE`) keeps this external Rex RPC gap explicitly reproducible (`NeverEraseUserDraft` violated, exit 12) until Rex provides a server-side screen-generation fence or atomic compare-and-erase RPC.
 
 ---
 
-## Finding 3: Stealth Roles (`narrator` / `personal`) and Unsupervised Handles Starve Silently Under Frozen OSC Working (`NoSilentStarvationUnderFrozenOSC` Violated)
+## Finding 3: Stealth Roles (`narrator` / `personal`) and Unsupervised Handles Starve Silently Under Frozen OSC Working (+ Alternating Deferral Reset in `core.Stuck`)
 
-- **Severity**: Medium (liveness — permanent silent mail starvation under frozen OSC `working` for stealth/unsupervised handles)
-- **Status**: Open (Reserved product/architecture decision; faithfully exposed by `DoorbellConfirmStealth.cfg` and `DoorbellConfirm.cfg`)
+- **Severity**: Medium (liveness — permanent silent mail starvation under frozen OSC `working` or alternating non-working deferrals)
+- **Status**: **Fixed** (`ec2d4ef`, `f431e7b`)
 - **Locations**:
-  - `internal/app/watchdog.go:43-58` (`Env.watchdog` skips `!s.holds(r) || core.Stealth(r.Role)`)
-  - `internal/core/gateway.go:40` (`Stealth(role)` returns `true` for `narrator` and `personal`)
-  - `internal/core/inject.go:116-120` (`DecideWrite` returns `Deferred / working_unconfirmed`)
-  - `internal/core/watchdog.go:49-58` (`core.Stuck` returns `true`, but `watchPeer` is never invoked for stealth/unsupervised handles)
+  - `internal/app/watchdog.go:53-62, 618-785` (`watchdog`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`)
+  - `internal/app/inject.go:40-45` (`Env.Inject` calling `checkUnsupervisedStuck` outside `LockInject`)
+  - `internal/core/watchdog.go:39-75` (`core.Stuck`)
 
-### Counterexample (TLC & `/statechart` on `DoorbellConfirmStealth.cfg`)
+### Resolution
 
-Reproduced by `./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (exit 13, `Temporal properties were violated: NoSilentStarvationUnderFrozenOSC, NoPermanentSilentStarvation`) and `/statechart`:
+1. **Stealth and unsupervised escalation (`ec2d4ef`)**:
+   - `Env.watchdog` (`internal/app/watchdog.go:53-62`) now runs `watchStuckDelivery` for `core.Stealth(r.Role)` agents (`narrator`, `personal`) instead of skipping them silently.
+   - `Env.Inject` (`internal/app/inject.go:43`) runs `checkUnsupervisedStuck` after `RecordInject` (outside `LockInject`, with zero nested locks) for Stealth roles and any handle whose session has no live lead (`personal` Hub sessions, leadless Epics, standalone sessions).
+   - `watchStuckDelivery` preserves Stealth invisibility (no worker/orchestrator mail, no `agent list` exposure, no pane detach/resize/move), honors `core.Stuck` so backed `TurnWorking` within `MaxQuiet` (`CodeAgentWorking`) never alarms, suppresses alerts during active Claude `SelfDenyingCountdown` dialogs, deduplicates once per report code per episode under leaf `LockHealth`, alerts the user's desktop + `watchdog.log`, and clears the episode once mail drains or delivers.
+2. **Bonus liveness defect caught by TLC during sync (`f431e7b`)**:
+   - While verifying the updated `DoorbellConfirm.tla` (`pre_erase_timeout`), TLC discovered a real 29-state lasso where alternating non-working deferrals (`not_submitted <-> unconfirmed` when `AgentSubmitDoorbell` landed late between `confirm` timeout capture and `eraseIfOurs`) repeatedly reset `lastRun(history)` inside `core.Stuck`, preventing `StuckFor` from ever firing.
+   - Fixed `core.Stuck` (`internal/core/watchdog.go:49-75`) so an unbroken streak of non-working `Deferred` attempts spanning `>= StuckFor` returns `(ReportUndelivered, deferredSince, true)` while keeping `MayMove` strictly gated on `CodeBoxNotFound` itself holding for `StuckFor`.
 
-- **Case A (missing turn ledger, frozen OSC working — matches `codex-26`'s Go probe on a live `narrator`)**:
-  - Unread admitted mail waits for a live stealth agent (`role = "stealth"`), `turnPhase = "absent"`, `oscWorking = TRUE` (`frozen_working`).
-  - Every `Inject` attempt defers with `working_unconfirmed`; `StuckFor` elapses (`core.Stuck == true`), yet `Env.watchdog` skips `core.Stealth(r.Role)` forever. Mail stays unread with zero watchdog alerts.
-- **Case B (settled turn, frozen OSC working, unsubmitted doorbell loop — 19-step lasso found by TLC on `DoorbellConfirmStealth.cfg`)**:
-  - `Ready at prompt -> Pending write boundary -> Confirming (doorbell in box) -> Erasing leftover doorbell -> Ready at prompt` repeats indefinitely with `Deferred / not_submitted`, `StuckFor` elapsed, and no watchdog escalation because the handle is stealth.
+### Verification
 
-### Harm
-
-A `narrator` or `personal` agent (or any handle outside a supervised orchestrator session) whose OSC 7501 status freezes at `working` without a live hook turn ledger (or with repeatedly unsubmitted doorbells / `stale_quiet` turns) defers silently forever with no orchestrator or desktop escalation.
-
-### Suggested Fix / Mitigation Direction (Reserved — Not Applied in Slice 3)
-
-- Either extend a non-intrusive stuck-delivery desktop/hub alert path for `Stealth` (`narrator` / `personal`) handles (without exposing them as ordinary session mates), or document explicitly that frozen-OSC liveness escalation applies only to supervised non-stealth Epic members (`DoorbellConfirmScoped.cfg`, `Roles = {"worker"}`).
+- `./formal/doorbell-confirm/check.sh` passes `DoorbellConfirm.cfg` (`Roles = {"worker", "stealth"}`, 653,632 distinct states), `DoorbellConfirmStealth.cfg` (`Roles = {"stealth"}`, 2,069 distinct states), and `DoorbellConfirmChart.cfg` (201 distinct states) with exit 0.
+- Regression tests added in `internal/core/watchdog_states_test.go`, `internal/app/watchdog_states_test.go` (`TestWatchdogEscalatesStuckStealthNarratorWithoutBreakingStealth`), and `internal/app/inject_test.go` (`TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles`, including Case A, Case B, backed `TurnWorking` non-spam, unsupervised handle, and concurrent `Inject` + `watchdog` `-race` dedup).

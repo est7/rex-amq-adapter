@@ -13,44 +13,44 @@ description: >
 This project-local verification skill pairs two complementary checks:
 
 1. **TLA+ model checking (`formal/doorbell-confirm/`)** checks every reachable interleaving of the
-   Doorbell Inject, Hook Turn Ledger, `PaneTitle` CAS heal, concurrent mailbox drain, and Watchdog
-   confirmation protocol at Go's real RPC and role boundaries, verifying both safety invariants and
-   temporal liveness under fairness.
+   Doorbell Inject, Hook Turn Ledger, `PaneTitle` CAS heal, concurrent mailbox drain, `eraseIfOurs`
+   pre-erase check, and Watchdog/Inject stuck-delivery escalation protocol at Go's real RPC and role
+   boundaries, verifying both safety invariants and temporal liveness under fairness.
 2. **Go native fuzzing (`internal/screen/fuzz_test.go`)** runs directly against the real Go VT
    screen parser to catch panics, cross-parser contradictions, user-draft misclassifications, and
    active permission-countdown misclassifications.
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
+- **Sync commit**: `f431e7bf9eb7ffc067b0c5c254eeb621385ccf79`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
-  - `formal/doorbell-confirm/DoorbellConfirm.cfg` (unconstrained faithful baseline: `Roles = {"worker", "stealth"}`, `AllowUserEditDuringErase = TRUE`; exposes baseline Findings 2 and 3 at `f7382c15`)
-  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (isolated stealth-role frozen-OSC baseline; exposes baseline Finding 3 at `f7382c15`)
-  - `formal/doorbell-confirm/DoorbellConfirmScoped.cfg` (full multi-profile, multi-OSC passing verification under explicit supervised non-stealth + quiescent-erase assumptions)
+  - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`)
+  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth-role `narrator`/`personal` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget)
+  - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
   - `formal/doorbell-confirm/check.sh` (reproducible TLC runner)
-  - `formal/doorbell-confirm/FINDINGS.md` (open baseline defects verified against real code)
+  - `formal/doorbell-confirm/FINDINGS.md` (resolved defects and documented external Rex RPC boundary)
 - **Code-level fuzz suite**:
   - `internal/screen/fuzz_test.go`
 - **Covered production files and functions**:
   - `internal/core/inject.go`: `DecideWrite`, `decideWriteBox`, `Confirmation.Confirmed`, `DecideConfirm`
-  - `internal/app/inject.go`: `Inject`, `injectLeased`, `inject`, `clearLeftover`, `erase`, `confirm`
+  - `internal/app/inject.go`: `Inject`, `injectLeased`, `inject`, `clearLeftover`, `eraseIfOurs`, `confirm`
   - `internal/store/turn.go`: `TurnRecord`, `UpdateTurn`, `Turn`, `PutTurn`, `ClearTurn`
   - `internal/core/watchdog.go`: `Stuck`, `MayMove`, `Delivered`, `Episode`
-  - `internal/app/watchdog.go`: `watchdog`, `watchPeer`, `stepPeer`, `observe`, `report`
+  - `internal/app/watchdog.go`: `watchdog`, `watchPeer`, `stepPeer`, `observe`, `report`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
   - `internal/core/gateway.go`: `Stealth`
   - `internal/core/activity.go`: `HarnessProfile`, `AssessActivity`
   - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectSurface`
   - `internal/app/hook.go`: `Hook`, `announce`, `recordTurn`, `recordTurnIdleAt`
   - `internal/app/title.go`: `PaneTitle`, `healTurnIdle`, `healTurnIdleCAS`
-  - `internal/screen/promptbox.go`, `internal/screen/inspect.go`, `internal/screen/countdown.go`, `internal/screen/trust.go`, `internal/screen/shellprompt.go`: `Inspect`, `Check`, `BoxHolds`, `TrustScreen`, `PlainText`, `SelfDenyingCountdown`, `ShellPromptEmpty`
+  - `internal/screen/promptbox.go`, `internal/screen/inspect.go`, `internal/screen/countdown.go`, `internal/screen/trust.go`, `internal/screen/shellprompt.go`: `Inspect`, `Check`, `BoxHolds`, `TrustScreen`, `PlainText`, `SelfDenyingCountdown`, `ShellPromptEmpty`, `ruledBox`, `hasActiveDialogBelow`
 
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only f7382c1505acc9a7f3ee5de73959371fe91d3a10..HEAD -- \
+git diff --name-only f431e7bf9eb7ffc067b0c5c254eeb621385ccf79..HEAD -- \
   internal/core/inject.go \
   internal/app/inject.go \
   internal/store/turn.go \
@@ -73,16 +73,16 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
 ### TLA+ Safety Invariants
 
 1. **Never erase a user draft (`NeverEraseUserDraft`)**
-   - *Property*: `SendKeys("ctrl+u")` (`erase`) never arrives while the terminal input box holds text typed by the user, across both crash-leftover cleanup (`clearLeftover`) and unconfirmed-write cleanup (`DecideConfirm`).
+   - *Property*: `SendKeys("ctrl+u")` (`eraseIfOurs`) never arrives while the terminal input box holds text typed by the user, across both crash-leftover cleanup (`clearLeftover`) and unconfirmed-write cleanup (`confirm` -> `DecideConfirm` -> `eraseIfOurs`), including when the user types between `confirm`'s timeout capture and `eraseIfOurs`'s immediate pre-erase capture (`pre_erase_timeout`).
    - *Harm if broken*: Unsent human work in the agent's prompt box is silently wiped out.
-   - *Baseline status at `f7382c15`*: Fails in unconstrained `DoorbellConfirm.cfg` (Finding 2: `CaptureVT` and `SendKeys("ctrl+u")` are separate RPCs with no atomic guard if the user types in between). Holds in `DoorbellConfirmScoped.cfg` under `AllowUserEditDuringErase = FALSE`.
+   - *External Rex server boundary*: Holds across all in-adapter steps in `DoorbellConfirm.cfg` (`AllowUserEditDuringErase = FALSE`, which still allows user typing in `pre_erase_timeout`). Because Rex's server API exposes `com.superlogical.terminal.format` (`CaptureVT`) and `block.event` (`SendKeys`) as separate stateless RPCs with no atomic compare-and-erase or screen-generation precondition, a user keystroke arriving in the residual IPC gap *after* `eraseIfOurs`'s `CaptureVT` returns and *before* `SendKeys("ctrl+u")` lands cannot be fenced inside `rex-amq-adapter`; `DoorbellConfirmUnfencedErase.cfg` (`--unfenced-erase`) keeps this external gap explicit and testable.
 
 2. **No false Accepted while our doorbell remains in the box (`NoFalseAcceptedWhileOursInBox`)**
-   - *Property*: `Inject` never reports `Accepted` while our doorbell text is still sitting unsubmitted in the input box, even under frozen OSC `working`, a competing turn advancing `TurnRecord.Seq`, a same-sequence working heartbeat (`EventPostTool`), a competing OSC `idle -> working` rise, concurrent mailbox drain (`Accepted/nothing_unread`), or a `CaptureVT` error.
+   - *Property*: `Inject` never reports `Accepted` while our doorbell text is still sitting unsubmitted in the input box, even under frozen OSC `working`, a competing turn advancing `TurnRecord.Seq`, a same-sequence working heartbeat (`EventPostTool`), a competing OSC `idle -> working` rise, concurrent mailbox drain (`Accepted/nothing_unread`), a late box clear before `eraseIfOurs`, or a `CaptureVT` error.
    - *Harm if broken*: `amq wake` stops retrying an undelivered cohort, silently stranding unread mail while the doorbell sits unsent in the prompt box.
 
 3. **Pending marker survives crashes and I/O failures while our doorbell is in the box (`PendingPreservedWhileOursInBox`)**
-   - *Property*: Whenever our doorbell sits unsubmitted in the input box, `Store.Pending` remains recorded until submission is confirmed or `ctrl+u` erasure is verified by a follow-up `CaptureVT`.
+   - *Property*: Whenever our doorbell sits unsubmitted in the input box, `Store.Pending` remains recorded until submission is confirmed, `eraseIfOurs` observes the doorbell gone, or `ctrl+u` erasure is verified by a follow-up `CaptureVT`.
    - *Harm if broken*: After an injector crash or capture/erase error, the next attempt forgets which text is ours and permanently defers on its own stale doorbell as if it were a user draft.
 
 4. **Turn ledger sequence never regresses (`TurnSeqMonotonic`)**
@@ -90,15 +90,14 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
    - *Harm if broken*: A stale callback overwrites a newer turn's state or breaks causal `PostTurnSeq > PreTurnSeq` confirmation.
 
 5. **Watchdog never alarms on fresh backed work (`WatchdogRespectsBackedWorking`)**
-   - *Property*: `core.Stuck` never reports a peer stuck on a streak of backed `CodeAgentWorking` deferrals while `TurnWorking` is within `Profile.MaxQuiet`.
-   - *Harm if broken*: The orchestrator is spammed with false stuck alerts during ordinary long-running tool calls.
+   - *Property*: `core.Stuck` never reports a peer (worker or stealth) stuck on a streak of backed `CodeAgentWorking` deferrals while `TurnWorking` is within `Profile.MaxQuiet`.
+   - *Harm if broken*: The orchestrator or user desktop is spammed with false stuck alerts during ordinary long-running tool calls.
 
 ### TLA+ Temporal Liveness Properties (Under Fairness)
 
 6. **No permanent silent starvation under frozen OSC working (`NoSilentStarvationUnderFrozenOSC` / `NoPermanentSilentStarvation`)**
-   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`), the mail eventually resolves: drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread` on empty admission), or surfaced to the orchestrator by Watchdog.
-   - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer idle and the orchestrator blind.
-   - *Baseline status at `f7382c15`*: Fails for `Stealth` (`narrator` / `personal`) and unsupervised handles in `DoorbellConfirmStealth.cfg` / `DoorbellConfirm.cfg` (Finding 3: `internal/app/watchdog.go:51` skips `core.Stealth(r.Role)`). Holds in `DoorbellConfirmScoped.cfg` for supervised non-stealth Epic members (`Roles = {"worker"}`) when watchdog notification delivery eventually succeeds.
+   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, and whether deferrals repeat one code or alternate across non-working deferral codes), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`, `narrator` / `personal`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
+   - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer or stealth assistant idle and nobody notified.
 
 ### Go Native Fuzz Invariants (`internal/screen/fuzz_test.go`)
 
@@ -111,30 +110,28 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
    - *Harm if broken*: The injector types a doorbell + Enter over the user's half-written prompt or shell command.
 
 9. **Active Claude permission countdown dialogs are never misclassified as `BoxEmpty` (`FuzzCountdownNeverBoxEmpty`)**
-   - *Property*: A screen with an active bottom-anchored Claude Code self-denying permission countdown (`SelfDenyingCountdown == true`) is never classified as `BoxEmpty`.
+   - *Property*: A screen with an active bottom-anchored Claude Code self-denying permission countdown (`SelfDenyingCountdown == true`) is never classified as `BoxEmpty`, even when an empty ruled box sits earlier in scrollback, and `core.AssessActivity` blocks `DecideWrite` even when OSC 7501 is absent or stale at-rest.
    - *Harm if broken*: If OSC `blocked` is absent or delayed, the injector treats the dialog as an empty prompt and sends Enter into the highlighted `1. Yes` option, auto-approving an unattended dangerous action.
-   - *Baseline status at `f7382c15`*: Fails on `FuzzInspectAndParsersNoPanic/seed#5` and `FuzzCountdownNeverBoxEmpty/seed#2,#3` (Finding 1 in `formal/doorbell-confirm/FINDINGS.md`).
 
 ## How to Run
 
 ### 1. Run the TLA+ safety and liveness model checks
 
-Run the full runner (scoped passing configs + unconstrained baseline configs that fail loudly on open baseline Findings 2 and 3):
+Run the default in-adapter suite (`DoorbellConfirm.cfg` with `Roles = {"worker", "stealth"}`, `DoorbellConfirmStealth.cfg`, and `DoorbellConfirmChart.cfg`):
 
 ```bash
 ./formal/doorbell-confirm/check.sh
 ```
 
-Run only the explicitly scoped passing configs (`DoorbellConfirmScoped.cfg` + `DoorbellConfirmChart.cfg`, assuming supervised non-stealth workers and no user typing across the `CaptureVT -> ctrl+u` RPC gap):
+Reproduce the documented external Rex server RPC gap (`AllowUserEditDuringErase = TRUE`, expected to fail `NeverEraseUserDraft` until Rex provides an atomic compare-and-erase RPC):
 
 ```bash
-./formal/doorbell-confirm/check.sh --scoped
+./formal/doorbell-confirm/check.sh --unfenced-erase
 ```
 
-Run a single specific config (for example, to isolate Finding 2 or Finding 3):
+Run any single config directly:
 
 ```bash
-./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirm.cfg
 ./formal/doorbell-confirm/check.sh formal/doorbell-confirm/DoorbellConfirmStealth.cfg
 ```
 
@@ -146,7 +143,7 @@ Use the `/statechart` skill whenever TLC reports an invariant or temporal violat
 to render the passing statechart diagram:
 
 - **On a failure**: invoke `/statechart` on `formal/doorbell-confirm/DoorbellConfirm.tla` with the
-  failing config (`DoorbellConfirm.cfg` or `DoorbellConfirmStealth.cfg`) and
+  failing config (for example `DoorbellConfirmUnfencedErase.cfg` or a broken config) and
   `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (writing output to a scratch folder outside the
   repo) to get the shortest counterexample path in plain English.
 - **On a pass**: invoke `/statechart` on `formal/doorbell-confirm/DoorbellConfirm.tla` with
@@ -170,8 +167,7 @@ for fn in $(go test -list '^Fuzz' ./internal/screen | grep '^Fuzz'); do
 done
 ```
 
-Check `formal/doorbell-confirm/FINDINGS.md` for open product defects uncovered by these checks that
-await a separate product-fix decision.
+Check `formal/doorbell-confirm/FINDINGS.md` for resolved finding records and external Rex protocol assumptions.
 
 ## Interpreting Failures: Real Bug vs. Modeling Error
 
@@ -189,9 +185,10 @@ When a check fails, do **not** weaken the property to make it pass:
      omitted in TLA+), it is a **modeling error**. Tighten the TLA+ action to match the real Go
      guard, cite the `file:line` comment, and rerun `./formal/doorbell-confirm/check.sh`.
    - If an intended code change altered the protocol (for example, a new confirmation edge, a
-     compare-and-clear erase primitive, or stealth-role escalation), update `DoorbellConfirm.tla`,
-     its configs, `DoorbellConfirm.view.mjs`, and this skill using `/maintain-formal-verification-skill`,
-     prove the updated check still catches a scratch break, and then advance the sync commit.
+     server-side Rex compare-and-clear primitive, or escalation routing changes), update
+     `DoorbellConfirm.tla`, its configs, `DoorbellConfirm.view.mjs`, and this skill using
+     `/maintain-formal-verification-skill`, prove the updated check still catches a scratch break,
+     and then advance the sync commit.
 
 ## Bounds, Assumptions, and Out of Scope
 
@@ -201,33 +198,36 @@ When a check fails, do **not** weaken the property to make it pass:
   - `Profiles = {"agy", "codex"}` (`agy` exercises `OSCWorkingIsTurn = false` + `PaneTitle` CAS heal;
     `codex` exercises `OSCWorkingIsTurn = true`, which also represents `claude` and `pi`'s OSC rule).
   - `OSCModes = {"normal", "frozen_working", "absent"}`.
-  - `Roles = {"worker", "stealth"}` in `DoorbellConfirm.cfg`; restricted to `Roles = {"worker"}`
-    (supervised non-stealth Epic member in an orchestrator session) in `DoorbellConfirmScoped.cfg`
-    and `DoorbellConfirmChart.cfg`.
-  - `AllowUserEditDuringErase = TRUE` in `DoorbellConfirm.cfg` (models the real `CaptureVT` ->
-    `SendKeys("ctrl+u")` RPC gap); `FALSE` in `DoorbellConfirmScoped.cfg` and
-    `DoorbellConfirmChart.cfg` (assumes user quiescence during erase RPCs).
+  - `Roles = {"worker", "stealth"}` in `DoorbellConfirm.cfg` (verifies both supervised non-stealth
+    Epic peers and Stealth/unsupervised roles `narrator` / `personal`).
+  - `AllowUserEditDuringErase = FALSE` in `DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, and
+    `DoorbellConfirmChart.cfg` (still allows user typing in `pre_erase_timeout` between `confirm`'s
+    timeout capture and `eraseIfOurs`'s pre-erase capture; assumes user quiescence only across the
+    residual external Rex `CaptureVT -> SendKeys("ctrl+u")` IPC gap). `AllowUserEditDuringErase = TRUE`
+    in `DoorbellConfirmUnfencedErase.cfg` models that external Rex RPC gap directly.
   - `MaxSeq = 2` (covers Turn 0 -> Turn 1 -> Turn 2, competing turns, same-sequence `EventPostTool`
     heartbeats at `MaxSeq`, and stale `PaneTitle` CAS); `MaxSeq = 1` in `DoorbellConfirmChart.cfg`
     to stay under the 500-state chart budget.
   - `MaxFaults = 2` (any combination of up to 2 crashes, capture/write/erase/inbox/state/report failures,
     same-sequence heartbeats, async user draft edits, or normal-OSC flips per trace).
-- **Fairness assumptions for liveness (`DoorbellConfirmScoped.cfg`)**:
+- **Fairness assumptions for liveness (`DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`)**:
   - Weak fairness holds on progress-making protocol steps (`InjClearLeftoverCapture`,
     `InjEraseSendKeys`, `InjEraseVerify`, `InjAssessReady`, `InjAdmitEmpty`, `InjAdmitNonEmpty`,
     `InjSetPending`, `InjWriteBoundaryAbort`, `InjWriteDoorbell`, `InjConfirmPoll*`,
-    `InjConfirmTimeoutCapture`, `QuietTimeoutMaxQuiet`, `ClockAdvanceStuckFor`, `WatchdogReport`).
-  - Liveness holds for **supervised non-stealth participants** (`role = "worker"`) assuming
-    watchdog notification delivery eventually succeeds (`WatchdogReportFail` is bounded by
-    `MaxFaults`). `MailboxDrain` is not fair (liveness holds even when mail is never drained
-    independently).
+    `InjConfirmTimeoutCapture`, `InjPreEraseTimeoutCapture`, `QuietTimeoutMaxQuiet`,
+    `ClockAdvanceStuckFor`, `WatchdogReport`).
+  - Liveness holds for both supervised non-stealth participants (`role = "worker"`) and Stealth /
+    unsupervised handles (`role = "stealth"`) assuming escalation persistence/delivery eventually
+    succeeds (`WatchdogReportFail` is bounded by `MaxFaults`). `MailboxDrain` is not fair (liveness
+    holds even when mail is never drained independently).
   - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
 - **Explicitly out of scope**:
   - Pre-write user typing during the `assessActivity(FullScreen)` -> `admit()` -> `assessActivity(NoScreen)` -> `Rex.Write` window (separate from the `ctrl+u` erase race captured by Finding 2).
+  - Residual external Rex IPC race between `eraseIfOurs`'s `CaptureVT` returning and `SendKeys("ctrl+u")` arriving at the Rex server (explicitly tracked in `DoorbellConfirmUnfencedErase.cfg` and `FINDINGS.md`).
   - Multi-block layout recovery (`DetachBlock` -> `ResizeBlock` -> `MoveBlock` overflow placement
-    episodes in `internal/app/watchdog.go`); `WatchdogReport` here models the `core.Stuck` gate,
-    role eligibility (`Stealth`), and orchestrator notification delivery.
+    episodes in `internal/app/watchdog.go`); `WatchdogReport` models the `core.Stuck` gate,
+    role escalation eligibility, and notification/episode persistence.
   - Claude Code background-job supervisor (`SignalSupervisor`) and `internal/app/blocked.go`'s
     separate `AwaitingUser` reporting loop.
   - `amq wake` backoff scheduling and disk/filesystem corruption outside `WriteAtomic`.

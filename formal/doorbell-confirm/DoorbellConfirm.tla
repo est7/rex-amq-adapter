@@ -3,14 +3,14 @@
  * Formal TLA+ model of rex-amq-adapter's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: f7382c1505acc9a7f3ee5de73959371fe91d3a10
+ * Sync commit: f431e7bf9eb7ffc067b0c5c254eeb621385ccf79
  *
  * Covered Go implementation:
  *   - internal/core/inject.go     (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
- *   - internal/app/inject.go      (Inject, inject, clearLeftover, erase, confirm)
+ *   - internal/app/inject.go      (Inject, inject, clearLeftover, eraseIfOurs, confirm)
  *   - internal/store/turn.go      (TurnRecord, UpdateTurn, Turn, PutTurn)
  *   - internal/core/watchdog.go   (Stuck, MayMove, Delivered, Episode)
- *   - internal/app/watchdog.go    (watchdog, watchPeer, stepPeer, observe, report)
+ *   - internal/app/watchdog.go    (watchdog, watchPeer, stepPeer, observe, report, watchStuckDelivery, checkUnsupervisedStuck)
  *   - internal/core/gateway.go    (Stealth)
  *   - internal/core/activity.go   (HarnessProfile, AssessActivity)
  *   - internal/app/activity.go    (assessActivity, readTurn, inspectSurface)
@@ -18,11 +18,17 @@
  *   - internal/app/title.go       (PaneTitle, healTurnIdle, healTurnIdleCAS)
  *
  * Indivisible RPC / step boundaries modeled faithfully:
- *   - clearLeftover and confirm-timeout cleanup split into 3 RPC steps:
- *       1) CaptureVT + classification (InjClearLeftoverCapture / InjConfirmTimeoutCapture)
+ *   - clearLeftover calls eraseIfOurs (inject.go:233-286):
+ *       1) inspectSurface(CaptureVT) + OursInBox (InjClearLeftoverCapture)
  *       2) SendKeys("ctrl+u") (InjEraseSendKeys) — derives erasedUserDraft from actual box at keypress
  *       3) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail -> rex_error /
  *          InjEraseVerifyInterrupted -> cleanup_unverified) — clears Pending only when box verified empty
+ *   - confirm-timeout cleanup calls inspectSurface -> DecideConfirm -> eraseIfOurs (inject.go:349-375):
+ *       1) timeout inspectSurface + DecideConfirm (InjConfirmTimeoutCapture -> pre_erase_timeout)
+ *       2) immediate pre-erase inspectSurface + OursInBox (InjPreEraseTimeoutCapture -> erase_timeout,
+ *          or abort without ctrl+u and re-classify if user typed or box emptied)
+ *       3) SendKeys("ctrl+u") (InjEraseSendKeys)
+ *       4) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail / InjEraseVerifyInterrupted)
  *   - Readiness check vs mailbox admission vs SetPending split across:
  *       1) assessActivity(FullScreen) + DecideWrite (InjAssessReady)
  *       2) admit() empty -> Accepted/nothing_unread without Pending or PTY write (InjAdmitEmpty),
@@ -34,9 +40,11 @@
  *   - Hook working updates separate explicit turn opens (HookOpenTurn, increments Seq) from
  *     same-sequence working heartbeats (HookWorkingHeartbeat, e.g. EventPostTool, refreshes At
  *     without incrementing Seq or creating a TurnSeq confirmation edge).
- *   - Watchdog models role eligibility (role = "worker" supervised non-stealth vs role = "stealth"
- *     narrator/personal skipped by watchdog.go:51) and notification delivery failure
- *     (WatchdogReportFail, watchdog.go:555-561).
+ *   - Watchdog & Inject stuck-delivery escalation cover both supervised non-stealth peers
+ *     (role = "worker", via watchPeer -> report) and Stealth/unsupervised roles (role = "stealth",
+ *     narrator/personal, via watchStuckDelivery + checkUnsupervisedStuck -> desktop alert +
+ *     LockHealth Episode dedup, watchdog.go:53-62, 621-719, inject.go:43), including persistence
+ *     or send failure retries (WatchdogReportFail).
  *)
 
 EXTENDS Integers, Sequences
@@ -44,11 +52,11 @@ EXTENDS Integers, Sequences
 CONSTANTS
     OSCModes,                 \* Subset of {"normal", "frozen_working", "absent"}
     Profiles,                 \* Subset of {"agy", "codex"} ("agy": OSCWorkingIsTurn=FALSE; "codex": TRUE)
-    Roles,                    \* Subset of {"worker", "stealth"} ("stealth": narrator/personal skipped by watchdog.go:51)
+    Roles,                    \* Subset of {"worker", "stealth"} ("stealth": narrator/personal)
     InitBoxes,                \* Subset of {"empty", "user_draft", "missing"}
     InitTurnPhases,           \* Subset of {"absent", "stale_inc", "working", "idle"}
     AllowPaneTitle,           \* BOOLEAN: enable PaneTitle(idle) CAS healing callbacks (agy Esc-cancel)
-    AllowUserEditDuringErase, \* BOOLEAN: TRUE models real CaptureVT -> SendKeys("ctrl+u") RPC race (S3-1)
+    AllowUserEditDuringErase, \* BOOLEAN: TRUE models residual external Rex CaptureVT -> SendKeys("ctrl+u") IPC gap
     AllowDrain,               \* BOOLEAN: enable concurrent MailboxDrain (S3-3)
     MaxSeq,                   \* Upper bound on TurnRecord.Seq (e.g. 2)
     MaxFaults                 \* Bound on total faults/perturbations per trace
@@ -77,7 +85,7 @@ VARIABLES
     \* Injector control & confirmation state (internal/app/inject.go)
     injPC,             \* "idle" | "erase_leftover" | "verify_erase_leftover"
                        \* | "admit" | "set_pending" | "pre_write" | "confirming"
-                       \* | "erase_timeout" | "verify_erase_timeout"
+                       \* | "pre_erase_timeout" | "erase_timeout" | "verify_erase_timeout"
     preTurnSeq,        \* 0..MaxSeq
     preOSCWorking,     \* BOOLEAN
     preOSCReports,     \* BOOLEAN
@@ -147,11 +155,19 @@ DecideWriteCode(act, b) ==
       [] act \in {"at_prompt", "no_signal"} /\ b = "missing" -> "box_not_found"
       [] OTHER -> "none"
 
-\* internal/core/project.go:285-299 (lastRun streak reset on code/progress change)
+\* internal/core/watchdog.go:53-74 & internal/core/project.go:285-299:
+\* Unbroken streaks of non-working deferrals preserve StuckFor progress even when
+\* deferral codes alternate (e.g. not_submitted <-> unconfirmed); Accepted or
+\* backed CodeAgentWorking resets stuckElapsed.
+IsNonWorkingDeferred(out, code) ==
+    out = "deferred" /\ code /= "agent_working"
+
 RecordOutcome(out, code) ==
     /\ lastOutcome' = out
     /\ lastCode' = code
-    /\ stuckElapsed' = IF (out = lastOutcome /\ code = lastCode) THEN stuckElapsed ELSE FALSE
+    /\ stuckElapsed' = IF (IsNonWorkingDeferred(lastOutcome, lastCode) /\ IsNonWorkingDeferred(out, code))
+                       THEN stuckElapsed
+                       ELSE FALSE
 
 \* internal/core/watchdog.go:49-58 (Stuck)
 IsStuck ==
@@ -160,8 +176,11 @@ IsStuck ==
     /\ lastCode /= "agent_working"
     /\ stuckElapsed
 
-\* internal/app/watchdog.go:49-58 & internal/core/gateway.go:40 (Stealth skipped by watchdog)
-WatchdogEligible == role = "worker"
+\* internal/app/watchdog.go:53-62, 621-719 & internal/app/inject.go:43:
+\* Both supervised workers (watchPeer -> report) and Stealth/unsupervised roles
+\* (watchStuckDelivery + checkUnsupervisedStuck -> desktop alert + Episode dedup)
+\* escalate IsStuck without touching backed working turns.
+WatchdogEligible == role \in {"worker", "stealth"}
 
 \* Terminal resolution predicate for liveness
 Resolved ==
@@ -196,7 +215,7 @@ TypeOK ==
     /\ injPC \in {
         "idle", "erase_leftover", "verify_erase_leftover",
         "admit", "set_pending", "pre_write", "confirming",
-        "erase_timeout", "verify_erase_timeout"
+        "pre_erase_timeout", "erase_timeout", "verify_erase_timeout"
        }
     /\ preTurnSeq \in 0..MaxSeq
     /\ preOSCWorking \in BOOLEAN
@@ -257,8 +276,8 @@ Init ==
 \* Injector actions (internal/app/inject.go & internal/core/inject.go)
 \* ---------------------------------------------------------------------------
 
-\* Step 1 of clearLeftover — internal/app/inject.go:232-253 (CaptureVT + BoxHolds classification).
-\* If BoxHolds(pending) matches, transitions to erase_leftover; SendKeys("ctrl+u") is a separate RPC.
+\* Step 1 of clearLeftover -> eraseIfOurs — internal/app/inject.go:233-271 (CaptureVT + OursInBox).
+\* If OursInBox matches, transitions to erase_leftover; SendKeys("ctrl+u") is a separate Rex RPC.
 \* Otherwise leaves the box untouched and clears Pending.
 InjClearLeftoverCapture ==
     /\ injPC = "idle"
@@ -278,7 +297,7 @@ InjClearLeftoverCapture ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 2 of erase (shared by clearLeftover and confirm-timeout) — internal/app/inject.go:257 (SendKeys("ctrl+u")).
+\* Step 2 of eraseIfOurs (shared by clearLeftover and confirm-timeout) — internal/app/inject.go:272 (SendKeys("ctrl+u")).
 \* Derives erasedUserDraft directly from the actual terminal box when ctrl+u arrives.
 InjEraseSendKeys ==
     /\ injPC \in {"erase_leftover", "erase_timeout"}
@@ -293,7 +312,7 @@ InjEraseSendKeys ==
         falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 2 failure — internal/app/inject.go:257-259 (SendKeys fails -> rex_error, Pending kept).
+\* Step 2 failure — internal/app/inject.go:272-274 (SendKeys fails -> rex_error, Pending kept).
 InjEraseSendKeysFail ==
     /\ faultsLeft > 0
     /\ injPC \in {"erase_leftover", "erase_timeout"}
@@ -308,7 +327,7 @@ InjEraseSendKeysFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Step 3 of erase — internal/app/inject.go:263-270, 249, 349 (CaptureVT verification + ClearPending).
+\* Step 3 of eraseIfOurs — internal/app/inject.go:278-286, 244, 375 (CaptureVT verification + ClearPending).
 \* Only clears Pending if screen.Check == Empty; otherwise returns deferred/cleanup_unverified with Pending kept.
 InjEraseVerify ==
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
@@ -578,16 +597,16 @@ InjConfirmPollEmptyBox ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:334-350 & internal/core/inject.go:206-227 (confirm timeout -> live capture -> DecideConfirm).
-\* If box = "ours" (ClearOurText), transitions to erase_timeout; SendKeys("ctrl+u") is a separate RPC (InjEraseSendKeys).
+\* internal/app/inject.go:349-358 & internal/core/inject.go:206-227 (confirm timeout -> live capture -> DecideConfirm).
+\* If box = "ours" (ClearOurText), enters pre_erase_timeout where eraseIfOurs re-verifies immediately before ctrl+u.
 InjConfirmTimeoutCapture ==
     /\ injPC = "confirming"
     /\ ~(EffectiveTurnSeq > preTurnSeq /\ box /= "ours")
     /\ ~(OSCPresent /\ oscWorking /\ ~preOSCWorking /\ box /= "ours")
     /\ ~((~preOSCReports \/ preOSCWorking) /\ box = "empty" /\ empties < 2)
     /\ CASE box = "ours" ->
-            \* DecideConfirm -> ClearOurText; next RPC is InjEraseSendKeys (ctrl+u)
-            /\ injPC' = "erase_timeout"
+            \* DecideConfirm -> ClearOurText; enters eraseIfOurs fresh pre-erase capture (inject.go:359)
+            /\ injPC' = "pre_erase_timeout"
             /\ ResetConfirmLocals
             /\ UNCHANGED <<pending, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
          [] ((~preOSCReports \/ preOSCWorking) /\ empties = 2) ->
@@ -616,7 +635,47 @@ InjConfirmTimeoutCapture ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:335-338 (confirm final CaptureVT fails -> rex_error, Pending retained)
+\* internal/app/inject.go:265-271, 359-372 (eraseIfOurs immediate pre-erase CaptureVT + OursInBox).
+\* If box still holds ours, proceeds directly to SendKeys("ctrl+u"); if the user typed a draft
+\* or the box emptied since InjConfirmTimeoutCapture, aborts with zero keystrokes and re-classifies
+\* conservatively (EmptiedTwice cleared) before dropping Pending.
+InjPreEraseTimeoutCapture ==
+    /\ injPC = "pre_erase_timeout"
+    /\ CASE box = "ours" ->
+            /\ injPC' = "erase_timeout"
+            /\ UNCHANGED <<pending, lastOutcome, lastCode, stuckElapsed>>
+         [] box = "user_draft" ->
+            /\ pending' = FALSE
+            /\ injPC' = "idle"
+            /\ RecordOutcome("deferred", "draft_in_box")
+         [] OTHER ->
+            /\ pending' = FALSE
+            /\ injPC' = "idle"
+            /\ RecordOutcome("deferred", "unconfirmed")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:265-268 (eraseIfOurs pre-erase CaptureVT fails -> rex_error, Pending retained)
+InjPreEraseTimeoutCaptureFail ==
+    /\ faultsLeft > 0
+    /\ injPC = "pre_erase_timeout"
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "rex_error")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:350-353 (confirm final CaptureVT fails -> rex_error, Pending retained)
 InjConfirmCaptureFail ==
     /\ faultsLeft > 0
     /\ injPC = "confirming"
@@ -634,7 +693,7 @@ InjConfirmCaptureFail ==
 \* Injector process crashes mid-flight after SetPending (or mid-erase)
 InjCrash ==
     /\ faultsLeft > 0
-    /\ injPC \in {"pre_write", "confirming", "erase_leftover", "verify_erase_leftover", "erase_timeout", "verify_erase_timeout"}
+    /\ injPC \in {"pre_write", "confirming", "pre_erase_timeout", "erase_leftover", "verify_erase_leftover", "erase_timeout", "verify_erase_timeout"}
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
@@ -781,15 +840,17 @@ QuietTimeoutMaxQuiet ==
        >>
 
 \* User types an unsent draft when box is empty or replaces/edits our doorbell.
-\* When AllowUserEditDuringErase = TRUE, also allowed between CaptureVT and SendKeys("ctrl+u") (S3-1).
+\* Always allowed during pre_erase_timeout (proving eraseIfOurs aborts without ctrl+u).
+\* When AllowUserEditDuringErase = TRUE, also allowed across the external Rex RPC gap
+\* between eraseIfOurs's CaptureVT returning and SendKeys("ctrl+u") arriving.
 UserTypesDraft ==
     /\ ~Resolved
     /\ faultsLeft > 0
     /\ injPC \in (
         IF AllowUserEditDuringErase THEN
-            {"idle", "admit", "set_pending", "confirming", "erase_leftover", "erase_timeout", "verify_erase_leftover", "verify_erase_timeout"}
+            {"idle", "admit", "set_pending", "confirming", "pre_erase_timeout", "erase_leftover", "erase_timeout", "verify_erase_leftover", "verify_erase_timeout"}
         ELSE
-            {"idle", "admit", "set_pending", "confirming"}
+            {"idle", "admit", "set_pending", "confirming", "pre_erase_timeout"}
        )
     /\ box \in {"empty", "ours"}
     /\ faultsLeft' = faultsLeft - 1
@@ -855,8 +916,9 @@ ClockAdvanceStuckFor ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/watchdog.go:49-58, 122-191, 537-564 & internal/core/watchdog.go:49-58
-\* Only runs for supervised non-stealth roles (WatchdogEligible); stealth roles are skipped at watchdog.go:51.
+\* internal/app/watchdog.go:53-62, 122-191, 547-574, 621-754 & internal/app/inject.go:43 & internal/core/watchdog.go:49-58
+\* Escalates stuck delivery for both supervised non-stealth peers (orchestrator/other-family/desktop)
+\* and Stealth/unsupervised roles (desktop + LockHealth Episode dedup from watchdog and Inject).
 WatchdogReport ==
     /\ WatchdogEligible
     /\ IsStuck
@@ -923,6 +985,8 @@ Next ==
     \/ InjConfirmPollOSCRise
     \/ InjConfirmPollEmptyBox
     \/ InjConfirmTimeoutCapture
+    \/ InjPreEraseTimeoutCapture
+    \/ InjPreEraseTimeoutCaptureFail
     \/ InjConfirmCaptureFail
     \/ InjCrash
     \/ MailboxDrain
@@ -959,6 +1023,7 @@ Fairness ==
     /\ WF_vars(InjConfirmPollOSCRise)
     /\ WF_vars(InjConfirmPollEmptyBox)
     /\ WF_vars(InjConfirmTimeoutCapture)
+    /\ WF_vars(InjPreEraseTimeoutCapture)
     /\ WF_vars(QuietTimeoutMaxQuiet)
     /\ WF_vars(ClockAdvanceStuckFor)
     /\ WF_vars(WatchdogReport)
