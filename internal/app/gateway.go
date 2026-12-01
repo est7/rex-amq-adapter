@@ -529,11 +529,11 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		return l, false, err
 	}
 	l = core.Link{Hub: me.Hub, Personal: me.Session(), PreferredPersonal: rec.Handle, Epic: core.SessionKey{Server: rec.Server, SessionID: epic}, CreatedBy: rec.Handle, CreatedAt: e.Now().UTC()}
-	held, err := e.linksFor(me, l.Epic)
-	if err != nil {
-		return l, false, err
-	}
 	if !link {
+		held, err := e.linksFor(me, l.Epic)
+		if err != nil {
+			return l, false, err
+		}
 		if dryRun || len(held) == 0 {
 			return l, len(held) > 0, nil
 		}
@@ -544,11 +544,22 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 		}
 		return held[0], true, nil
 	}
+	if !dryRun {
+		unlock, err := e.Store.LockEpicLifecycle(ctx)
+		if err != nil {
+			return l, false, err
+		}
+		defer unlock()
+	}
+	held, err := e.linksFor(me, l.Epic)
+	if err != nil {
+		return l, false, err
+	}
 	if len(held) > 0 {
 		return held[0], false, nil
 	}
-	if _, err := e.Rex.InspectSession(ctx, epic); err != nil {
-		return l, false, fmt.Errorf("Epic session %s: %w", epic, err)
+	if err := e.checkLinkableEpic(ctx, e.Rex, epic); err != nil {
+		return l, false, err
 	}
 	if dryRun {
 		return l, true, nil

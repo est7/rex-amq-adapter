@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -42,6 +44,7 @@ type SessionPolicy struct {
 	LeadRole   string      `json:"lead_role,omitempty"`
 	LeadHandle core.Handle `json:"lead_handle,omitempty"`
 	Crew       string      `json:"crew,omitempty"`
+	OpenOpID   string      `json:"open_op_id,omitempty"`
 	Unattended bool        `json:"unattended"`
 	CreatedBy  core.Handle `json:"created_by,omitempty"`
 	CreatedAt  time.Time   `json:"created_at"`
@@ -58,11 +61,15 @@ func (p SessionPolicy) Epic() bool { return p.Kind == PolicyEpic || p.Kind == ""
 // the session has none (no epic opened it, and no Hub adopted a personal
 // agent in it).
 func (s Store) SessionPolicy(sessionID string) (SessionPolicy, bool, error) {
-	var p SessionPolicy
 	if sessionID == "" {
-		return p, false, nil
+		return SessionPolicy{}, false, nil
 	}
-	b, err := os.ReadFile(s.P.policyPath(sessionID))
+	return readSessionPolicy(s.P.policyPath(sessionID), sessionID)
+}
+
+func readSessionPolicy(path, session string) (SessionPolicy, bool, error) {
+	var p SessionPolicy
+	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return p, false, nil
 	}
@@ -70,10 +77,10 @@ func (s Store) SessionPolicy(sessionID string) (SessionPolicy, bool, error) {
 		return p, false, err
 	}
 	if err := json.Unmarshal(b, &p); err != nil {
-		return p, false, fmt.Errorf("decode the session policy (an Epic policy or a Hub policy) of %s: %w", sessionID, err)
+		return p, false, fmt.Errorf("decode the session policy (an Epic policy or a Hub policy) of %s: %w", session, err)
 	}
 	if p.Kind != "" && p.Kind != PolicyHub && p.Kind != PolicyEpic {
-		return p, false, fmt.Errorf("the policy of session %s has kind %q, neither %s nor %s", sessionID, p.Kind, PolicyHub, PolicyEpic)
+		return p, false, fmt.Errorf("the policy of session %s has kind %q, neither %s nor %s", session, p.Kind, PolicyHub, PolicyEpic)
 	}
 	return p, true, nil
 }
@@ -88,4 +95,33 @@ func (s Store) PutSessionPolicy(p SessionPolicy) error {
 		return fmt.Errorf("a session policy is a %s's or an %s's, not %q", PolicyHub, PolicyEpic, p.Kind)
 	}
 	return writeJSON(s.P.policyPath(p.SessionID), p)
+}
+
+// SessionPolicies scans every recorded policy.json under SessionsDir, sorted by
+// SessionID. Sessions without a policy.json are skipped; an unreadable or
+// malformed policy.json returns an error.
+func (s Store) SessionPolicies() ([]SessionPolicy, error) {
+	entries, err := os.ReadDir(s.P.SessionsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list session policies: %w", err)
+	}
+	var out []SessionPolicy
+	for _, ent := range entries {
+		if !ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		p, ok, err := readSessionPolicy(filepath.Join(s.P.SessionsDir(), ent.Name(), "policy.json"), ent.Name())
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b SessionPolicy) int { return strings.Compare(a.SessionID, b.SessionID) })
+	return out, nil
 }
