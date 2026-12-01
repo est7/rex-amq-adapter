@@ -741,8 +741,8 @@ then on the record is the role: the label is overwritten, a resumed agent may
 land in any pane, and briefing and orchestrator behaviour both read it. A
 session works as at most one crew, claimed by `agent join CREW` or `epic open --crew`;
 its conventions brief every agent of the session in any tab, except a
-narrator or personal agent (`core.Stealth`), which takes no part in the
-crew's work. A tab's label names no crew, whatever it reads as. An agent
+narrator, personal agent, or consultant (no crew member in its role's
+capability row, `core.RoleCaps`), which takes no part in the crew's work. A tab's label names no crew, whatever it reads as. An agent
 learns both with its identity, at adoption:
 
 - The crew's `team-conventions.md` (who leads, the order of handoffs, when to
@@ -823,7 +823,7 @@ learns both with its identity, at adoption:
   lead instead of briefing a new one in another tab. With CREW it claims the
   crew for its Rex session, under the lifecycle lock, and takes R or the
   crew's lead; a session that already works as another crew refuses while
-  another live agent (Stealth ones aside) is in it, since that agent's
+  another live crew member (`RoleCaps(role).Crew()`) is in it, since that agent's
   conventions would change under it, and the error says another crew's goal
   is another Epic. A narrator or personal agent never joins a crew. The tab
   is never renamed for a crew: the pane is relabelled, and a tab that
@@ -2106,6 +2106,72 @@ at a trailing line with no newline; the next writer cuts such a line off.
 (a link in scope, or a closed one's lifecycle), and `--wait` polls the file,
 holding no lock, until an entry after `--since` comes.
 
+### Role capabilities
+
+What a role means is one row (`core.RoleCaps`): its standing in the session
+(crew member, personal, observer, consultant), which the session's host
+facts derive from (`core.SessionFacts`: the recorded policy's host mode,
+`store.SessionPolicy.Host`, plus the standings of its live agents); whether
+the ordinary roster lists it; whether its joins and leaves are announced and
+its departure mailed; whether a watchdog supervises it and its turn errors
+are routed; whether an Epic's close waits for it; whether it summons or may
+be retired; and the mail its start notice teaches. Every caller asks the one
+dimension its question is about. Any role the table does not name (none, a
+crew role, a custom one) is an ordinary crew member.
+
+| role | standing | listed | announced | supervised | close waits | summons | retirable | mail |
+|---|---|---|---|---|---|---|---|---|
+| any crew role | crew | yes | yes | yes | yes | yes | yes (not an orchestrator) | its session |
+| `personal` | personal | no | no | no | no | no | no | named by its prompt |
+| `narrator` | observer | no | no | no | no | yes | no | named by its prompt |
+| `consultant` | consultant | yes | no | no | no | no | no | its Hub's personal agents |
+
+### Hub consults (L2)
+
+A consult is one launch of a consultant in a new tab of a live Hub session
+(`consult open`, the Operator's). It makes no Rex session and touches no
+Epic record; its one record is a launch receipt (`store.ConsultReceipt`,
+under `consults/`), written `pending` before Rex is asked for the tab and
+`bound` to the window and block Rex's reply names. An op id replays the same
+request's receipt for the same host, even closed; another request under it,
+or a receipt still pending (its reply was lost: the tab cannot be told), is
+exit 5. The host is a personal agent's own Hub session, a shell's in a Hub
+session, `--session`, or the one live Hub session of `--hub` (else the
+default Hub); none is exit 4 `no_hub_session`, several exit 5, and nothing
+is ever created.
+
+The tab runs `rex-amq-adapter __internal consult-exec <receipt> -- <harness
+argv>` with `ME_UNATTENDED=1`: the bootstrap records its pid and start time
+on the receipt and in the fence registry (`<FenceRoot>/rex-amq-consult-<uid>`,
+a private directory no environment variable moves), then `exec`s the
+harness's ordinary interactive form with its native approvals. From then on
+the Operator and human gates refuse every process descending from that
+incarnation (`consult_process`, exit 6), with any environment, and also once
+the consult is closed, while that process lives; an ancestry that cannot be
+read is refused too. Adoption admits role `consultant` only from that
+ancestry, against a receipt that is open, bound to the hook's very block,
+window, session, and server, and of its harness; a `consultant` label, a join,
+or a forged `REX_AMQ_CONSULT` is refused (`personal_session_pure`), and a
+consult's hook never becomes personal. The receipt then names its handle,
+once.
+
+In the gateway the consultant rule comes before every generic allow: only a
+verified ordinary send or reply between a placed consultant and a placed
+personal agent of the same session or the same nonempty Hub key passes
+(`personal_consultant_same_hub`); a consultant mails no consultant, worker,
+or narrator, and once its receipt is closed or its lease ends it is
+unplaced, so nothing new reaches it, while what it sent keeps its send-time
+provenance.
+
+`consult close <block>` checks, holding only the receipt's lock, that the
+block is the receipt's, still alone in its tab, and runs the bootstrap's own
+process; then that it is at rest, adopted or not (`--force` skips only that);
+then asks Rex to close that block, and departs the consultant and stamps the
+receipt only once the block is gone. A refused or failed close changes
+nothing, and a retry finishes one that stopped halfway. Closing the tab or the
+harness exiting ends a consult too: `agent collect` retires its lease, and
+`consult list` shows it exited.
+
 ### Opening an Epic
 
 `rex-amq-adapter epic open <name> --cwd DIR [--goal FILE|-] [--asked "WORDS"] [--crew C] [--hub DIR]`
@@ -2158,8 +2224,8 @@ whose agent is told whose personal agent it narrates for, and the
 orchestrator's tab, last and so active, both left with Rex's placeholder name
 so each follows its agent. With `--crew`, the crew is checked against the
 crews found from DIR before anything is created and recorded as the session's
-before either agent is adopted, so both are briefed with it (the narrator, a
-Stealth agent, takes none): creating the session and recording its crew and
+before either agent is adopted, so both are briefed with it (the narrator,
+no crew member, takes none): creating the session and recording its crew and
 its grant run under `epic-opening.lock`, which an adoption in a session of
 no policy waits for, for every Epic, since the panes' agents start as the
 session is created; the lifecycle lock is taken only for the records, after
@@ -2285,8 +2351,8 @@ reads it in the Hub's inbox). On the user's words the Operator runs
    linked to its Hub or session; for any other Operator, one the records
    know (its lifecycle, a link, or an Epic policy; `not_found` otherwise),
    never a Hub's session, and with `--hub` one that Hub's lifecycle or a link
-   names (`hubAuthorizes`). Unless `--force`, every live agent of the Epic other than a
-   Stealth one must be at rest (its program status `idle`, `done`, or
+   names (`hubAuthorizes`). Unless `--force`, every live agent of the Epic whose role a close
+   waits for (`RoleCaps(role).Unrest`) must be at rest (its program status `idle`, `done`, or
    `error`) and hold no unread mail; one working, blocked on a dialog, or
    reporting no state (which cannot be told from working) is named in the
    refusal. An agent whose block Rex no longer has is not in the way.
@@ -2552,7 +2618,7 @@ open keeps the handle in the root: the agent still runs there. The command print
 
 ### Narrator
 
-A `narrator` (`core.Stealth`, like a `personal` agent) observes its Epic
+A `narrator` (no crew member, like a `personal` agent: `core.RoleCaps`) observes its Epic
 without taking part. It is nobody's mate: `agent list` (but not `agent list --all`), start
 notices, join and leave notes, departure mail, error routing, the watchdog,
 the cross-family takeover, and the summon cap all leave it out. `agent summon
@@ -2676,14 +2742,14 @@ cmd/rex-amq-adapter/   the v:2 nouns (agent, mail, epic, hub, crew, trust, strea
 internal/cli/          the CommandSpec registry: parsing, pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
-internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, narrator view, and watchdog, summon, join, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
-internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
+internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, narrator view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
+internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole, AdmitConsultant), role capabilities (RoleCaps), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/screen/       input-box classifier (ported from herdr-amq-adapter)
-internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; hub notify's dedup records; personal-agent activity and redelivery (route)
+internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity and redelivery (route)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume

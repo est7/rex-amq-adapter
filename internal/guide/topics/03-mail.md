@@ -72,7 +72,8 @@ Hub. A peer in another session is the one handle you may mail without
 `--dry-run` first. Between personal agents only an ordinary send or reply
 passes (`personal_peer_same_hub`); a personal agent of another Hub, or of no
 Hub in another session, is refused with
-`personal_reaches_only_a_linked_narrator`.
+`personal_reaches_only_a_linked_narrator`. A consultant (`consult open`) mails
+only personal agents of its Hub, and they it (`personal_consultant_same_hub`).
 
 A request kind (`question`, `review_request`, `todo`) sent to several
 recipients opens one obligation per recipient: each one owes you an answer.
