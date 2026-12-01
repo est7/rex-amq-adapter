@@ -59,8 +59,8 @@ type fakeTerm struct {
 	resizeErr      error    // ResizeBlock fails (after recording the request)
 	boxAfterResize string   // the box a successful resize reveals (a draft a tiny pane hid)
 	closed         []string
-	closeErr       error // CloseBlock fails, closing nothing
-	closeHangs     bool  // CloseBlock waits until its context ends, as a stalled Rex would
+	closeErr       error              // CloseBlock fails, closing nothing
+	closeHangs     bool               // CloseBlock waits until its context ends, as a stalled Rex would
 	closing        func(block string) // runs as CloseBlockIn starts: a move or an adoption racing the close
 	closeLost      bool               // CloseBlock closes the block, then fails, as a reply lost after Rex acted
 	newTabs        []string
