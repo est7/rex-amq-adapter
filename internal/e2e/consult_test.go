@@ -167,8 +167,16 @@ func TestConsultInRex(t *testing.T) {
 	w.until("me2's doorbell once the draft is gone", 30*time.Second, func() bool { return strings.Count(w.got("me2"), "AMQ doorbell") > rang })
 
 	// One by consult close, the other by its harness exiting.
+	// The user splits a pane beside the consult: consult close refuses its
+	// changed tab, and once the user closes the split, it closes the consult
+	// alone.
+	split := firstBlock(w, []byte(w.rex("split", "-b", c1.Block, "--split=right", "--shell=none", "--focus=false", "-c", w.dir, "--json", "--", "/bin/cat")))
+	if out, code := w.adapterRunEnv(quiet, "consult", "close", c1.Block, "--force"); code != 5 || !strings.Contains(out, `"binding_changed"`) {
+		t.Fatalf("consult close beside a split: exit %d\n%s", code, out)
+	}
+	w.rex("block", "close", split)
 	if out, code := w.adapterRunEnv(quiet, "consult", "close", c1.Block, "--force"); code != 0 || !strings.Contains(out, `"action":"closed"`) {
-		t.Fatalf("consult close: exit %d\n%s", code, out)
+		t.Fatalf("consult close: exit %d\n%s\n%s", code, out, w.dump())
 	}
 	w.typeInto(c2.Block, "quit")
 	w.until("both consult tabs to go", 20*time.Second, func() bool { return len(w.tabsOf(tb.session)) == tabs })

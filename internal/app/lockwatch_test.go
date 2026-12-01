@@ -147,10 +147,6 @@ func (m watchedTerm) CloseBlock(ctx context.Context, block string) error {
 	m.w.note("rex CloseBlock")
 	return m.t.CloseBlock(ctx, block)
 }
-func (m watchedTerm) CloseBlockIn(ctx context.Context, session, window, block string) error {
-	m.w.note("rex CloseBlockIn")
-	return m.t.CloseBlockIn(ctx, session, window, block)
-}
 func (m watchedTerm) KillSession(ctx context.Context, session string) error {
 	m.w.note("rex KillSession")
 	return m.t.KillSession(ctx, session)

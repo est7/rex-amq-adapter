@@ -85,11 +85,14 @@ func (e Env) bindConsultProcess(ctx context.Context, id string, pid int) error {
 	return e.Store.PutConsult(r)
 }
 
+// startTimeOf is processStartTime (a seam for tests).
+var startTimeOf = processStartTime
+
 // sameStartStrict reports whether inc's process still runs as the one
 // recorded: unlike sameStart, a start time that cannot be read now does not
 // match (the bootstrap always records one).
 func sameStartStrict(inc store.Incarnation) bool {
-	st, err := processStartTime(inc.PID)
+	st, err := startTimeOf(inc.PID)
 	return err == nil && st == inc.StartTime
 }
 

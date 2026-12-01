@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
+
+var signalChecks int
+
+// onSignal runs as consult close signals a consult's process; a test sets
+// it to race the close or refuse the signal.
+var onSignal func(pid int) error
 
 // claudeScreen is Claude Code's screen with its input box holding box.
 func claudeScreen(t *testing.T, box string) string {
@@ -45,6 +52,35 @@ func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal 
 	if err != nil || !ok || rec.Role != core.PersonalRole {
 		t.Fatalf("the personal agent: %+v %v %v", rec, ok, err)
 	}
+	// Ending a consult's process ends it for real (the orphan dies) and,
+	// as Rex does once its program exits, removes the block it was the
+	// foreground of; onSignal, when set, runs first and may refuse.
+	prev := signalProcess
+	t.Cleanup(func() { signalProcess = prev })
+	signalProcess = func(pid int, sig syscall.Signal) error {
+		if onSignal != nil {
+			if err := onSignal(pid); err != nil {
+				return err
+			}
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+			return err
+		}
+		for i := 0; i < 100 && syscall.Kill(pid, 0) == nil; i++ {
+			_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+			time.Sleep(10 * time.Millisecond)
+		}
+		term.mu.Lock()
+		for b, fg := range term.fgs {
+			if fg.PID == pid {
+				delete(term.windows, b)
+				term.closed = append(term.closed, b)
+			}
+		}
+		term.mu.Unlock()
+		return nil
+	}
+	onSignal = nil
 	// Each consult's tab shows an empty Claude Code box.
 	term.mu.Lock()
 	if term.screens == nil {
@@ -414,12 +450,14 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	if code, reason := faultOf(other.fenceConsult()); code != fault.GuardDenied || reason != GuardConsult {
 		t.Errorf("an unreadable ancestry passed the fence: %s %s", code, reason)
 	}
-	// After close, the process is still the consult's while it lives.
+	// Its tab goes (the user closed it) while a child of its process lives
+	// on: once the consult is closed, that process is still the consult's.
 	term.mu.Lock()
-	term.fgs[res.Block] = rex.Process{PID: pid, Name: "pi"}
+	delete(term.windows, res.Block)
+	term.closed = append(term.closed, res.Block)
 	term.mu.Unlock()
-	if _, err := e.CloseConsult(ctx, personal, res.Block, true, false); err != nil {
-		t.Fatal(err)
+	if r, err := e.CloseConsult(ctx, personal, res.Block, true, false); err != nil || r.Action != "exited" {
+		t.Fatalf("close after the tab went: %+v %v", r, err)
 	}
 	fenced("after its consult closed")
 }
@@ -556,10 +594,8 @@ func TestConsultCloseNeedsProof(t *testing.T) {
 	term.mu.Unlock()
 	_, err := e.CloseConsult(ctx, personal, two.Block, false, false)
 	refused("a working unadopted harness", err, fault.Busy, "not_at_rest")
-	// Rex refuses the close: nothing changes; a retry finishes it.
-	term.mu.Lock()
-	term.closeErr = errors.New("rex rejected the call")
-	term.mu.Unlock()
+	// The process cannot be signalled: nothing changes; a retry finishes it.
+	onSignal = func(int) error { return syscall.EPERM }
 	if _, err := e.CloseConsult(ctx, personal, one.Block, true, false); err == nil {
 		t.Fatal("a failed close reported success")
 	}
@@ -569,9 +605,7 @@ func TestConsultCloseNeedsProof(t *testing.T) {
 	if rc, _, _ := e.Store.Consult(one.Receipt()); !rc.Open() {
 		t.Fatalf("a failed close stamped the receipt: %+v", rc)
 	}
-	term.mu.Lock()
-	term.closeErr = nil
-	term.mu.Unlock()
+	onSignal = nil
 	if res, err := e.CloseConsult(ctx, personal, one.Block, true, false); err != nil || res.Action != "closed" {
 		t.Fatalf("the retry: %+v %v", res, err)
 	}
@@ -743,29 +777,95 @@ func TestConsultHoldsNoGlobalLockAcrossRex(t *testing.T) {
 	<-done
 }
 
-// Review S2 round 2: S2-1 a move between the checks and the close is
-// refused by Rex's scoped close; S2-4 an adoption racing the close is
-// departed with it, and a close whose reply is lost after Rex closed the
-// tab still ends the consult; S2-5 an idle harness with a draft is busy.
+// Review S2 rounds 2-3: S2-1 close ends the consult's own process, so a
+// move, a split, or a replaced foreground after the checks is never what is
+// closed; S2-4 an adoption racing the close is departed with it.
 func TestConsultCloseRaces(t *testing.T) {
 	e, term, _, personal := consultWorld(t)
 	ctx := context.Background()
-	one := openConsult(t, e, personal, "one")
-	c1, _ := startConsult(t, &e, term, one, "c1")
-	// A move into the personal agent's tab while the close is under way.
-	term.mu.Lock()
-	term.closing = func(block string) {
+	for name, race := range map[string]func(block string){
+		"a move into the personal agent's tab": func(block string) {
+			term.mu.Lock()
+			term.windows[block] = term.windows["block:a"]
+			term.mu.Unlock()
+		},
+		"a split beside it": func(block string) {
+			term.mu.Lock()
+			term.windows["block:split-"+block] = term.windows[block]
+			term.mu.Unlock()
+		},
+	} {
+		res := openConsult(t, e, personal, name)
+		c, pid := startConsult(t, &e, term, res, "s-"+name)
+		onSignal = func(int) error { race(res.Block); return nil }
+		r, err := e.CloseConsult(ctx, personal, res.Block, true, false)
+		onSignal = nil
+		if err != nil || r.Action != "closed" {
+			t.Fatalf("%s: %+v %v", name, r, err)
+		}
+		if syscall.Kill(pid, 0) == nil {
+			t.Errorf("%s: the consult's process still runs", name)
+		}
+		if recordNamed(t, e, c.Handle).Live() {
+			t.Errorf("%s: the consultant outlived its process", name)
+		}
 		term.mu.Lock()
-		term.windows[block] = term.windows["block:a"]
+		_, split := term.windows["block:split-"+res.Block]
+		home := term.windows["block:a"] != ""
 		term.mu.Unlock()
+		if name == "a split beside it" && !split {
+			t.Errorf("%s: the split was closed", name)
+		}
+		if !home {
+			t.Errorf("%s: the personal agent's tab was closed", name)
+		}
 	}
+
+	// A program replaced the consult in its block after the checks: its
+	// process is not the consult's, so nothing is signalled or closed.
+	rep := openConsult(t, e, personal, "replaced")
+	_, rpid := startConsult(t, &e, term, rep, "r")
+	editor := orphan(t)
+	signalled := 0
+	onSignal = func(pid int) error {
+		signalled++
+		if pid != rpid {
+			t.Errorf("signalled pid %d, not the consult's %d", pid, rpid)
+		}
+		return nil
+	}
+	term.mu.Lock()
+	term.fgs[rep.Block] = rex.Process{PID: editor, Name: "vim"}
 	term.mu.Unlock()
-	_, err := e.CloseConsult(ctx, personal, one.Block, true, false)
-	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || slices.Contains(term.closed, one.Block) {
-		t.Fatalf("a block moved during close: %v, closed %v", err, term.closed)
+	if _, err := e.CloseConsult(ctx, personal, rep.Block, true, false); func() bool { c, r := faultOf(err); return c != fault.Conflict || r != "binding_changed" }() {
+		t.Fatalf("a replaced foreground: %v", err)
 	}
-	if r := recordNamed(t, e, c1.Handle); !r.Live() {
-		t.Fatal("a refused close departed the consultant")
+	onSignal = nil
+	if signalled != 0 || syscall.Kill(editor, 0) != nil {
+		t.Fatalf("the replacement was signalled (%d) or died", signalled)
+	}
+
+	// The consult's process exits and its pid is taken by another process
+	// between the checks and the signal: the incarnation check right before
+	// the signal refuses, and nothing is signalled.
+	gone := openConsult(t, e, personal, "reused")
+	_, gpid := startConsult(t, &e, term, gone, "g")
+	prevStrict := startTimeOf
+	startTimeOf = func(pid int) (int64, error) {
+		st, err := prevStrict(pid)
+		if pid == gpid && signalChecks > 0 {
+			return st + 1, err // another process now holds the pid
+		}
+		return st, err
+	}
+	signalChecks = 0
+	hits := 0
+	onSignal = func(int) error { hits++; return nil }
+	signalChecksHook = func() { signalChecks++ }
+	_, err := e.CloseConsult(ctx, personal, gone.Block, true, false)
+	startTimeOf, onSignal, signalChecksHook = prevStrict, nil, nil
+	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || hits != 0 {
+		t.Fatalf("a reused pid: %v, signalled %d", err, hits)
 	}
 
 	// A first adoption racing the close: it is departed with the tab.
@@ -776,8 +876,9 @@ func TestConsultCloseRaces(t *testing.T) {
 	}
 	term.mu.Lock()
 	term.fgs[two.Block] = rex.Process{PID: pid, Name: "claude"}
+	term.mu.Unlock()
 	var adopted core.Handle
-	term.closing = func(string) {
+	onSignal = func(int) error {
 		term.mu.Lock()
 		term.label = core.ConsultantRole + " | x"
 		term.mu.Unlock()
@@ -785,40 +886,37 @@ func TestConsultCloseRaces(t *testing.T) {
 		e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
 		a, err := e.Adopt(ctx, Location{Block: two.Block}, core.Claude, HookInput{SessionID: "c2", AgentPID: pid, Consult: two.Receipt()})
 		e.Ancestors = prev
-		if err != nil {
-			t.Errorf("the racing adoption: %v", err)
-			return
-		}
-		adopted = a.Agent.Handle
 		term.mu.Lock()
 		term.label = ""
 		term.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		adopted = a.Agent.Handle
+		return nil
 	}
-	term.mu.Unlock()
 	if res, err := e.CloseConsult(ctx, personal, two.Block, true, false); err != nil || res.Action != "closed" {
 		t.Fatalf("close racing adoption: %+v %v", res, err)
 	}
+	onSignal = nil
 	if adopted == "" || recordNamed(t, e, adopted).Live() {
 		t.Fatalf("an adoption during close outlived its tab: %q", adopted)
 	}
 
-	// Rex closes the tab, then its reply is lost.
-	three := openConsult(t, e, personal, "three")
-	term.mu.Lock()
-	term.closing = nil
-	term.mu.Unlock()
-	c3, _ := startConsult(t, &e, term, three, "c3")
-	term.mu.Lock()
-	term.closeLost = true
-	term.mu.Unlock()
-	if res, err := e.CloseConsult(ctx, personal, three.Block, true, false); err != nil || res.Action != "closed" {
-		t.Fatalf("a lost close reply: %+v %v", res, err)
+	// A process that ignores the hangup: reported, left running, its
+	// consultant not departed, its block not closed.
+	stub := openConsult(t, e, personal, "stubborn")
+	cs, spid := startConsult(t, &e, term, stub, "st")
+	prevFor, prevSig := consultEndFor, signalProcess
+	consultEndFor = 300 * time.Millisecond
+	signalProcess = func(int, syscall.Signal) error { return nil } // delivered, ignored
+	_, err = e.CloseConsult(ctx, personal, stub.Block, true, false)
+	signalProcess, consultEndFor = prevSig, prevFor
+	if err == nil || !strings.Contains(err.Error(), "did not exit") {
+		t.Fatalf("a stubborn process: %v", err)
 	}
-	term.mu.Lock()
-	term.closeLost = false
-	term.mu.Unlock()
-	if recordNamed(t, e, c3.Handle).Live() {
-		t.Fatal("the consultant outlived its closed tab")
+	if syscall.Kill(spid, 0) != nil || !recordNamed(t, e, cs.Handle).Live() || slices.Contains(term.closed, stub.Block) {
+		t.Fatal("a stubborn consult was ended anyway")
 	}
 
 	// An idle unadopted harness with a draft in its box.
@@ -890,5 +988,24 @@ func TestConsultReplayAndStatus(t *testing.T) {
 	// The real retry finishes it.
 	if r, err := e.CloseConsult(ctx, personal, res.Block, false, false); err != nil || r.Action != "already_closed" || recordNamed(t, e, c.Handle).Live() {
 		t.Fatalf("the retry did not finish the close: %+v %v", r, err)
+	}
+}
+
+// Review S2-5 round 3: one snapshot decides; a harness whose status says
+// working is busy even when its screen shows an empty box.
+func TestConsultBusyByItsOwnSnapshot(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	res := openConsult(t, e, personal, "q")
+	startConsult(t, &e, term, res, "cq")
+	term.mu.Lock()
+	term.states = map[string]rex.Status{res.Block: {State: "working"}}
+	term.mu.Unlock()
+	_, err := e.CloseConsult(ctx, personal, res.Block, false, false)
+	if c, r := faultOf(err); c != fault.Busy || r != "not_at_rest" {
+		t.Fatalf("a working harness with an empty box: %v", err)
+	}
+	if slices.Contains(term.closed, res.Block) {
+		t.Fatal("closed")
 	}
 }
