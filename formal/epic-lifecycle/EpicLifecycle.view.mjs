@@ -28,12 +28,24 @@ function lostClosedLinks(v) {
   return false;
 }
 
+function hasLiveLinkOnClosed(v) {
+  for (const s of Object.keys(v.lcState || {})) {
+    if (v.lcState[s] === "closed" && (v.activeLinks?.[s] || []).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const state = (v) => {
   if (hasDuplicateOpen(v)) {
     return "Duplicate session created for same open op-id";
   }
   if (lostClosedLinks(v)) {
     return "Closed tombstone lost effective Hub links";
+  }
+  if (hasLiveLinkOnClosed(v)) {
+    return "Closed Epic still has active Hub link";
   }
   if (v.hbPanicked || v.hbLostStored) {
     return "Hand-back invariant broken";
@@ -56,7 +68,7 @@ export const state = (v) => {
 };
 
 export const group = (v) => {
-  if (hasDuplicateOpen(v) || lostClosedLinks(v) || v.hbPanicked || v.hbLostStored || v.revivedClosed || v.closeReviveOverlap) {
+  if (hasDuplicateOpen(v) || lostClosedLinks(v) || hasLiveLinkOnClosed(v) || v.hbPanicked || v.hbLostStored || v.revivedClosed || v.closeReviveOverlap) {
     return "Broken";
   }
   if (v.closePC !== "idle") return "Closing";
@@ -90,7 +102,10 @@ export const step = (action, from, to) => {
       return "record partial_start";
     case "OpenAdoptWriteOp":
       return "retry adopts unrecorded session into open op";
+    case "OpenAdoptRecorded":
+      return "retry binds recorded session from policy or lifecycle";
     case "OpenLinkSession":
+    case "ManualLinkSession":
       return "link Epic to Hub";
     case "OpenAdvanceOpOpened":
       return "mark open op opened";

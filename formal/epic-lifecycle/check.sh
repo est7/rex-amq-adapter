@@ -3,16 +3,19 @@ set -euo pipefail
 
 script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 spec="$script_dir/EpicLifecycle.tla"
-cfg="${1:-$script_dir/EpicLifecycle.cfg}"
 
-if [ ! -f "$cfg" ] && [ -f "$script_dir/$cfg" ]; then
-	cfg="$script_dir/$cfg"
+default_cfgs=(
+	"$script_dir/EpicLifecycle.cfg"
+	"$script_dir/EpicLifecycleMultiOpen.cfg"
+	"$script_dir/EpicLifecycleHandBackSeq3.cfg"
+	"$script_dir/EpicLifecycleChart.cfg"
+)
+
+if [ "$#" -gt 0 ]; then
+	cfgs=("$@")
+else
+	cfgs=("${default_cfgs[@]}")
 fi
-if [ ! -f "$cfg" ]; then
-	printf 'error: TLC config not found: %s\n' "$cfg" >&2
-	exit 2
-fi
-cfg="$(cd -P -- "$(dirname -- "$cfg")" && pwd -P)/$(basename -- "$cfg")"
 
 resolve_java() {
 	if [ -n "${JAVA_BIN:-}" ] && [ -x "$JAVA_BIN" ]; then
@@ -80,48 +83,70 @@ jar_path="$(resolve_tla2tools)" || {
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
-cfg_base="$(basename -- "$cfg" .cfg)"
-java_tmp="$tmpdir/tmp_${cfg_base}"
-mkdir -p "$java_tmp"
+run_one() {
+	local raw_cfg="$1"
+	local cfg="$raw_cfg"
+	if [ ! -f "$cfg" ] && [ -f "$script_dir/$cfg" ]; then
+		cfg="$script_dir/$cfg"
+	fi
+	if [ ! -f "$cfg" ]; then
+		printf 'error: TLC config not found: %s\n' "$cfg" >&2
+		exit 2
+	fi
+	cfg="$(cd -P -- "$(dirname -- "$cfg")" && pwd -P)/$(basename -- "$cfg")"
 
-out_file="$tmpdir/tlc.out"
-cp "$spec" "$tmpdir/EpicLifecycle.tla"
-cp "$cfg" "$tmpdir/run.cfg"
+	local cfg_base
+	cfg_base="$(basename -- "$cfg" .cfg)"
+	local run_dir="$tmpdir/run_${cfg_base}"
+	local java_tmp="$run_dir/tmp"
+	mkdir -p "$java_tmp"
 
-# OffHeapDiskFPSet avoids an ArithmeticException in MSBDiskFPSet's fingerprint
-# collision estimate on JetBrains Runtime 21 x86_64 under Rosetta while keeping
-# full TLC safety and deadlock checking identical across all JVMs.
-# -Djava.io.tmpdir isolates each invocation's extracted TLA+ standard modules
-# so concurrent TLC runs never collide in /tmp.
-set +e
-(
-	cd "$tmpdir"
-	"$java_bin" \
-		-XX:+UseParallelGC \
-		-Djava.io.tmpdir="$java_tmp" \
-		-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
-		-cp "$jar_path" \
-		tlc2.TLC \
-		-workers "${TLC_WORKERS:-4}" \
-		-metadir "$tmpdir/meta" \
-		-cleanup \
-		-config "$tmpdir/run.cfg" \
-		"$tmpdir/EpicLifecycle.tla"
-) >"$out_file" 2>&1
-rc=$?
-set -e
+	local out_file="$run_dir/tlc.out"
+	cp "$spec" "$run_dir/EpicLifecycle.tla"
+	cp "$cfg" "$run_dir/run.cfg"
 
-cat "$out_file"
+	printf '=== TLC %s ===\n' "$cfg_base"
 
-if [ "$rc" -ne 0 ]; then
-	exit "$rc"
-fi
+	# OffHeapDiskFPSet avoids an ArithmeticException in MSBDiskFPSet's fingerprint
+	# collision estimate on JetBrains Runtime 21 x86_64 under Rosetta while keeping
+	# full TLC safety and deadlock checking identical across all JVMs.
+	# -Djava.io.tmpdir isolates each invocation's extracted TLA+ standard modules
+	# so concurrent TLC runs never collide in /tmp.
+	set +e
+	(
+		cd "$run_dir"
+		"$java_bin" \
+			-XX:+UseParallelGC \
+			-Djava.io.tmpdir="$java_tmp" \
+			-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
+			-cp "$jar_path" \
+			tlc2.TLC \
+			-workers "${TLC_WORKERS:-4}" \
+			-metadir "$run_dir/meta" \
+			-cleanup \
+			-config "$run_dir/run.cfg" \
+			"$run_dir/EpicLifecycle.tla"
+	) >"$out_file" 2>&1
+	local rc=$?
+	set -e
 
-if grep -Eq '^(Error:|Invariant .* is violated|Temporal properties were violated|Deadlock reached)' "$out_file"; then
-	exit 1
-fi
+	cat "$out_file"
 
-if ! grep -Fq 'Model checking completed. No error has been found.' "$out_file"; then
-	printf 'error: TLC exited 0 without reporting clean completion\n' >&2
-	exit 1
-fi
+	if [ "$rc" -ne 0 ]; then
+		exit "$rc"
+	fi
+
+	if grep -Eq '^(Error:|Invariant .* is violated|Temporal properties were violated|Deadlock reached)' "$out_file"; then
+		exit 1
+	fi
+
+	if ! grep -Fq 'Model checking completed. No error has been found.' "$out_file"; then
+		printf 'error: TLC exited 0 without reporting clean completion for %s\n' "$cfg_base" >&2
+		exit 1
+	fi
+	printf 'PASS: %s\n' "$cfg_base"
+}
+
+for cfg in "${cfgs[@]}"; do
+	run_one "$cfg"
+done

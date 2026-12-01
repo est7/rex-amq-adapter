@@ -1,6 +1,6 @@
 # Findings: Adopt, Lease, and Quarantine Fencing
 
-Sync commit verified: `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`fix/s2-quarantine-fencing`).
+Sync commit verified: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` (`fix/s4-epic-lifecycle-and-link`, unchanged on quarantine/adopt/summon surface since `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`).
 
 ## Finding 1: `quarantineFenced` re-judges with a stale pre-lock `reader` endpoint after an in-place role, lead, or Hub transition
 
