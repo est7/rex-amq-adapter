@@ -46,9 +46,16 @@ func (s Surface) Holds(text string) bool {
 // populate OursInBox.
 func Inspect(kind, vt string, ours ...string) Surface {
 	var s Surface
+	if vt == "" {
+		return s
+	}
+	plain := PlainText(vt)
+	s.SelfDenyingCountdown = selfDenyingCountdownFromPlain(plain)
 	if text, ok := boxText(kind, vt); ok {
 		if text == "" {
-			s.Box = BoxEmpty
+			if !(kind == "claude" && s.SelfDenyingCountdown) {
+				s.Box = BoxEmpty
+			}
 		} else {
 			s.Box = BoxDraft
 			s.boxText = text
@@ -57,13 +64,8 @@ func Inspect(kind, vt string, ours ...string) Surface {
 			}
 		}
 	}
-	if vt == "" {
-		return s
-	}
-	plain := PlainText(vt)
 	if s.Box != BoxEmpty {
 		s.TrustPhrase, _ = trustPhraseFromPlain(plain)
 	}
-	s.SelfDenyingCountdown = selfDenyingCountdownFromPlain(plain)
 	return s
 }

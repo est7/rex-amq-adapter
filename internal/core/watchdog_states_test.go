@@ -32,10 +32,33 @@ func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {
 		"no mail":                     {run("box_not_found", time.Hour), 0, false},
 		"accepted last":               {append(run("box_not_found", time.Hour), Attempt{At: now, Outcome: Outcome{Progress: Accepted}}), 1, false},
 		"work ended, box missing 40s": {append(run(CodeAgentWorking, time.Hour), run("box_not_found", 40*time.Second)...), 1, true},
+		"alternating non-working deferrals for 40s": {[]Attempt{
+			{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
+			{At: now.Add(-20 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "unconfirmed"}},
+			{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
+		}, 1, true},
+		"work ended, alternating non-working deferrals only 15s": {[]Attempt{
+			{At: now.Add(-time.Hour), Outcome: Outcome{Progress: Deferred, Code: CodeAgentWorking}},
+			{At: now.Add(-15 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "not_submitted"}},
+			{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: "unconfirmed"}},
+		}, 1, false},
 	} {
 		if _, _, got := Stuck(tc.history, tc.unread, now); got != tc.want {
 			t.Errorf("%s: stuck %v, want %v", name, got, tc.want)
 		}
+	}
+	// Alternating deferrals report ReportUndelivered (not CodeBoxNotFound), so
+	// a transient box_not_found after draft_in_box never triggers MayMove.
+	mixed := []Attempt{
+		{At: now.Add(-40 * time.Second), Outcome: Outcome{Progress: Deferred, Code: CodeDraftInBox}},
+		{At: now.Add(-5 * time.Second), Outcome: Outcome{Progress: Deferred, Code: CodeBoxNotFound}},
+	}
+	code, since, ok := Stuck(mixed, 1, now)
+	if !ok || code != ReportUndelivered || !since.Equal(now.Add(-40*time.Second)) {
+		t.Fatalf("mixed deferrals: got (%q, %v, %v), want (%q, -40s, true)", code, since, ok, ReportUndelivered)
+	}
+	if MayMove(code, TinyColumns-1, TinyRows-1) {
+		t.Fatal("mixed deferrals ending in a 5s box_not_found must not trigger MayMove")
 	}
 }
 

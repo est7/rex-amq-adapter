@@ -101,6 +101,74 @@ func TestAssessActivity(t *testing.T) {
 		}
 	})
 
+	t.Run("claude self-denying countdown blocks DecideWrite even when OSC is absent, idle, done, or working", func(t *testing.T) {
+		cases := []struct {
+			name string
+			ev   ActivityEvidence
+		}{
+			{
+				name: "OSC absent with BoxMissing",
+				ev:   ActivityEvidence{Surface: &screen.Surface{Box: screen.BoxMissing, SelfDenyingCountdown: true}},
+			},
+			{
+				name: "OSC absent with defensive BoxEmpty",
+				ev:   ActivityEvidence{Surface: &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true}},
+			},
+			{
+				name: "OSC idle with TurnIdle",
+				ev: ActivityEvidence{
+					External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t0},
+					Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t0},
+					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+				},
+			},
+			{
+				name: "OSC done",
+				ev: ActivityEvidence{
+					External: ExternalSignal{Source: SignalRexStatus, State: StateDone, UpdatedAt: t0},
+					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+				},
+			},
+			{
+				name: "OSC working with TurnWorking",
+				ev: ActivityEvidence{
+					External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
+					Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t0},
+					Surface:  &screen.Surface{Box: screen.BoxMissing, SelfDenyingCountdown: true},
+				},
+			},
+			{
+				name: "supervisor at-rest",
+				ev: ActivityEvidence{
+					External: ExternalSignal{Source: SignalSupervisor, State: StateIdle, UpdatedAt: t0},
+					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := AssessActivity(ProfileFor(Claude), tc.ev)
+				au, ok := got.(AwaitingUser)
+				if !ok || !au.SelfDenying {
+					t.Fatalf("AssessActivity = %#v, want AwaitingUser{SelfDenying:true}", got)
+				}
+				if out, writeOK := DecideWrite(got); writeOK || out.Progress != Deferred || out.Code != "agent_blocked" {
+					t.Fatalf("DecideWrite = (%+v, %v), want (deferred/agent_blocked, false)", out, writeOK)
+				}
+			})
+		}
+		// Non-Claude harnesses keep HasSelfDenyingCountdown=false and stay AtPrompt when idle with BoxEmpty.
+		for _, k := range []Kind{Codex, Agy} {
+			got := AssessActivity(ProfileFor(k), ActivityEvidence{
+				External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t0},
+				Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+			})
+			if _, ok := got.(AtPrompt); !ok {
+				t.Errorf("%s: got %#v, want AtPrompt", k, got)
+			}
+		}
+	})
+
 	t.Run("supervisor signal is backed and authoritative", func(t *testing.T) {
 		working := AssessActivity(ProfileFor(Claude), ActivityEvidence{
 			External: ExternalSignal{Source: SignalSupervisor, State: StateWorking, UpdatedAt: t0},

@@ -38,10 +38,8 @@ var trustPhrases = []string{
 // input box is visible and empty is the agent's prompt, and a phrase on it
 // is only transcript text (an agent quoting a dialog).
 func TrustScreen(kind, screen string) (string, bool) {
-	if Check(kind, screen) == Empty {
-		return "", false
-	}
-	return trustPhraseFromPlain(PlainText(screen))
+	p := Inspect(kind, screen).TrustPhrase
+	return p, p != ""
 }
 
 func trustPhraseFromPlain(plain string) (string, bool) {

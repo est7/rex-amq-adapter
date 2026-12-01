@@ -47,8 +47,18 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 		return
 	}
 	for _, r := range recs {
-		// A Stealth agent is not the orchestrator's to supervise.
-		if !r.Live() || !s.holds(r) || core.Stealth(r.Role) {
+		if !r.Live() || !s.holds(r) {
+			continue
+		}
+		if core.Stealth(r.Role) {
+			// A Stealth agent is not the orchestrator's to supervise or move,
+			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
+			// OSC working) still escalates once per episode to the user's desktop.
+			if !r.Kind.InProcess() {
+				if err := e.watchStuckDelivery(ctx, orch, r, e.Paths.Root()); err != nil {
+					e.wdLog(orch, r, "error", "", err.Error())
+				}
+			}
 			continue
 		}
 		if !r.Kind.InProcess() {
@@ -603,4 +613,187 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 	if step == "error" {
 		fmt.Fprintf(Diagnostics, "watchdog %s: %s\n", rec.Handle, detail)
 	}
+}
+
+// checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so Stealth
+// roles (narrator, personal) and handles in sessions without a live lead never
+// starve silently under frozen OSC working or repeated delivery deferrals.
+func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
+	if ctx.Err() != nil {
+		return
+	}
+	if o.Progress == core.Failed || (o.Progress == core.Deferred && o.Code == core.CodeAgentWorking) {
+		return
+	}
+	rec, ok, err := e.agentOf(r.Handle)
+	if err != nil || !ok || !e.shouldEscalateFromInject(rec) {
+		return
+	}
+	if o.Progress == core.Accepted {
+		_ = e.clearStuckDeliveryEpisode(ctx, agent{}, rec)
+		return
+	}
+	root := r.Root
+	if root == "" {
+		root = e.Paths.Root()
+	}
+	_ = e.watchStuckDelivery(ctx, agent{}, rec, root)
+}
+
+// shouldEscalateFromInject reports whether rec relies on desktop stuck-delivery
+// escalation instead of a live session lead's watchPeer loop: all Stealth roles
+// (narrator, personal) plus any handle whose session has no live lead.
+func (e Env) shouldEscalateFromInject(rec agent) bool {
+	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
+		return false
+	}
+	if core.Stealth(rec.Role) {
+		return true
+	}
+	if !placed(rec) {
+		return true
+	}
+	recs, err := e.agents()
+	if err != nil {
+		return false
+	}
+	rule, err := e.leadRuleOf(rec.Endpoint().Session(), recs)
+	if err != nil {
+		return false
+	}
+	for _, r := range recs {
+		if r.Live() && r.Server == rec.Server && r.SessionID == rec.SessionID && rule.holds(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// watchStuckDelivery escalates undelivered mail stuck for core.StuckFor on
+// Stealth roles (narrator, personal) and unsupervised handles. It never moves
+// panes or sends worker/orchestrator mail; it deduplicates once per report code
+// per episode under leaf LockHealth and alerts the user's desktop.
+func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string) error {
+	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
+		return nil
+	}
+	unread, err := amq.Unread(root, string(rec.Handle))
+	if err != nil {
+		return err
+	}
+	history, err := e.Store.InjectHistory(rec.Handle)
+	if err != nil {
+		return err
+	}
+	if len(unread) == 0 || core.Delivered(history) {
+		return e.clearStuckDeliveryEpisode(ctx, orch, rec)
+	}
+	code, since, stuck := core.Stuck(history, len(unread), e.Now())
+	if !stuck {
+		return nil
+	}
+	// Do not spam a human desktop alert while Claude Code's unattended
+	// permission countdown is actively counting down to self-deny.
+	if code == "agent_blocked" && core.ProfileFor(rec.Kind).HasSelfDenyingCountdown {
+		on := e
+		if e.RexOn != nil && rec.Server != "" {
+			on.Rex = e.RexOn(rec.Server)
+		}
+		if on.Rex != nil {
+			if snap, err := on.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: FullScreen}); err == nil {
+				if awaiting, ok := snap.Activity.(core.AwaitingUser); ok && awaiting.SelfDenying {
+					return nil
+				}
+			}
+		}
+	}
+	reportCode := stuckReportCode(code)
+	epID, notify, err := e.recordStuckDeliveryReport(ctx, rec, reportCode)
+	if err != nil || !notify {
+		return err
+	}
+	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
+	e.desktop("rex-amq-adapter", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
+	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
+	return nil
+}
+
+// recordStuckDeliveryReport records reportCode on rec's stuck-delivery episode
+// under leaf LockHealth (no Rex or desktop I/O under the lock). It returns
+// notify=true only when this call transitioned reportCode from unreported to
+// reported and persisted the episode.
+func (e Env) recordStuckDeliveryReport(ctx context.Context, rec agent, reportCode string) (epID string, notify bool, err error) {
+	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
+	if err != nil {
+		return "", false, err
+	}
+	defer unlock()
+	ep, open, err := e.Store.Episode(rec.BlockID)
+	if err != nil {
+		return "", false, err
+	}
+	now := e.Now()
+	if !open || !ep.Of(rec.Handle, rec.pid()) {
+		if open && ep.Placement == core.Detached {
+			return "", false, nil
+		}
+		ep = core.Episode{
+			ID:        fmt.Sprintf("%s-%d", rec.Handle, now.Unix()),
+			Handle:    rec.Handle,
+			Block:     rec.BlockID,
+			PID:       rec.pid(),
+			Session:   rec.SessionID,
+			StartedAt: now,
+			Reported:  map[string]time.Time{},
+		}
+	}
+	if ep.Reported == nil {
+		ep.Reported = map[string]time.Time{}
+	}
+	if !ep.Reported[reportCode].IsZero() {
+		return ep.ID, false, nil
+	}
+	ep.Reported[reportCode] = now
+	if err := e.Store.PutEpisode(ep); err != nil {
+		return "", false, err
+	}
+	return ep.ID, true, nil
+}
+
+// clearStuckDeliveryEpisode ends rec's non-detached stuck-delivery episode once
+// unread mail drains or delivers, so a future stall reports cleanly.
+func (e Env) clearStuckDeliveryEpisode(ctx context.Context, orch agent, rec agent) error {
+	ep, open, err := e.Store.Episode(rec.BlockID)
+	if err != nil || !open || !ep.Of(rec.Handle, rec.pid()) || ep.Placement != core.InWindow {
+		return err
+	}
+	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	ep, open, err = e.Store.Episode(rec.BlockID)
+	if err != nil || !open || !ep.Of(rec.Handle, rec.pid()) || ep.Placement != core.InWindow {
+		return err
+	}
+	e.wdLog(orch, rec, "episode-end", ep.ID, "mail delivered")
+	return e.Store.ClearEpisode(rec.BlockID)
+}
+
+func stuckReportCode(code string) string {
+	switch code {
+	case core.CodeDraftInBox:
+		return core.ReportDraft
+	case core.CodeBoxNotFound:
+		return core.ReportBoxNotFound
+	default:
+		return core.ReportUndelivered
+	}
+}
+
+func roleLabel(role string) string {
+	if role == "" {
+		return "unsupervised"
+	}
+	return role
 }
