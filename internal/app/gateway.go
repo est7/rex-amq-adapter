@@ -174,24 +174,33 @@ func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq
 		_ = e.Store.DropQuarantineReason(rec.Handle, id)
 		return false, errReaderMoved
 	}
+	liveReader, err := e.gatewayEndpoint(now)
+	if err != nil {
+		return false, err
+	}
+	updated := liveReader != q.To
+	q.To = liveReader
 	if d.Reason != core.ReasonUnreadableHeader {
 		links, err := e.Store.Links()
 		if err != nil {
 			return false, err
 		}
-		again, now, err := e.judge(reader, hdr, links)
+		again, liveFrom, err := e.judge(liveReader, hdr, links)
 		if err != nil {
 			return false, err
 		}
 		if again.Allow {
 			return false, e.Store.DropQuarantineReason(rec.Handle, id)
 		}
-		if again != d || now != from {
-			// What decided changed meanwhile: the reason says what did.
-			q.Decision, q.From = again, now
-			if err := e.Store.PrepareQuarantine(q); err != nil {
-				return false, err
-			}
+		if again != d || liveFrom != from {
+			q.Decision, q.From = again, liveFrom
+			updated = true
+		}
+	}
+	if updated {
+		// What decided changed meanwhile: the reason says what did.
+		if err := e.Store.PrepareQuarantine(q); err != nil {
+			return false, err
 		}
 	}
 	if _, err := e.Store.MoveToQuarantine(filepath.Join(amq.Inbox(root, h), id+".md"), q); err != nil {
