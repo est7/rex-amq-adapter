@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+script_dir="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 spec="$script_dir/EpicLifecycle.tla"
 cfg="${1:-$script_dir/EpicLifecycle.cfg}"
 
@@ -12,7 +12,7 @@ if [ ! -f "$cfg" ]; then
 	printf 'error: TLC config not found: %s\n' "$cfg" >&2
 	exit 2
 fi
-cfg="$(cd -- "$(dirname -- "$cfg")" && pwd)/$(basename -- "$cfg")"
+cfg="$(cd -P -- "$(dirname -- "$cfg")" && pwd -P)/$(basename -- "$cfg")"
 
 resolve_java() {
 	if [ -n "${JAVA_BIN:-}" ] && [ -x "$JAVA_BIN" ]; then
@@ -81,21 +81,26 @@ tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 out_file="$tmpdir/tlc.out"
+cp "$spec" "$tmpdir/EpicLifecycle.tla"
+cp "$cfg" "$tmpdir/run.cfg"
 
 # OffHeapDiskFPSet avoids an ArithmeticException in MSBDiskFPSet's fingerprint
 # collision estimate on JetBrains Runtime 21 x86_64 under Rosetta while keeping
 # full TLC safety and deadlock checking identical across all JVMs.
 set +e
-"$java_bin" \
-	-XX:+UseParallelGC \
-	-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
-	-cp "$jar_path" \
-	tlc2.TLC \
-	-workers 1 \
-	-metadir "$tmpdir/meta" \
-	-cleanup \
-	-config "$cfg" \
-	"$spec" >"$out_file" 2>&1
+(
+	cd "$tmpdir"
+	"$java_bin" \
+		-XX:+UseParallelGC \
+		-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet \
+		-cp "$jar_path" \
+		tlc2.TLC \
+		-workers "${TLC_WORKERS:-4}" \
+		-metadir "$tmpdir/meta" \
+		-cleanup \
+		-config "$tmpdir/run.cfg" \
+		"$tmpdir/EpicLifecycle.tla"
+) >"$out_file" 2>&1
 rc=$?
 set -e
 

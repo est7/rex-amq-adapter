@@ -1,6 +1,6 @@
 # Formal Verification Findings — Epic Lifecycle (`main@f7382c1505acc9a7f3ee5de73959371fe91d3a10`)
 
-TLC model checking of `formal/epic-lifecycle/EpicLifecycle.tla` (`EpicLifecycle.cfg`, 35,597 reachable states) uncovered **two genuine product bugs** in the Epic lifecycle implementation at commit `f7382c1505acc9a7f3ee5de73959371fe91d3a10`. Both counterexamples were replayed step-by-step against the real Go code in `internal/app` and reproduced verbatim.
+TLC model checking of `formal/epic-lifecycle/EpicLifecycle.tla` (`EpicLifecycle.cfg`, 273,168 reachable states on the clean invariants) uncovered **two genuine product bugs** in the Epic lifecycle implementation at commit `f7382c1505acc9a7f3ee5de73959371fe91d3a10`. Both counterexamples were replayed step-by-step against the real Go code in `internal/app` and reproduced verbatim.
 
 Per verification-only scope (`Findings stay findings`), neither property was weakened and no production `.go` file was patched.
 
@@ -81,13 +81,24 @@ REPRODUCED FINDING 2: closed tombstone has state=closed ClosedLinks=[] (lost eff
 
 ## Verified Clean Properties (No Violation Found)
 
-Across `EpicLifecycle.cfg` (35,597 distinct states), `EpicLifecycleMultiOpen.cfg` (680,919 distinct states, 2 competing open ops + stranger sessions), and `MaxSeq = 3` with 2 hand-back op-ids (41,437 distinct states), TLC verified that all of the following hold without violation:
+Every bound below has a checked-in TLC configuration under `formal/epic-lifecycle/` and a matching archived complete TLC run (0 states left on queue, exit 0) in the Slice 4 run directory:
 
-1. **`MonotonicAndClosedIrreversible`**: `lcState` rank never decreases (`partial_start(1) < opened(2) < hand_back(3) < closed(4)`), and once `closed` it stays `closed` forever.
+| Checked-in Config | Exact Command | Invariants Checked | Distinct States | States Generated | Depth | Result |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `EpicLifecycleCleanInvariants.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleCleanInvariants.cfg` | 4 clean invariants + `NoDeadlock` (default bound: `MaxSeq=2`, 2 digests, 2 sessions, 1 link, unkeyed close) | 273,168 | 811,998 | 36 | Pass (1s) |
+| `EpicLifecycleMultiOpenCleanInvariants.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleMultiOpenCleanInvariants.cfg` | 4 clean invariants + `NoDeadlock` (2 competing open ops `o1`/`o2`, stranger sessions `AllowStranger=TRUE`, unkeyed close) | 3,703,751 | 10,505,418 | 41 | Pass (11s) |
+| `EpicLifecycleHandBackSeq3.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg` | All 6 invariants + `NoDeadlock` (`MaxSeq=3`, 2 hand-back op-ids `h1`/`h2`, 2 digests, 1 session, 1 link, keyed close) | 109,074 | 347,327 | 24 | Pass (1s) |
+| `EpicLifecycleChart.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleChart.cfg` | All 6 invariants + `NoDeadlock` (compact single-session chart model) | 428 | 1,086 | 15 | Pass (<1s) |
+
+(`EpicLifecycle.cfg` and `EpicLifecycleMultiOpen.cfg` include all 6 invariants on the full bounds and intentionally stop with exit 12 on the two open findings above; `EpicLifecycleCleanInvariants.cfg` and `EpicLifecycleMultiOpenCleanInvariants.cfg` omit `AtMostOneSessionPerOpenOp` and `ClosedLinksPreserved` solely to verify the remaining 4 invariants and deadlock exhaustively until the two product bugs above are fixed.)
+
+Across all checked-in bounds above, TLC verified that all of the following hold without violation:
+
+1. **`MonotonicAndClosedIrreversible`**: `lcState` rank never decreases (`partial_start(1) < opened(2) < hand_back(3) < closed(4)`), including when a first hand-back seeds `lifecycle.json` from absence ahead of `adoptCreated` or `advanceEpic`, and once `closed` it stays `closed` forever.
 2. **`CloseOpImpliesClosedTombstone`**: `advanceEpic(EpicClosed)` persists `lifecycle.json` before marking the close op `closed`, so `replayClose` never returns early ahead of a durable tombstone.
-3. **`HandBackSafety`**: `NoteHandBack` never panics on a `Seq -> Digest` conflict, every `Seq` keeps its digest forever, every hand-back `--op-id` binds to a single `Seq`, and `recordHandBack` never overwrites an unbackfilled `hand-back.json`.
+3. **`HandBackSafety`**: `NoteHandBack` never panics on a `Seq -> Digest` conflict, every `Seq` keeps its digest forever, every hand-back `--op-id` binds to a single `Seq`, and `recordHandBack` never overwrites an unbackfilled `hand-back.json` — including first hand-back on an eligible live-lead / legacy Epic with no `lifecycle.json`.
 4. **`CloseReviveMutualExclusion`**: `LockEpicLifecycle` + `Rex.InspectSession` keep Close and Revive mutually exclusive and prevent Revive from launching agents into a closed or killed session.
-5. **Static Flock Lock-Order DAG (`TestFlockLockOrderAcyclic`)**: All 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 lock domains and 31 extracted interprocedural lock-order edges form a strict DAG with zero cycles.
+5. **Static Flock Lock-Order DAG (`TestFlockLockOrderAcyclic`)**: All 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 lock domains and 31 extracted interprocedural lock-order edges form a strict DAG with zero cycles, zero escaped `fsutil.Flock*` function-value references, and zero unresolved indirect `func()`-returning lock calls.
 
 ## Adjacent Observation (Outside the 4 Primary Properties)
 

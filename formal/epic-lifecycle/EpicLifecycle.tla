@@ -80,7 +80,7 @@ VARIABLES
     \* epicLock = "free" | "open" | "handback" | "close" | "revive"
     epicLock,
     \* In-flight OpenEpicFor state while holding or resuming across lock:
-    openPC,          \* "idle" | "creating" | "created_unpolicied" | "policied" | "op_written" | "awaiting"
+    openPC,          \* "idle" | "creating" | "created_unpolicied" | "policied" | "op_written" | "opened_op_written"
     openCurOp,       \* OpenOps \cup {NONE}
     openCurSess,     \* Sessions \cup {NONE}
     \* In-flight CloseEpicFor state while holding epicLock = "close":
@@ -395,11 +395,11 @@ OpenRecordOpPartial ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-\* OpenCrashAfterOpWrite: crash between PutEpicOp(partial_start) and
-\* PutEpicLifecycle(partial_start) (epic_lifecycle.go:198-202).
+\* OpenCrashAfterOpWrite: crash between PutEpicOp(partial_start|opened) and
+\* PutEpicLifecycle(partial_start|opened) (epic_lifecycle.go:198-202).
 OpenCrashAfterOpWrite ==
     /\ epicLock = "open"
-    /\ openPC = "op_written"
+    /\ openPC \in {"op_written", "opened_op_written"}
     /\ epicLock' = "free"
     /\ openPC' = "idle"
     /\ openCurOp' = NONE
@@ -417,7 +417,7 @@ OpenCrashAfterOpWrite ==
 
 \* OpenRecordLCPartialAndUnlock: advanceEpic writes PutEpicLifecycle(partial_start),
 \* releases LockEpicLifecycle, and moves to post-lock linking/awaiting.
-\* Maps to epic_lifecycle.go:160-203 + epic.go:491-493.
+\* Maps to epic_lifecycle.go:160-203 + epic.go:491-493 + adoptCreated:375.
 OpenRecordLCPartialAndUnlock ==
     /\ epicLock = "open"
     /\ openPC = "op_written"
@@ -443,11 +443,13 @@ OpenRecordLCPartialAndUnlock ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-\* OpenAdoptCreated: retry of an EpicCreating open op reconciles the unique
-\* unambiguous fresh Epic session found in Rex, writes EpicPartialStart to
-\* op & lifecycle, and releases LockEpicLifecycle.
-\* Maps to epic.go:396-408 + epic_lifecycle.go:307-379.
-OpenAdoptCreated(op) ==
+\* OpenAdoptWriteOp: retry of an EpicCreating open op acquires LockEpicLifecycle,
+\* reconciles the unique unambiguous fresh Epic session found in Rex, and writes
+\* PutEpicOp(EpicPartialStart, SessionID) FIRST (epic_lifecycle.go:197-201, 375).
+\* Reuses openPC = "op_written" so OpenCrashAfterOpWrite and
+\* OpenRecordLCPartialAndUnlock model the separate PutEpicLifecycle write and
+\* intervening crash window identically to initial OpenRecordOpPartial (S4-5).
+OpenAdoptWriteOp(op) ==
     /\ epicLock = "free"
     /\ openPC = "idle"
     /\ openOpState[op] = "creating"
@@ -455,34 +457,28 @@ OpenAdoptCreated(op) ==
     /\ LET fresh == AdoptFresh(op)
        IN /\ Cardinality(fresh) = 1
           /\ LET s == CHOOSE x \in fresh : TRUE
-                 newSt == AdvanceLC(lcState[s], "partial_start")
              IN /\ ~AdoptAmbiguous(op, s)
                 /\ sessionIsEpic[s]
+                /\ epicLock' = "open"
+                /\ openPC' = "op_written"
+                /\ openCurOp' = op
+                /\ openCurSess' = s
                 /\ openOpState' = [openOpState EXCEPT ![op] = AdvanceOpenOp(@, "partial_start")]
                 /\ openOpSess' = [openOpSess EXCEPT ![op] = s]
                 /\ openOpPrior' = [openOpPrior EXCEPT ![op] = {}]
-                /\ lcExists' = [lcExists EXCEPT ![s] = TRUE]
-                /\ lcState' = [lcState EXCEPT ![s] = newSt]
-                /\ lcOpenOp' = [lcOpenOp EXCEPT ![s] = IF @ = NONE THEN op ELSE @]
-                /\ lcOpenedAt' = [lcOpenedAt EXCEPT ![s] = TRUE]
-                /\ maxLCRankSeen' = [maxLCRankSeen EXCEPT ![s] = IF LCRank(newSt) > @ THEN LCRank(newSt) ELSE @]
     /\ UNCHANGED <<
-        epicLock, openPC, openCurOp, openCurSess,
         closePC, closeCurOp, closeCurSess, closeSnapLinks,
         revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
         rexSessions, everAllocated, sessionIsEpic, epicPolicy, activeLinks,
-        lcClosedLinks, lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
+        lcExists, lcState, lcOpenOp, lcOpenedAt, lcClosedLinks,
+        lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
         closeOpState, closeOpSess, closeOpLinks,
-        createdByOp, everClosed, everSeqDigest, everHBOpSeq,
+        createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-\* OpenLinkAndAdvanceOpened: post-lock linkEpic + awaitEpicAgents +
-\* lockedAdvanceEpic(EpicOpened) (or reconcileOpen on a recorded non-closed op).
-\* Note: link only attaches while session is still live in Rex and not closed
-\* (for personal link via InspectSession) and AdvanceLC is monotonic so a
-\* concurrent HandBack or Close never regresses lcState.
-\* Maps to epic.go:507-517, epic_lifecycle.go:227-275.
+\* OpenLinkSession: post-lock linkEpic attaches a Hub/personal link while the
+\* session is live in Rex and not closed. Maps to epic.go:507, epic_lifecycle.go:261.
 OpenLinkSession(op, l) ==
     /\ epicLock = "free"
     /\ openOpSess[op] # NONE
@@ -503,18 +499,75 @@ OpenLinkSession(op, l) ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-OpenAdvanceOpened(op) ==
+\* OpenAdvanceOpOpened: post-lock lockedAdvanceEpic(EpicOpened) acquires
+\* LockEpicLifecycle and writes PutEpicOp(EpicOpened) FIRST before writing
+\* PutEpicLifecycle(EpicOpened) (epic.go:515, epic_lifecycle.go:197-202, 269) (S4-5).
+OpenAdvanceOpOpened(op) ==
     /\ epicLock = "free"
+    /\ openPC = "idle"
     /\ openOpSess[op] # NONE
-    /\ LET s == openOpSess[op]
+    /\ openOpState[op] # "opened"
+    /\ epicLock' = "open"
+    /\ openPC' = "opened_op_written"
+    /\ openCurOp' = op
+    /\ openCurSess' = openOpSess[op]
+    /\ openOpState' = [openOpState EXCEPT ![op] = AdvanceOpenOp(@, "opened")]
+    /\ UNCHANGED <<
+        closePC, closeCurOp, closeCurSess, closeSnapLinks,
+        revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
+        rexSessions, everAllocated, sessionIsEpic, epicPolicy, activeLinks,
+        lcExists, lcState, lcOpenOp, lcOpenedAt, lcClosedLinks,
+        lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
+        openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
+        createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
+        hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
+       >>
+
+\* OpenRecordLCOpenedAndUnlock: second durable write of lockedAdvanceEpic(EpicOpened):
+\* persists PutEpicLifecycle(AdvanceLC(lcState[s], "opened")) and releases lock.
+\* Maps to epic_lifecycle.go:202.
+OpenRecordLCOpenedAndUnlock ==
+    /\ epicLock = "open"
+    /\ openPC = "opened_op_written"
+    /\ LET op == openCurOp
+           s  == openCurSess
            newSt == AdvanceLC(lcState[s], "opened")
-           newOpSt == AdvanceOpenOp(openOpState[op], "opened")
-       IN /\ (newSt # lcState[s] \/ newOpSt # openOpState[op] \/ ~lcExists[s])
+       IN /\ lcExists' = [lcExists EXCEPT ![s] = TRUE]
+          /\ lcState' = [lcState EXCEPT ![s] = newSt]
+          /\ lcOpenOp' = [lcOpenOp EXCEPT ![s] = IF @ = NONE THEN op ELSE @]
+          /\ lcOpenedAt' = [lcOpenedAt EXCEPT ![s] = TRUE]
+          /\ maxLCRankSeen' = [maxLCRankSeen EXCEPT ![s] = IF LCRank(newSt) > @ THEN LCRank(newSt) ELSE @]
+          /\ epicLock' = "free"
+          /\ openPC' = "idle"
+          /\ openCurOp' = NONE
+          /\ openCurSess' = NONE
+    /\ UNCHANGED <<
+        closePC, closeCurOp, closeCurSess, closeSnapLinks,
+        revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
+        rexSessions, everAllocated, sessionIsEpic, epicPolicy, activeLinks,
+        lcClosedLinks, lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
+        openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
+        createdByOp, everClosed, everSeqDigest, everHBOpSeq,
+        hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
+       >>
+
+\* OpenRecordLCRetry: retry of lockedAdvanceEpic(partial_start | opened) after a
+\* crash between PutEpicOp and PutEpicLifecycle: op.Advance(target) returns false
+\* because op is already at target, so advanceEpic executes PutEpicLifecycle
+\* directly under LockEpicLifecycle (epic_lifecycle.go:197-202, 265-269).
+OpenRecordLCRetry(op) ==
+    /\ epicLock = "free"
+    /\ openPC = "idle"
+    /\ openOpSess[op] # NONE
+    /\ openOpState[op] \in {"partial_start", "opened"}
+    /\ LET s == openOpSess[op]
+           target == openOpState[op]
+           newSt == AdvanceLC(lcState[s], target)
+       IN /\ (~lcExists[s] \/ newSt # lcState[s])
           /\ lcExists' = [lcExists EXCEPT ![s] = TRUE]
           /\ lcState' = [lcState EXCEPT ![s] = newSt]
           /\ lcOpenOp' = [lcOpenOp EXCEPT ![s] = IF @ = NONE THEN op ELSE @]
           /\ lcOpenedAt' = [lcOpenedAt EXCEPT ![s] = TRUE]
-          /\ openOpState' = [openOpState EXCEPT ![op] = newOpSt]
           /\ maxLCRankSeen' = [maxLCRankSeen EXCEPT ![s] = IF LCRank(newSt) > @ THEN LCRank(newSt) ELSE @]
     /\ UNCHANGED <<
         epicLock, openPC, openCurOp, openCurSess,
@@ -522,7 +575,7 @@ OpenAdvanceOpened(op) ==
         revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
         rexSessions, everAllocated, sessionIsEpic, epicPolicy, activeLinks,
         lcClosedLinks, lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
-        openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
+        openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
         createdByOp, everClosed, everSeqDigest, everHBOpSeq,
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
@@ -618,11 +671,13 @@ HandBackBackfill ==
 
 \* HandBackFirstStore: !hasLatest (lifecycle lists no hand-backs yet) and no
 \* unbackfilled storedHB: writes hand-back.json at Seq 1 FIRST (handback.go:165-171).
+\* Admits eligible live-lead / legacy Epics even when lifecycle.json is absent
+\* (handback.go:118-120 seeds lifecycle from absence after storing Seq 1) (S4-4).
 HandBackFirstStore(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
     /\ PrimarySession \in everAllocated
-    /\ lcExists[PrimarySession]
+    /\ sessionIsEpic[PrimarySession]
     /\ LatestHBSeq = 0
     /\ storedHBSeq = 0
     /\ epicLock' = "handback"
@@ -1110,9 +1165,11 @@ Next ==
     \/ OpenRecordOpPartial
     \/ OpenCrashAfterOpWrite
     \/ OpenRecordLCPartialAndUnlock
-    \/ \E op \in OpenOps : OpenAdoptCreated(op)
+    \/ \E op \in OpenOps : OpenAdoptWriteOp(op)
     \/ \E op \in OpenOps, l \in Links : OpenLinkSession(op, l)
-    \/ \E op \in OpenOps : OpenAdvanceOpened(op)
+    \/ \E op \in OpenOps : OpenAdvanceOpOpened(op)
+    \/ OpenRecordLCOpenedAndUnlock
+    \/ \E op \in OpenOps : OpenRecordLCRetry(op)
     \/ \E isEpic \in {TRUE, FALSE} : StrangerCreate(isEpic)
     \/ \E s \in Sessions : StrangerClose(s)
     \/ HandBackBackfill

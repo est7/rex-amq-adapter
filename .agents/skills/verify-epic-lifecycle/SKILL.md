@@ -26,7 +26,7 @@ This project-local verification skill guards two high-cost concurrency and crash
   - `internal/app/close.go`: `CloseEpicFor`, `closeEpic`, `closeTarget`, `closedAlready`, `replayClose`
   - `internal/app/revive.go`: `ReviveEpic`, `launchRevived`, `dropPendingRevives`
 - **Covered lock-order surface**:
-  - Every non-test `.go` file under `cmd/` and `internal/`, including all 20 production `fsutil.Flock` / `fsutil.FlockShared` / `fsutil.FlockDir` call sites across 19 logical lock domains (and a guard rejecting direct `syscall.Flock` / `unix.Flock` outside `internal/fsutil`).
+  - Every non-test `.go` file under `cmd/` and `internal/`, including all 20 production `fsutil.Flock` / `fsutil.FlockShared` / `fsutil.FlockDir` call sites across 19 logical lock domains (plus guards rejecting direct `syscall.Flock` / `unix.Flock` outside `internal/fsutil`, escaped `fsutil.Flock*` function-value aliases across typed and build-tagged files, and unresolved indirect calls returning `func()`).
 
 Before relying on a pass, check whether covered files changed since the sync commit:
 
@@ -71,11 +71,14 @@ See `formal/epic-lifecycle/FINDINGS.md` for full shortest counterexamples, `file
 ./formal/epic-lifecycle/check.sh
 ```
 
-Additional configs sharing `formal/epic-lifecycle/EpicLifecycle.tla`:
+Additional checked-in configs sharing `formal/epic-lifecycle/EpicLifecycle.tla`:
 
-- `formal/epic-lifecycle/EpicLifecycle.cfg` (default): 35,597 distinct states (~1s); checks Open + `--op-id`, HandBack (`MaxSeq = 2`, 2 digests, backfill & crash recovery), Revive, and Close (`--op-id` + unkeyed) together.
-- `formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg`: 2 competing open `--op-id`s + unrelated stranger Rex sessions (`adoptCreated` ambiguity and refusal to guess).
-- `formal/epic-lifecycle/EpicLifecycleChart.cfg`: compact 202-state single-session model suited for drawing the full lifecycle statechart.
+- `formal/epic-lifecycle/EpicLifecycle.cfg` (default): checks all 6 invariants over Open + `--op-id` (with separate `PutEpicOp` and `PutEpicLifecycle` writes and crash windows for initial `partial_start`, `adoptCreated`, and final `opened` advancement), HandBack (`MaxSeq = 2`, 2 digests, absent-lifecycle first report, backfill & crash recovery), Revive, and Close (`--op-id` + unkeyed). Stops at Finding 1 (`AtMostOneSessionPerOpenOp`).
+- `formal/epic-lifecycle/EpicLifecycleCleanInvariants.cfg`: same constants as `EpicLifecycle.cfg`, checking the 4 clean invariants + deadlock exhaustively (273,168 distinct states, ~1s).
+- `formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg`: all 6 invariants on 2 competing open `--op-id`s + unrelated stranger Rex sessions (`adoptCreated` ambiguity and refusal to guess). Stops at Finding 1.
+- `formal/epic-lifecycle/EpicLifecycleMultiOpenCleanInvariants.cfg`: same MultiOpen + Stranger constants, checking the 4 clean invariants + deadlock exhaustively (3,703,751 distinct states, ~11s).
+- `formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg`: all 6 invariants + deadlock on deeper hand-back numbering (`MaxSeq = 3`, 2 hand-back op-ids, 2 digests, single session, keyed close; 109,074 distinct states, ~1s).
+- `formal/epic-lifecycle/EpicLifecycleChart.cfg`: compact 428-state single-session model checking all 6 invariants + deadlock, sized for drawing the full lifecycle statechart.
 
 Read every TLC result with `/statechart`. When an invariant breaks, `/statechart` reports its shortest bug path in plain words (using `formal/epic-lifecycle/EpicLifecycle.view.mjs`). When all invariants pass within its state budget, `/statechart` draws the Mermaid statechart showing how the Epic moves between states.
 
@@ -85,7 +88,7 @@ Read every TLC result with `/statechart`. When an invariant breaks, `/statechart
 go test -race -v ./internal/app -run TestFlockLockOrderAcyclic
 ```
 
-This scans all production `.go` packages under `cmd/` and `internal/`, asserts every `fsutil.Flock*` call site is registered in `knownFlockSites` in `internal/app/lock_order_test.go`, verifies zero direct `syscall.Flock` / `unix.Flock` bypasses, extracts all interprocedural `L_outer → L_inner` edges (including interface dispatch, closures, multi-hop callbacks, loops, and LIFO defers), asserts strict DAG acyclicity, and runs 7 synthetic negative-control and precision subtests.
+This scans all production `.go` packages under `cmd/` and `internal/`, asserts every `fsutil.Flock*` call site is registered in `knownFlockSites` in `internal/app/lock_order_test.go`, verifies zero direct `syscall.Flock` / `unix.Flock` bypasses, rejects escaped `fsutil.Flock*` function-value references (in both typed packages and build-tagged disk files) and unresolved indirect `func()`-returning lock calls, extracts all interprocedural `L_outer → L_inner` edges (including return-expression lock acquisitions under live locks, interface and local-alias lock returners, separate callee acquisition effects vs. caller unlock ownership, multi-hop callbacks, loops, and registration-time `defer` capture with Go closure capture semantics), asserts strict DAG acyclicity, and runs 20 synthetic negative-control and precision cases across 10 subtest groups.
 
 ## Scope, Bounds, and Out of Scope
 

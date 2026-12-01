@@ -88,12 +88,15 @@ export const step = (action, from, to) => {
       return "crash before writing lifecycle.json";
     case "OpenRecordLCPartialAndUnlock":
       return "record partial_start";
-    case "OpenAdoptCreated":
-      return "retry adopts unrecorded session";
+    case "OpenAdoptWriteOp":
+      return "retry adopts unrecorded session into open op";
     case "OpenLinkSession":
       return "link Epic to Hub";
-    case "OpenAdvanceOpened":
-      return "both agents adopted";
+    case "OpenAdvanceOpOpened":
+      return "mark open op opened";
+    case "OpenRecordLCOpenedAndUnlock":
+    case "OpenRecordLCRetry":
+      return "record lifecycle state on retry/unlock";
     case "StrangerCreate":
       return "unrelated Rex session appears";
     case "StrangerClose":
