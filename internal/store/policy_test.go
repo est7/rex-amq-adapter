@@ -74,3 +74,29 @@ func TestSessionPolicyReadsALegacyEpicPolicy(t *testing.T) {
 		t.Errorf("an unknown kind read as ok=%v err=%v", ok, err)
 	}
 }
+
+func TestSessionPoliciesListsRecordedAndPreservesOpenOpID(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	if ps, err := s.SessionPolicies(); err != nil || len(ps) != 0 {
+		t.Fatalf("empty store policies: %+v err=%v", ps, err)
+	}
+	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	b := SessionPolicy{Kind: PolicyEpic, SessionID: "session:b", Server: "unix:///s.sock", OpenOpID: "op-b", Unattended: true, CreatedAt: at}
+	a := SessionPolicy{Kind: PolicyHub, SessionID: "session:a", Server: "unix:///s.sock", HubKey: "unix:///s.sock|/me", CreatedAt: at}
+	if err := s.PutSessionPolicy(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSessionPolicy(a); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := s.SessionPolicies()
+	if err != nil || len(ps) != 2 || ps[0] != a || ps[1] != b {
+		t.Fatalf("SessionPolicies = %+v err=%v, want [%+v %+v]", ps, err, a, b)
+	}
+	if err := os.WriteFile(s.P.policyPath("session:b"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SessionPolicies(); err == nil {
+		t.Error("corrupt policy.json was silently skipped by SessionPolicies")
+	}
+}

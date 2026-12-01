@@ -681,22 +681,23 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Block PutEpicLifecycle by placing a directory at lifecycle.json;
-	// EpicLifecycle returns an error if read fails, so inject the directory via
-	// KillSession hook right after EpicLifecycle's initial read and before DeleteLink/advanceEpic.
+	// Block advanceEpic(EpicClosed)'s lifecycle.json write AFTER finishClose's
+	// pre-unlink ClosedLinks persistence and DeleteLink have succeeded by
+	// making the session directory read-only once links.json is empty.
 	lcPath := filepath.Join(e.Paths.SessionDir(eCrash.SessionID), "lifecycle.json")
 	if err := os.MkdirAll(filepath.Dir(lcPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// First run: fail lifecycle.json write inside advanceEpic after DeleteLink.
-	// Since eCrash has no pre-existing lifecycle.json, creating lcPath as a non-empty
-	// dir makes writeJSON fail on rename while EpicLifecycle only hits it when
-	// reading. Instead simulate a crash right after PutEpicOp + DeleteLink by
-	// failing writeJSON via read-only session dir after link deletion.
-	// Wait: test both (a) real CloseEpic --op-id failing at PutEpicLifecycle (session dir chmod 0o500),
-	// and (b) pre-upgrade EpicClosing op replay after manual unlink.
-	if err := os.Chmod(filepath.Dir(lcPath), 0o500); err != nil {
-		t.Fatal(err)
+	baseNow := e.Now
+	armed := true
+	e.Now = func() time.Time {
+		if armed {
+			if links, err := e.Store.Links(); err == nil && len(links) == 0 {
+				armed = false
+				_ = os.Chmod(filepath.Dir(lcPath), 0o500)
+			}
+		}
+		return baseNow()
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(lcPath), 0o700) })
 
@@ -704,6 +705,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 	if _, err := e.CloseEpic(ctx, Location{Block: "block:pc"}, req1); err == nil {
 		t.Fatal("first close unexpectedly succeeded with read-only session dir")
 	}
+	e.Now = baseNow
 	// Link was deleted, lifecycle.json could not be written, and op MUST remain closing with ClosedLinks.
 	opRec, ok, err := e.Store.EpicOp(store.EpicOpClose, req1.OpID)
 	if err != nil || !ok {

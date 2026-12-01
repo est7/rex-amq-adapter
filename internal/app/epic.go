@@ -227,6 +227,22 @@ func (o opener) hashes(id openIdentity) (hash, legacy string) {
 	return requestHash(id), legacy
 }
 
+// checkLinkableEpic refuses attaching a live link to a session whose Epic
+// lifecycle is already closed or that Rex no longer has. Writers hold
+// LockEpicLifecycle so this check and Store.PutLink execute atomically against
+// CloseEpicFor.
+func (e Env) checkLinkableEpic(ctx context.Context, on Terminal, session string) error {
+	if lc, ok, err := e.Store.EpicLifecycle(session); err != nil {
+		return err
+	} else if ok && lc.State == store.EpicClosed {
+		return refusal(fault.Conflict, "epic_closed", "Epic %s is closed and cannot be linked", session)
+	}
+	if _, err := on.InspectSession(ctx, session); err != nil {
+		return fmt.Errorf("Epic session %s: %w", session, err)
+	}
+	return nil
+}
+
 // linkEpic links the Epic session to o: a personal agent's as `epic link`
 // does (Link); any other Operator's to its Hub, with no preferred personal
 // agent. With no Hub there is nothing to link to: linked is false.
@@ -237,6 +253,18 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 	}
 	if o.hub == "" {
 		return false, nil
+	}
+	unlock, err := e.Store.LockEpicLifecycle(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	on := e.Rex
+	if e.RexOn != nil && o.server != "" {
+		on = e.RexOn(o.server)
+	}
+	if err := e.checkLinkableEpic(ctx, on, session); err != nil {
+		return false, err
 	}
 	l := core.Link{Hub: o.hub, Epic: core.SessionKey{Server: o.server, SessionID: session}, CreatedBy: o.op.By(), CreatedAt: e.Now().UTC()}
 	return true, e.Store.PutLink(l)
@@ -453,7 +481,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err)
 		}
 	}
-	session, blocks, policyErr, crewErr, notaryErr, err := e.newEpicSession(ctx, name, panes, crewName, o, grant)
+	session, blocks, policyErr, crewErr, notaryErr, err := e.newEpicSession(ctx, name, panes, crewName, o, grant, r.OpID)
 	if err != nil {
 		// Rex was not asked: the names are free again. After an ambiguous
 		// reply (it may have started the panes) they stay reserved until
@@ -528,7 +556,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 // recorded. The lifecycle lock is taken only for the records, after Rex
 // created the session. policyErr, crewErr, and notaryErr are what could not
 // be recorded; the session stands.
-func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, crewName string, by opener, grant epicGrant) (session string, blocks []string, policyErr, crewErr, notaryErr, err error) {
+func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, crewName string, by opener, grant epicGrant, openOpID string) (session string, blocks []string, policyErr, crewErr, notaryErr, err error) {
 	unlockOpening, err := e.Store.LockEpicOpening(ctx)
 	if err != nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("%w: %v", errEpicNotAsked, err)
@@ -553,7 +581,9 @@ func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, 
 	}
 	defer unlock()
 	now := e.Now().UTC()
-	policyErr = e.Store.PutSessionPolicy(epicPolicy(session, by.server, crewName, by.op.By(), now))
+	p := epicPolicy(session, by.server, crewName, by.op.By(), now)
+	p.OpenOpID = openOpID
+	policyErr = e.Store.PutSessionPolicy(p)
 	if crewName != "" {
 		crewErr = e.Store.PutSessionCrew(session, store.SessionCrew{Crew: crewName, ClaimedBy: by.op.By(), ClaimedAt: now})
 	}

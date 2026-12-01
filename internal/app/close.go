@@ -227,9 +227,18 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 				WithNext("rex-amq-adapter epic close " + r.Session + " --asked \"<the user's words>\" --force")
 		}
 	}
+	matchOp, err := e.creatingOpenForClose(ctx, on, epic)
+	if err != nil {
+		return res, err
+	}
 	if r.DryRun {
 		res.DryRun, res.Parked, res.Changed = true, []core.Handle{}, true
 		return res, nil
+	}
+	if matchOp != nil {
+		if err := e.bindCreatingOpen(ctx, on, matchOp, epic.SessionID); err != nil {
+			return res, err
+		}
 	}
 	var rec *store.EpicOpRecord
 	if r.OpID != "" {
@@ -495,6 +504,15 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash, le
 	if lc, ok, err := e.Store.EpicLifecycle(op.SessionID); err != nil {
 		return res, true, err
 	} else if ok && lc.State == store.EpicClosed {
+		if len(op.ClosedLinks) > 0 {
+			merged := mergeLinks(lc.ClosedLinks, op.ClosedLinks...)
+			if !slices.Equal(merged, lc.ClosedLinks) {
+				lc.ClosedLinks = merged
+				if err := e.Store.PutEpicLifecycle(lc); err != nil {
+					return res, true, fmt.Errorf("record the Epic's closed grants: %w", err)
+				}
+			}
+		}
 		if op.Advance(store.EpicClosed, e.Now().UTC()) {
 			if err := e.Store.PutEpicOp(op); err != nil {
 				return res, true, fmt.Errorf("record the close under --op-id %q: %w", opID, err)

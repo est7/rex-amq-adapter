@@ -293,40 +293,27 @@ func (e Env) dropUnstartedOp(ctx context.Context, op store.EpicOpRecord) {
 	_ = e.Store.DeleteEpicOp(store.EpicOpOpen, op.OpID)
 }
 
-// adoptCreated settles an open op whose first run asked Rex for its session
-// and ended before recording which (store.EpicCreating). The session it
-// created is the one Rex has now and did not have then (op.PriorSessions),
-// labelled name, holding the Epic's narrator and its lead (epicLead: an
-// orchestrator, or a pair Epic's implementer), and not another open's Epic
-// (recorded in that op, or in a lifecycle it opened): that one is recorded
-// in op, and its lifecycle moved to partial_start, and found is true. With
-// none, Rex created nothing and found is false: the op may create it. More
-// than one, one that is not an Epic's, or one that another unfinished open
-// of the same name could have created as well, is an error, and nothing is
-// created. The caller holds LockEpicLifecycle.
-func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed store.EpicLifecycle, name string) (found bool, err error) {
-	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+// liveOpenCandidates returns every live Rex session not in op.PriorSessions
+// matching name (when non-empty) and not already owned by another open op or an
+// open-written lifecycle.
+func (e Env) liveOpenCandidates(ctx context.Context, on Terminal, op store.EpicOpRecord, others []store.EpicOpRecord, name string) ([]string, error) {
+	ids, err := on.ListSessions(ctx)
 	if err != nil {
-		return false, err
-	}
-	others := slices.DeleteFunc(ops, func(o store.EpicOpRecord) bool { return o.OpID == op.OpID })
-	ids, err := e.Rex.ListSessions(ctx)
-	if err != nil {
-		return false, fmt.Errorf("list Rex's sessions for the one --op-id %q created: %w", op.OpID, err)
+		return nil, fmt.Errorf("list Rex's sessions for the one --op-id %q created: %w", op.OpID, err)
 	}
 	var fresh []string
 	for _, id := range ids {
 		if slices.Contains(op.PriorSessions, id) {
 			continue
 		}
-		s, err := e.Rex.InspectSession(ctx, id)
+		s, err := on.InspectSession(ctx, id)
 		if errors.Is(err, rex.ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("inspect %s for the session --op-id %q created: %w", id, op.OpID, err)
+			return nil, fmt.Errorf("inspect %s for the session --op-id %q created: %w", id, op.OpID, err)
 		}
-		if s.Label != name {
+		if name != "" && s.Label != name {
 			continue
 		}
 		if slices.ContainsFunc(others, func(o store.EpicOpRecord) bool { return o.SessionID == id }) {
@@ -335,15 +322,251 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 		// A lifecycle an open wrote; a hand-back alone writes one too, and
 		// says nothing of who opened the session.
 		if lc, ok, err := e.Store.EpicLifecycle(id); err != nil {
-			return false, err
+			return nil, err
 		} else if ok && lc.OpenOpID != op.OpID && (lc.OpenOpID != "" || !lc.OpenedAt.IsZero()) {
 			continue
 		}
 		fresh = append(fresh, id)
 	}
+	return fresh, nil
+}
+
+// recordedSessionForOpenOp checks persisted lifecycles and session policies for
+// a session already stamped with opID, so an open op whose session was closed
+// or killed before EpicOp.SessionID was recorded still resolves to that session
+// instead of creating a second one.
+func (e Env) recordedSessionForOpenOp(opID string) (string, bool, error) {
+	if opID == "" {
+		return "", false, nil
+	}
+	lcs, err := e.Store.EpicLifecycles()
+	if err != nil {
+		return "", false, err
+	}
+	for _, lc := range lcs {
+		if lc.OpenOpID == opID {
+			return lc.SessionID, true, nil
+		}
+	}
+	policies, err := e.Store.SessionPolicies()
+	if err != nil {
+		return "", false, err
+	}
+	for _, p := range policies {
+		if p.OpenOpID == opID {
+			return p.SessionID, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// creatingOpenForClose checks whether any unfinished EpicCreating open op could
+// own epic before close kills it. A policy stamped with OpenOpID identifies the
+// exact owner; without one, ownership falls back to PriorSessions/server/label
+// and refuses with fault.Conflict if more than one unfinished open op (or more
+// than one live session for that open op) could match. The caller holds
+// LockEpicLifecycle and LockLifecycle.
+func (e Env) creatingOpenForClose(ctx context.Context, on Terminal, epic core.SessionKey) (*store.EpicOpRecord, error) {
+	openOps, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return nil, err
+	}
+	if len(openOps) == 0 {
+		return nil, nil
+	}
+	if slices.ContainsFunc(openOps, func(o store.EpicOpRecord) bool { return o.SessionID == epic.SessionID }) {
+		return nil, nil
+	}
+	lc, hasLC, err := e.Store.EpicLifecycle(epic.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if hasLC && lc.OpenOpID != "" {
+		for i := range openOps {
+			if openOps[i].OpID == lc.OpenOpID && openOps[i].State == store.EpicCreating && openOps[i].SessionID == "" {
+				match := openOps[i]
+				return &match, nil
+			}
+		}
+		return nil, nil
+	}
+	if hasLC && !lc.OpenedAt.IsZero() {
+		return nil, nil
+	}
+	var creating []store.EpicOpRecord
+	for _, o := range openOps {
+		if o.State == store.EpicCreating && o.SessionID == "" {
+			creating = append(creating, o)
+		}
+	}
+	if len(creating) == 0 {
+		return nil, nil
+	}
+	p, hasPolicy, err := e.Store.SessionPolicy(epic.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if hasPolicy && p.OpenOpID != "" {
+		for i := range creating {
+			if creating[i].OpID == p.OpenOpID {
+				match := creating[i]
+				return &match, nil
+			}
+		}
+		return nil, nil
+	}
+	var candidates []store.EpicOpRecord
+	for _, o := range creating {
+		if o.Server != "" && epic.Server != "" && o.Server != epic.Server {
+			continue
+		}
+		if slices.Contains(o.PriorSessions, epic.SessionID) {
+			continue
+		}
+		candidates = append(candidates, o)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	s, inspectErr := on.InspectSession(ctx, epic.SessionID)
+	switch {
+	case inspectErr == nil:
+		candidates = slices.DeleteFunc(candidates, func(o store.EpicOpRecord) bool {
+			return o.Name != "" && s.Label != o.Name
+		})
+	case errors.Is(inspectErr, rex.ErrNotFound):
+		candidates = slices.DeleteFunc(candidates, func(o store.EpicOpRecord) bool {
+			if o.CreatedAt.IsZero() {
+				return false
+			}
+			if hasPolicy && !p.CreatedAt.IsZero() && p.CreatedAt.Before(o.CreatedAt) {
+				return true
+			}
+			if hasLC && !lc.UpdatedAt.IsZero() && lc.UpdatedAt.Before(o.CreatedAt) {
+				return true
+			}
+			return false
+		})
+	default:
+		return nil, fmt.Errorf("inspect %s against unfinished open ops: %w", epic.SessionID, inspectErr)
+	}
+	switch len(candidates) {
+	case 0:
+		return nil, nil
+	case 1:
+		cand := candidates[0]
+		if inspectErr == nil {
+			others := slices.DeleteFunc(slices.Clone(openOps), func(o store.EpicOpRecord) bool { return o.OpID == cand.OpID })
+			live, err := e.liveOpenCandidates(ctx, on, cand, others, cand.Name)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range live {
+				if id != epic.SessionID {
+					return nil, refusal(fault.Conflict, "op_id_ambiguous", "unfinished --op-id %q could own %s or %s; reconcile that open op before closing %s", cand.OpID, epic.SessionID, id, epic.SessionID)
+				}
+			}
+		}
+		return &cand, nil
+	default:
+		names := make([]string, len(candidates))
+		for i, o := range candidates {
+			names[i] = fmt.Sprintf("%q", o.OpID)
+		}
+		slices.Sort(names)
+		return nil, refusal(fault.Conflict, "op_id_ambiguous", "session %s could belong to more than one unfinished `epic open --op-id` (%s); reconcile those open ops before closing it", epic.SessionID, strings.Join(names, ", "))
+	}
+}
+
+// bindCreatingOpen durably binds an unfinished EpicCreating open op to session
+// before close kills it, so a later retry reconciles that closed/vanished
+// session instead of creating a second one. The caller holds LockEpicLifecycle.
+func (e Env) bindCreatingOpen(ctx context.Context, on Terminal, op *store.EpicOpRecord, session string) error {
+	if op.NarratorBlock == "" || op.OrchestratorBlock == "" {
+		crewName := ""
+		if p, ok, err := e.Store.SessionPolicy(session); err == nil && ok {
+			crewName = p.Crew
+		}
+		if blocks, err := on.ListBlocks(ctx, session); err == nil {
+			lead := epicLead(crewName)
+			var narrators, leads []string
+			for _, b := range blocks {
+				switch core.Role(b.Label) {
+				case core.NarratorRole:
+					narrators = append(narrators, b.ID)
+				case lead:
+					leads = append(leads, b.ID)
+				}
+			}
+			if len(narrators) == 1 && len(leads) == 1 {
+				op.NarratorBlock, op.OrchestratorBlock = narrators[0], leads[0]
+			}
+		}
+	}
+	op.SessionID, op.PriorSessions = session, nil
+	op.Advance(store.EpicPartialStart, e.Now().UTC())
+	if err := e.Store.PutEpicOp(*op); err != nil {
+		return fmt.Errorf("bind %s to open --op-id %q before closing: %w", session, op.OpID, err)
+	}
+	return nil
+}
+
+// openOpIDForSession returns the open --op-id recorded for session in its
+// policy or open op records, or "" when none was recorded.
+func (e Env) openOpIDForSession(session string) (string, error) {
+	if p, ok, err := e.Store.SessionPolicy(session); err != nil {
+		return "", err
+	} else if ok && p.OpenOpID != "" {
+		return p.OpenOpID, nil
+	}
+	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return "", err
+	}
+	for _, o := range ops {
+		if o.SessionID == session {
+			return o.OpID, nil
+		}
+	}
+	return "", nil
+}
+
+// adoptCreated settles an open op whose first run asked Rex for its session
+// and ended before recording which (store.EpicCreating). The session it
+// created is the one Rex has now and did not have then (op.PriorSessions),
+// labelled name, holding the Epic's narrator and its lead (epicLead: an
+// orchestrator, or a pair Epic's implementer), and not another open's Epic
+// (recorded in that op, or in a lifecycle it opened): that one is recorded
+// in op, and its lifecycle moved to partial_start, and found is true. With
+// none in Rex, persisted lifecycles and session policies are checked for
+// op.OpID so a session already closed or killed is bound instead of replaced;
+// only when neither holds is found false so the op may create it. More than
+// one, one that is not an Epic's, or one that another unfinished open of the
+// same name could have created as well, is an error, and nothing is created.
+// The caller holds LockEpicLifecycle.
+func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed store.EpicLifecycle, name string) (found bool, err error) {
+	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return false, err
+	}
+	others := slices.DeleteFunc(ops, func(o store.EpicOpRecord) bool { return o.OpID == op.OpID })
+	fresh, err := e.liveOpenCandidates(ctx, e.Rex, *op, others, name)
+	if err != nil {
+		return false, err
+	}
 	switch len(fresh) {
 	case 0:
-		return false, nil
+		session, ok, err := e.recordedSessionForOpenOp(op.OpID)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+		if err := e.bindCreatingOpen(ctx, e.Rex, op, session); err != nil {
+			return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
+		}
+		return true, nil
 	case 1:
 	default:
 		return false, fmt.Errorf("--op-id %q: Rex has %d new sessions labelled %q (%s) and nothing tells which one this op created; nothing was started (close the ones that are not its Epic and retry)", op.OpID, len(fresh), name, strings.Join(fresh, ", "))
@@ -385,7 +608,9 @@ func (e Env) ensureEpicPolicy(op store.EpicOpRecord, crewName string, by core.Ha
 	if _, ok, err := e.Store.SessionPolicy(op.SessionID); err != nil || ok {
 		return err
 	}
-	return e.Store.PutSessionPolicy(epicPolicy(op.SessionID, op.Server, crewName, by, e.Now().UTC()))
+	p := epicPolicy(op.SessionID, op.Server, crewName, by, e.Now().UTC())
+	p.OpenOpID = op.OpID
+	return e.Store.PutSessionPolicy(p)
 }
 
 // ensureSessionCrew records crew as session's crew unless one is.
@@ -426,13 +651,24 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if op != nil {
 		res.OpID = op.OpID
 	}
+	// Defense-in-depth for replayClose of a pre-existing EpicClosing op: bind
+	// any matching unfinished open op before KillSession so a retry of that
+	// open op never creates a second Rex session.
+	matchOp, err := e.creatingOpenForClose(ctx, on, epic)
+	if err != nil {
+		return res, err
+	}
+	if matchOp != nil {
+		if err := e.bindCreatingOpen(ctx, on, matchOp, epic.SessionID); err != nil {
+			return res, err
+		}
+	}
 	// Killed first: parking first would retire the wakers of agents that
 	// stay alive if the kill fails. The lock keeps the session's watcher
 	// and the dying agents' SessionEnd hooks from parking them meanwhile.
 	if err := on.KillSession(ctx, epic.SessionID); err != nil && !errors.Is(err, rex.ErrNotFound) {
 		return res, fmt.Errorf("kill the Epic's session: %w", err)
 	}
-	var err error
 	if res.Parked, err = e.parkClosed(ctx, epic); err != nil {
 		return res, err
 	}
@@ -444,6 +680,10 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	if err != nil {
 		return res, err
 	}
+	openOpID, err := e.openOpIDForSession(epic.SessionID)
+	if err != nil {
+		return res, err
+	}
 	var closedLinks []core.Link
 	if op != nil {
 		closedLinks = mergeLinks(closedLinks, op.ClosedLinks...)
@@ -452,18 +692,33 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		closedLinks = mergeLinks(closedLinks, lcExisting.ClosedLinks...)
 	}
 	closedLinks = mergeLinks(closedLinks, links...)
-	// Persist the unlink-phase grant snapshot durably BEFORE the first
-	// DeleteLink so a crash between unlink and the final closed tombstone never
-	// loses the closer's archive on replay, while grants revoked before close
-	// reached this unlink phase are never restored.
+	// Persist the unlink-phase grant snapshot durably onto both op (when
+	// keyed) and lifecycle.json BEFORE the first DeleteLink — even when
+	// lifecycle.json was initially absent — so a crash between unlink and the
+	// final closed tombstone never loses the closer's archive across retries
+	// or racing unkeyed closes.
 	if op != nil && !slices.Equal(closedLinks, op.ClosedLinks) {
 		op.ClosedLinks = slices.Clone(closedLinks)
 		if err := e.Store.PutEpicOp(*op); err != nil {
 			return res, fmt.Errorf("record the close under --op-id %q: %w", op.OpID, err)
 		}
 	}
-	if hasLC && !slices.Equal(closedLinks, lcExisting.ClosedLinks) {
-		lcExisting.ClosedLinks = slices.Clone(closedLinks)
+	if hasLC {
+		if !slices.Equal(closedLinks, lcExisting.ClosedLinks) {
+			lcExisting.ClosedLinks = slices.Clone(closedLinks)
+			if err := e.Store.PutEpicLifecycle(lcExisting); err != nil {
+				return res, fmt.Errorf("record the Epic's closed grants: %w", err)
+			}
+		}
+	} else if len(closedLinks) > 0 {
+		lcExisting = store.EpicLifecycle{
+			SessionID:   epic.SessionID,
+			Server:      epic.Server,
+			OpenOpID:    openOpID,
+			State:       store.EpicPartialStart,
+			UpdatedAt:   e.Now().UTC(),
+			ClosedLinks: slices.Clone(closedLinks),
+		}
 		if err := e.Store.PutEpicLifecycle(lcExisting); err != nil {
 			return res, fmt.Errorf("record the Epic's closed grants: %w", err)
 		}
@@ -474,7 +729,7 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 		}
 	}
 	res.Unlinked = true
-	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, PersonalHandle: c.personalHandle(), PersonalSessionID: c.personalSession(), ClosedLinks: closedLinks}
+	seed := store.EpicLifecycle{SessionID: epic.SessionID, Server: epic.Server, Hub: c.me.Hub, PersonalHandle: c.personalHandle(), PersonalSessionID: c.personalSession(), OpenOpID: openOpID, ClosedLinks: closedLinks}
 	if op != nil {
 		seed.CloseOpID = op.OpID
 	}

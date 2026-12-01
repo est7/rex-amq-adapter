@@ -1,0 +1,79 @@
+# Formal Verification Findings — Epic Lifecycle (`6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`)
+
+Sync commit verified: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` (`fix/s4-epic-lifecycle-and-link`).
+
+All findings originally discovered at `f7382c1505acc9a7f3ee5de73959371fe91d3a10` (Finding 1, Finding 2, and the adjacent unlocked `PutLink`/`CloseEpicFor` race) are **resolved** as of `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`. All 7 safety invariants (the original 6 invariants plus `ClosedHasNoActiveLinks`) and deadlock freedom now pass exhaustively across all four checked-in TLC configurations, and `TestFlockLockOrderAcyclic` verifies 0 cycles across all 20 flock sites.
+
+---
+
+## Finding 1: `AtMostOneSessionPerOpenOp` violated — a single `epic open --op-id` can create two Rex sessions
+
+- **Status**: **Resolved** as of `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`. Originally discovered by TLC (9-step shortest counterexample) and reproduced in Go at `f7382c1505acc9a7f3ee5de73959371fe91d3a10`.
+- **Violated invariant**: `AtMostOneSessionPerOpenOp` (at most one Rex session created per open `--op-id`, even across crashes and retries).
+- **Harm (prior to fix)**: An idempotent retry of `epic open --op-id <id>` created a second live Rex session (`Replayed: false`) after an operator closed the first session via `policy.json` (or via a hand-back `lifecycle.json`) before `EpicOp.SessionID` was persisted, silently restarting a cancelled Epic.
+- **Original root cause (`f7382c1505acc9a7f3ee5de73959371fe91d3a10`)**:
+  1. `newEpicSession` created the Rex session and wrote `sessions/<id>/policy.json` (`PolicyEpic`) without recording `OpenOpID`, before `OpenEpicFor` recorded `SessionID` on `EpicOpRecord`.
+  2. `closeTarget` authorized a non-personal operator to close a session solely on `hasPolicy && p.Epic()` (or a hand-back-seeded `lifecycle.json`) without checking or binding unfinished `EpicCreating` open ops before calling `KillSession`.
+  3. `adoptCreated` inspected only live Rex sessions (`Rex.ListSessions`), returning `found = false, err = nil` when `len(fresh) == 0` so `OpenEpicFor` fell through and created a second Rex session.
+- **Original shortest TLC counterexample (9 steps)**:
+  1. `OpenStartNew("o1")` -> `OpenRexCreate` (`s1`) -> `OpenWritePolicy` (`s1`) -> `OpenCrashBeforeOpRecord`.
+  2. `CloseStartWithOp("c1", "s1")` (or `CloseStartNoOp("s1")`) -> `CloseKillAndPark` -> `CloseCrashMidOp` (or `CloseWriteTombstone`).
+  3. `OpenStartNew("o1")` saw `AdoptFresh("o1") = {}` and fell through to `OpenRexCreate`, creating a second session `s2` (`createdByOp["o1"] = {"s1", "s2"}`).
+- **Resolution (`6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`)**:
+  - `internal/store/policy.go`: Added `OpenOpID` (`json:"open_op_id,omitempty"`) to `SessionPolicy` and `Store.SessionPolicies()`.
+  - `internal/app/epic.go` (`newEpicSession`) and `internal/app/epic_lifecycle.go` (`ensureEpicPolicy`): Stamp `p.OpenOpID` on every Epic `policy.json` created under `--op-id`.
+  - `internal/app/epic_lifecycle.go` (`creatingOpenForClose`, `bindCreatingOpen`, `openOpIDForSession`) and `internal/app/close.go` (`closeEpic`): Under `LockEpicLifecycle` + `LockLifecycle`, before `DryRun` returns (for ambiguity checks) and before `PutEpicOp(EpicClosing)` / `KillSession` (and again as defense-in-depth at the top of `finishClose`), close reconciles any unfinished `EpicCreating` open op that could own the target session: an exact `OpenOpID` on `policy.json` or `lifecycle.json` binds only that op; without `OpenOpID`, fallback uses `PriorSessions`/server/label and refuses with `fault.Conflict` (`op_id_ambiguous`) whenever multiple creating ops or multiple live candidates could match. Binding advances the open op to `EpicPartialStart` with `SessionID` durably before `KillSession`.
+  - `internal/app/epic_lifecycle.go` (`recordedSessionForOpenOp`, `adoptCreated`): When `len(fresh) == 0`, `adoptCreated` checks persisted `EpicLifecycles()` and `SessionPolicies()` for `op.OpID` and binds the op instead of creating a second session, preventing duplicates even after an external raw `rex session kill` of a policied session.
+  - **Regression tests**: `TestFinding1OpenOpIDNeverCreatesDuplicateSessionAfterClose` (6 subtests covering policy-only close + retry, crash after kill before tombstone, unpolicied hand-back + close, multi-open closing second without misattributing first, multi-open ambiguous close refusal, and raw session kill recovery) in `internal/app/epic_lifecycle_findings_test.go`, plus `TestSessionPoliciesListsRecordedAndPreservesOpenOpID` in `internal/store/policy_test.go`.
+
+---
+
+## Finding 2: `ClosedLinksPreserved` violated — `finishClose` permanently drops effective `ClosedLinks` when `lifecycle.json` is absent
+
+- **Status**: **Resolved** as of `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`. Originally discovered by TLC (15-step shortest counterexample) and reproduced in Go at `f7382c1505acc9a7f3ee5de73959371fe91d3a10`.
+- **Violated invariant**: `ClosedLinksPreserved` (every Hub/personal link effective when `finishClose` enters its unlink phase is preserved durably on the closed `lifecycle.json` tombstone).
+- **Harm (prior to fix)**: When `lifecycle.json` was absent (`hasLC == false`), `finishClose` skipped persisting `ClosedLinks` onto `lifecycle.json` before `DeleteLink`. If close crashed between `DeleteLink` and `advanceEpic(EpicClosed)`, an unkeyed close (or retry of an unkeyed close) wrote `State: "closed", ClosedLinks: []`, and `replayClose` did not merge `op.ClosedLinks` back onto `lifecycle.json`, permanently revoking archived access under `epic list --include-closed`.
+- **Original shortest TLC counterexample (15 steps)**:
+  1. `OpenStartNew("o1")` -> `OpenRexCreate` (`s1`) -> `OpenWritePolicy` (`s1`) -> `OpenRecordOpPartial` -> `OpenCrashAfterOpWrite` (`lifecycle.json` absent).
+  2. `OpenLinkSession("o1", "l1")` -> `CloseStartWithOp("c1", "s1")` -> `CloseKillAndPark` -> `ClosePersistClosedLinks` (persisted `l1` only to `closeOpLinks["c1"]`) -> `CloseDeleteOneLink("l1")` -> `CloseCrashMidOp`.
+  3. `CloseStartNoOp("s1")` -> `CloseKillAndPark` -> `ClosePersistClosedLinks` -> `CloseWriteTombstone` wrote `lcState["s1"] = "closed", lcClosedLinks["s1"] = {}` while `unlinkEffective["s1"] = {"l1"}`.
+- **Resolution (`6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`)**:
+  - `internal/app/epic_lifecycle.go` (`finishClose`): When `!hasLC && len(closedLinks) > 0`, materializes a minimal `store.EpicPartialStart` `lifecycle.json` (with `SessionID`, `Server`, `OpenOpID`, `ClosedLinks`, and zero `OpenedAt`) durably **before** the first `Store.DeleteLink`, for both keyed and unkeyed closes.
+  - `internal/app/close.go` (`replayClose`): When `lc.State == store.EpicClosed` and `op.ClosedLinks` contains grants missing from `lc.ClosedLinks`, merges them onto `lifecycle.json` via `PutEpicLifecycle` **before** advancing `op` to `EpicClosed`.
+  - **Regression tests**: `TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent` (3 subtests covering keyed crash + unkeyed close + replay, `replayClose` merge onto an already-closed tombstone, and unkeyed close crash before `advanceEpic`) in `internal/app/epic_lifecycle_findings_test.go`, plus updated post-`DeleteLink` injection in `TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay` (`internal/app/progress_test.go`).
+
+---
+
+## Finding 3 (Scope-Fuse): Concurrent `PutLink` / `CloseEpicFor` race can attach a live link to an already-closed Epic
+
+- **Status**: **Resolved** as of `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`. Originally noted as an adjacent observation at `f7382c1505acc9a7f3ee5de73959371fe91d3a10`.
+- **Guarded invariant**: `ClosedHasNoActiveLinks` (`lcState[s] = "closed" => activeLinks[s] = {}`).
+- **Harm (prior to fix)**: `linkEpic` (`internal/app/epic.go`) and `Env.link` (`internal/app/gateway.go`) called `Store.PutLink` without holding `LockEpicLifecycle` (and non-personal `linkEpic` did not check `EpicLifecycle` or `Rex.InspectSession`), allowing a late `PutLink` to attach a surviving live link onto an already-closed Epic.
+- **Resolution (`6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`)**:
+  - `internal/app/epic.go` (`checkLinkableEpic`, `linkEpic`) and `internal/app/gateway.go` (`Env.link`): Guard both `linkEpic` (non-personal Hub branch) and `Env.link` (`link == true`, non-dry-run path) under `e.Store.LockEpicLifecycle(ctx)`, checking `Store.EpicLifecycle` (`lc.State != store.EpicClosed`, refusing with `fault.Conflict` / `epic_closed`) and `Rex.InspectSession` atomically with `Store.PutLink` against `CloseEpicFor` (and checking `checkLinkableEpic` in `PreviewLink` as well).
+  - **Regression tests**: `TestPutLinkAndCloseEpicForRaceNeverLeavesLiveLinkOnClosedEpic` (3 subtests including a deterministic `InspectSession` race window and concurrent `-race` stress) in `internal/app/epic_lifecycle_findings_test.go`.
+  - **Lock-order preservation**: `TestFlockLockOrderAcyclic` remains strictly 0-cycle (20 flock sites, 19 lock domains, 31 edges).
+
+---
+
+## Verified Clean Properties (All 7 Invariants + Deadlock + Lock-Order DAG)
+
+Every bound below is checked by `./formal/epic-lifecycle/check.sh` with zero errors and zero states left on queue at `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`:
+
+| Checked-in Config | Exact Command | Invariants Checked | Distinct States | States Generated | Depth | Result |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `EpicLifecycle.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycle.cfg` | All 7 invariants + `NoDeadlock` (`MaxSeq=2`, 2 digests, 2 sessions, 1 link, keyed + unkeyed close, manual link) | 25,766 | 73,461 | 23 | Pass (<1s) |
+| `EpicLifecycleMultiOpen.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg` | All 7 invariants + `NoDeadlock` (2 competing open ops `o1`/`o2`, stranger sessions `AllowStranger=TRUE`, unkeyed close, manual link) | 2,661,114 | 7,500,991 | 34 | Pass (~10s) |
+| `EpicLifecycleHandBackSeq3.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg` | All 7 invariants + `NoDeadlock` (`MaxSeq=3`, 2 hand-back op-ids `h1`/`h2`, 2 digests, 1 session, 1 link, keyed close) | 98,200 | 316,881 | 24 | Pass (~1s) |
+| `EpicLifecycleChart.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleChart.cfg` | All 7 invariants + `NoDeadlock` (compact single-session chart model) | 382 | 976 | 15 | Pass (<1s) |
+
+Across all checked-in bounds above, TLC exhaustively verified:
+
+1. **`MonotonicAndClosedIrreversible`**: `lcState` rank never decreases (`partial_start(1) < opened(2) < hand_back(3) < closed(4)`), including when a first hand-back or pre-unlink `finishClose` seeds `lifecycle.json` from absence, and once `closed` it stays `closed` forever.
+2. **`CloseOpImpliesClosedTombstone`**: `advanceEpic(EpicClosed)` persists `lifecycle.json` before marking the close op `closed`, and `replayClose` merges any missing `op.ClosedLinks` onto `lifecycle.json` before marking `op` `closed`.
+3. **`AtMostOneSessionPerOpenOp`**: An open `--op-id` creates at most one Rex session across crashes, closes (keyed or unkeyed, policied or hand-back-only, single or competing opens with strangers), and retries.
+4. **`HandBackSafety`**: `NoteHandBack` never panics on a `Seq -> Digest` conflict, every `Seq` keeps its digest forever, every hand-back `--op-id` binds to a single `Seq`, and `recordHandBack` never overwrites an unbackfilled `hand-back.json`.
+5. **`CloseReviveMutualExclusion`**: `LockEpicLifecycle` + `Rex.InspectSession` keep Close and Revive mutually exclusive and prevent Revive from launching agents into a closed or killed session.
+6. **`ClosedLinksPreserved`**: Every link effective when `finishClose` enters its unlink phase is preserved durably on the closed `lifecycle.json` tombstone, even when `lifecycle.json` was initially absent and close crashes mid-unlink or races with an unkeyed close.
+7. **`ClosedHasNoActiveLinks`**: `linkEpic` and `Env.link` serialize under `LockEpicLifecycle` and check `lcState != "closed"` + `Rex.InspectSession` before `PutLink`, so no closed Epic ever holds an active link.
+8. **Static Flock Lock-Order DAG (`TestFlockLockOrderAcyclic`)**: All 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 lock domains and 31 extracted interprocedural lock-order edges form a strict DAG with zero cycles.
