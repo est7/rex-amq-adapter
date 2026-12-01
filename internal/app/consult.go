@@ -514,13 +514,20 @@ func (e Env) operatorHub(ctx context.Context, op Operator, hubFlag string) (core
 
 // ConsultCloseResult is what consult close did.
 type ConsultCloseResult struct {
-	Block   string      `json:"block"`
-	Handle  core.Handle `json:"handle,omitempty"`
-	Action  string      `json:"action"` // closed, already_closed, exited
-	Pane    string      `json:"pane,omitempty"`
-	DryRun  bool        `json:"dry_run,omitempty"`
-	Session string      `json:"session_id"`
+	Block  string      `json:"block"`
+	Handle core.Handle `json:"handle,omitempty"`
+	Action string      `json:"action"` // closed, already_closed, exited
+	// Pane is what became of the consult's block once its process ended:
+	// PaneClosed (Rex removed it), PaneLeftOpen (it stays, showing something
+	// else: PaneNote says what), or PaneUnknown (Rex could not be asked).
+	Pane     string `json:"pane,omitempty"`
+	PaneNote string `json:"pane_note,omitempty"`
+	DryRun   bool   `json:"dry_run,omitempty"`
+	Session  string `json:"session_id"`
 }
+
+// PaneUnknown is a pane Rex could not be asked about.
+const PaneUnknown = "unknown"
 
 // CloseConsult closes the consult whose tab is block, for op, in this
 // order: activity first (adopted or not; --force skips only that), then the
@@ -574,10 +581,11 @@ func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force,
 	}
 	how := store.ConsultExited
 	if !gone {
-		if err := e.endConsultProcess(ctx, rcpt); err != nil {
+		pane, note, err := e.endConsultProcess(ctx, rcpt)
+		if err != nil {
 			return res, err
 		}
-		res.Action, res.Pane, how = "closed", PaneClosed, store.ConsultClosed
+		res.Action, res.Pane, res.PaneNote, how = "closed", pane, note, store.ConsultClosed
 	}
 	return res, e.finishConsult(ctx, rcpt.ID, how)
 }
@@ -599,41 +607,70 @@ var signalProcess = func(pid int, sig syscall.Signal) error { return syscall.Kil
 // endConsultProcess ends the consult by ending its own bootstrap process,
 // never by naming its block to Rex: Rex removes a tab whose program exits
 // (probed: a same-tab split and the host tab survive), and a program that
-// replaced the consult in the block, a split beside it, or a move are left
-// alone by construction, since none of them is that process. The
-// incarnation is checked again right before the signal (pid and start
-// time). It sends SIGHUP, as a closing terminal would, then waits for the
-// process to be gone and the block with it. A process that does not exit
-// is reported and left running; the block is never closed instead.
-func (e Env) endConsultProcess(ctx context.Context, rcpt store.ConsultReceipt) error {
+// replaced the consult in the block or a split beside it is left alone by
+// construction, since neither is that process. Right before the signal it
+// checks again, with Rex, that the block is still in the tab and session it
+// was opened in, and that the process is the same incarnation (pid and start
+// time). It sends SIGHUP, as a closing terminal would, then waits for proof
+// that the process is gone: ESRCH, or a start time read that differs. A
+// start time that cannot be read is no proof. A process that does not exit,
+// or whose end cannot be proven, is reported and nothing is departed.
+//
+// Rex has no call that ends a block's program conditioned on both its
+// placement and its process, so a move in the instant between the last
+// placement read and the signal cannot be excluded; it is that one window,
+// with no Rex round trip in it.
+func (e Env) endConsultProcess(ctx context.Context, rcpt store.ConsultReceipt) (pane, note string, err error) {
 	if signalChecksHook != nil {
 		signalChecksHook()
 	}
+	blk, err := e.Rex.InspectBlock(ctx, rcpt.Block)
+	if err != nil {
+		return "", "", fmt.Errorf("the consult's block cannot be checked once more before it ends (%w); nothing changed", err)
+	}
+	if blk.SessionID != rcpt.SessionID || blk.WindowID != rcpt.Window {
+		return "", "", consultMoved("its block moved out of the tab it was opened in (now %s in %s)", blk.WindowID, blk.SessionID)
+	}
 	if rcpt.Process.PID <= 1 || !sameStartStrict(rcpt.Process) {
-		return consultMoved("its process is no longer the one its launch recorded")
+		return "", "", consultMoved("its process is no longer the one its launch recorded")
 	}
 	if err := signalProcess(rcpt.Process.PID, syscall.SIGHUP); err != nil && !errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("signal the consult's process %d: %w; nothing changed", rcpt.Process.PID, err)
+		return "", "", fmt.Errorf("signal the consult's process %d: %w; nothing changed", rcpt.Process.PID, err)
 	}
 	deadline := e.Now().Add(consultEndFor)
 	for {
-		procGone := !sameStartStrict(rcpt.Process)
-		_, ierr := e.Rex.InspectBlock(ctx, rcpt.Block)
-		blockGone := errors.Is(ierr, rex.ErrNotFound)
-		switch {
-		case procGone && blockGone:
-			return nil
-		case procGone && ierr == nil:
-			// The consult's process exited; the block that stays shows
-			// something else now (a shell it was started under, a
-			// replacement), which is not the consult's to close.
-			return nil
+		if consultProcessEnded(rcpt.Process) {
+			return e.paneAfter(ctx, rcpt)
 		}
 		if !e.Now().Before(deadline) || !sleep(ctx, consultEndEvery) {
-			if procGone {
-				return nil
-			}
-			return fmt.Errorf("the consult's process %d did not exit within %s after SIGHUP; it still runs, its consultant is not departed: ask the user to quit it in its tab, then run consult close again", rcpt.Process.PID, consultEndFor)
+			return "", "", fmt.Errorf("the consult's process %d was sent SIGHUP, and within %s nothing proved it exited; its consultant is not departed: look at its tab (ask the user to quit it there), then run consult close again", rcpt.Process.PID, consultEndFor)
+		}
+	}
+}
+
+// consultProcessEnded reports whether inc is proven gone: its pid names no
+// process, or a process whose start time, read successfully, differs.
+func consultProcessEnded(inc store.Incarnation) bool {
+	if processGone(inc.PID) {
+		return true
+	}
+	st, err := startTimeOf(inc.PID)
+	return err == nil && st != inc.StartTime
+}
+
+// paneAfter is what became of rcpt's block once its process ended: Rex
+// removes it shortly after; a block that stays shows something else.
+func (e Env) paneAfter(ctx context.Context, rcpt store.ConsultReceipt) (pane, note string, err error) {
+	deadline := e.Now().Add(consultEndFor)
+	for {
+		_, ierr := e.Rex.InspectBlock(ctx, rcpt.Block)
+		switch {
+		case errors.Is(ierr, rex.ErrNotFound):
+			return PaneClosed, "", nil
+		case ierr != nil && (!e.Now().Before(deadline) || !sleep(ctx, consultEndEvery)):
+			return PaneUnknown, fmt.Sprintf("the consult's process exited; whether its block %s went could not be read: %v", rcpt.Block, ierr), nil
+		case ierr == nil && (!e.Now().Before(deadline) || !sleep(ctx, consultEndEvery)):
+			return PaneLeftOpen, fmt.Sprintf("the consult's process exited, and its block %s stays, showing something else; close it yourself if it is no longer wanted", rcpt.Block), nil
 		}
 	}
 }

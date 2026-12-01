@@ -783,6 +783,28 @@ func TestConsultHoldsNoGlobalLockAcrossRex(t *testing.T) {
 func TestConsultCloseRaces(t *testing.T) {
 	e, term, _, personal := consultWorld(t)
 	ctx := context.Background()
+	// A move after the binding checks, before the signal: the last check
+	// right before the signal refuses, and nothing is signalled.
+	mv := openConsult(t, e, personal, "moved late")
+	mc, mpid := startConsult(t, &e, term, mv, "mv")
+	signalled := 0
+	onSignal = func(int) error { signalled++; return nil }
+	signalChecksHook = func() {
+		term.mu.Lock()
+		term.windows[mv.Block] = term.windows["block:a"]
+		term.mu.Unlock()
+	}
+	_, err := e.CloseConsult(ctx, personal, mv.Block, true, false)
+	signalChecksHook, onSignal = nil, nil
+	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || signalled != 0 {
+		t.Fatalf("a move before the signal: %v, signalled %d", err, signalled)
+	}
+	if syscall.Kill(mpid, 0) != nil || !recordNamed(t, e, mc.Handle).Live() {
+		t.Fatal("a moved consult was ended")
+	}
+
+	// Once the signal is sent, a move or a split cannot make anything else
+	// end: only the consult's process goes.
 	for name, race := range map[string]func(block string){
 		"a move into the personal agent's tab": func(block string) {
 			term.mu.Lock()
@@ -826,7 +848,7 @@ func TestConsultCloseRaces(t *testing.T) {
 	rep := openConsult(t, e, personal, "replaced")
 	_, rpid := startConsult(t, &e, term, rep, "r")
 	editor := orphan(t)
-	signalled := 0
+	signalled = 0
 	onSignal = func(pid int) error {
 		signalled++
 		if pid != rpid {
@@ -862,7 +884,7 @@ func TestConsultCloseRaces(t *testing.T) {
 	hits := 0
 	onSignal = func(int) error { hits++; return nil }
 	signalChecksHook = func() { signalChecks++ }
-	_, err := e.CloseConsult(ctx, personal, gone.Block, true, false)
+	_, err = e.CloseConsult(ctx, personal, gone.Block, true, false)
 	startTimeOf, onSignal, signalChecksHook = prevStrict, nil, nil
 	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || hits != 0 {
 		t.Fatalf("a reused pid: %v, signalled %d", err, hits)
@@ -912,7 +934,7 @@ func TestConsultCloseRaces(t *testing.T) {
 	signalProcess = func(int, syscall.Signal) error { return nil } // delivered, ignored
 	_, err = e.CloseConsult(ctx, personal, stub.Block, true, false)
 	signalProcess, consultEndFor = prevSig, prevFor
-	if err == nil || !strings.Contains(err.Error(), "did not exit") {
+	if err == nil || !strings.Contains(err.Error(), "nothing proved it exited") {
 		t.Fatalf("a stubborn process: %v", err)
 	}
 	if syscall.Kill(spid, 0) != nil || !recordNamed(t, e, cs.Handle).Live() || slices.Contains(term.closed, stub.Block) {
@@ -1007,5 +1029,43 @@ func TestConsultBusyByItsOwnSnapshot(t *testing.T) {
 	}
 	if slices.Contains(term.closed, res.Block) {
 		t.Fatal("closed")
+	}
+}
+
+// Review S2-4 round 4: an unreadable start time after the signal is no
+// proof the consult ended, so nothing is departed; a block that stays after
+// its process exited is reported as left open, not closed.
+func TestConsultCloseNeedsProofOfExit(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	one := openConsult(t, e, personal, "one")
+	c1, pid := startConsult(t, &e, term, one, "c1")
+	prevFor, prevSig, prevStart := consultEndFor, signalProcess, startTimeOf
+	consultEndFor = 300 * time.Millisecond
+	sent := false
+	signalProcess = func(int, syscall.Signal) error { sent = true; return nil } // the process lives on
+	startTimeOf = func(p int) (int64, error) {
+		if sent && p == pid {
+			return 0, syscall.EIO
+		}
+		return prevStart(p)
+	}
+	_, err := e.CloseConsult(ctx, personal, one.Block, true, false)
+	signalProcess, startTimeOf = prevSig, prevStart
+	if err == nil || !recordNamed(t, e, c1.Handle).Live() || syscall.Kill(pid, 0) != nil {
+		t.Fatalf("an unproven exit departed the consultant: %v", err)
+	}
+	if rc, _, _ := e.Store.Consult(one.Receipt()); !rc.Open() {
+		t.Fatal("an unproven exit stamped the receipt")
+	}
+	// The process ends, its block stays with another program in it.
+	signalProcess = func(p int, _ syscall.Signal) error { return syscall.Kill(p, syscall.SIGKILL) }
+	r, err := e.CloseConsult(ctx, personal, one.Block, true, false)
+	signalProcess, consultEndFor = prevSig, prevFor
+	if err != nil || r.Action != "closed" || r.Pane != PaneLeftOpen || r.PaneNote == "" {
+		t.Fatalf("a block that stays: %+v %v", r, err)
+	}
+	if recordNamed(t, e, c1.Handle).Live() {
+		t.Fatal("the consultant outlived its process")
 	}
 }
