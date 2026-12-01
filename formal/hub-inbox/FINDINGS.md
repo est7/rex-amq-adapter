@@ -17,7 +17,7 @@ Properties that **PASS** on `f7382c15`:
 - `UniqueRequestHashPerOpScope`: at most one immutable normalized request is accepted per `(Hub, Epic, opID)` or `(Hub, "operator", opID)` (`HubInboxRelay.cfg`, `HubInboxRelayOperator.cfg`).
 - `AttemptMarkerPrecedesAMQ`: every `AMQ.Post` spawn (including retries after a clean failure) is guarded by a freshly persisted, readable `DeliveryAttempted` sidecar matching the caller's target.
 - `NoAutoResendWhenAttemptedOrUncertain`, `NoDuplicateAMQDelivery`, and `SettledHubOnlyNeverSendsAMQ` **under intact atomic sidecars** (`AllowSidecarError = FALSE`): crashes before AMQ, parent SIGKILL with orphan AMQ child running, inbox-only partial AMQ writes, failed `DeliveryDelivered` sidecar writes, target rotation, and transient mailbox read errors (`uncertain`) never cause unauthorized auto-resend or duplicate AMQ delivery (`HubInboxRelay.cfg`: 334 states; `HubInboxRelayOperator.cfg`: 164 states).
-- `HubInboxAlwaysVisible`, `RefusedNeverKeepsOrDelivers`, and `NoSilentAmqDrop`: every completed Hub-linked narrator send stays visible in the Hub inbox (`ReadHubInbox`) regardless of personal departures, and a pre-append `admits` refusal keeps and delivers nothing (`PersonalFailover.cfg`: 2,136 states).
+- `HubInboxAlwaysVisible`, `RefusedNeverKeepsOrDelivers`, and `NoSilentAmqDrop`: every completed Hub-linked narrator send stays visible in the Hub inbox (`ReadHubInbox`) regardless of personal departures, and a pre-append `admits` refusal keeps and delivers nothing (`PersonalFailover.cfg`: 4,232 states).
 
 ---
 
@@ -34,17 +34,17 @@ Properties that **PASS** on `f7382c15`:
 - `internal/app/adopt.go:509-519` (`Adopt` -> `redeliverPending`)
 
 **TLC / `/statechart` counterexample (11 steps, exact trace from `PersonalFailover.cfg`):**
-1. Starting from `p1` live and `p2` departed, `p2` is adopted (`AdoptPersonal(p2)`) and runs its post-adoption `redeliverPending` sweep (`AdoptSweepSelect(p2)`), leaving both `p1` and `p2` live.
+1. Starting from `p1` live and `p2` departed, `p2` is adopted (`AdoptPersonal(p2)`), scheduling its post-adoption `redeliverPending` sweep while both `p1` and `p2` are live.
 2. Narrator calls `routeNarratorMail` (`route.go:249`); preferred personal agent `p1` (`l.Personal`) is live, so `o.To = [p1]`.
-3. `p1` departs (`park` -> `releaseBound`, `lifecycle.go:161-193`), entering `departing` (`Unfinished = true`).
-4. Pre-append `admits(o)` (`managed.go:207`) passes because `p1`'s session is `l.Personal`, which `LinkMatchesPersonal` (`core/hub.go:44`) still matches even after `!p1.Live()`.
-5. `finishDeparture(p1)` scans `amq.Unread(root, p1)` (`route.go:366`), finds no unread message yet (`FinishDepScanSelect(p1)`), and advances to `Store.FinishDeparture(p1)`.
-6. Narrator runs `keepNarratorMail` -> `AppendHubInbox` (`managed.go:242`, `store/hubinbox.go:125`), durably persisting entry `#1` to `inbox.jsonl`.
-7. Narrator calls `Env.post` (`managed.go:288`), passing `checkedRecipients` (`gateway.go:328`) and starting `AMQ.Post`.
-8. `AMQ.Post` (`gateway.go:338`) writes `msg1` into `p1`'s `inbox/new/`.
-9. `managed.post` calls `repairWakers(ctx, [p1])` (`managed.go:317, 462-478`), sees `!rec.Live()` at `managed.go:471` and skips it, then records `DeliveryDelivered{MsgID: msg1, RoutedTo: p1}` (`managed.go:351`) and exits 0.
-10. `finishDeparture(p1)` calls `Store.FinishDeparture(p1)` (`lifecycle.go:299`, clearing `Unfinished = false`).
-11. System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub with an empty inbox.
+3. Pre-append `admits(o)` (`managed.go:207`) passes (`p1` is live).
+4. `p1` departs (`park` -> `releaseBound`, `lifecycle.go:161-193`), entering `departing` (`Unfinished = true`).
+5. `finishDeparture(p1)` snapshots `amq.Unread(root, p1)` (`FinishDepScan(p1)`, `route.go:366`), finds no unread message yet, and advances to `Store.FinishDeparture(p1)`.
+6. `p2`'s post-adoption `redeliverPending` snapshots `p1`'s `amq.Unread` (`AdoptSweepScan(p2)`, `route.go:458-481, 366`), finds no unread message yet, and finishes its sweep.
+7. Narrator runs `keepNarratorMail` -> `AppendHubInbox` (`managed.go:242`, `store/hubinbox.go:125`), durably persisting entry `#1` to `inbox.jsonl`.
+8. Narrator calls `Env.post` (`managed.go:288`), passing `checkedRecipients` (`gateway.go:328`, since `LinkMatchesPersonal` at `core/hub.go:44` still matches `l.Personal` even after `!p1.Live()`) and starting `AMQ.Post`.
+9. `AMQ.Post` (`gateway.go:338`) writes `msg1` into `p1`'s `inbox/new/`.
+10. `managed.post` calls `repairWakers(ctx, [p1])` (`managed.go:317, 462-478`), sees `!rec.Live()` at `managed.go:471` and skips it, then records `DeliveryDelivered{MsgID: msg1, RoutedTo: p1}` (`managed.go:351`) and exits 0.
+11. `finishDeparture(p1)` checks `sameDeparture` and calls `Store.FinishDeparture(p1)` (`lifecycle.go:296-299`, clearing `Unfinished = false`). System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub with an empty inbox.
 
 **Separate direct Go witness (both peers already live, no adoption needed):**
 Even when `p1` (`claude-02`) and `p2` (`claude-03`) are both already live before the send starts, `p1` can pass `routeNarratorMail` (`route.go:249`), pre-append `admits(o)` (`managed.go:207`), `AppendHubInbox` (`managed.go:242`), and `Env.post`'s `checkedRecipients` (`gateway.go:328`), then depart and finish `park` -> `finishDeparture` (`redeliverFrom` sees empty inbox, `Store.FinishDeparture` clears `Unfinished = false`) immediately before `AMQ.Post` (`gateway.go:338`) writes `p1`'s inbox. This applies to *any* live personal target (preferred or non-preferred peer).

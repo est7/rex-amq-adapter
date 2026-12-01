@@ -6,7 +6,7 @@ export const state = (v) => {
     (v.pState?.p1 === "live" && v.inbox?.p1 === "unread") ||
     (v.pState?.p2 === "live" && v.inbox?.p2 === "unread");
   const anyLive = v.pState?.p1 === "live" || v.pState?.p2 === "live";
-  const anyDeparting = v.pState?.p1 === "departing" || v.pState?.p2 === "departing";
+  const anyDeparting = v.depPc?.p1 !== "none" || v.depPc?.p2 !== "none";
   const anySweep = v.adoptSweep?.p1 !== "none" || v.adoptSweep?.p2 !== "none";
 
   if (v.sendPc === "init") return "Ready to route";
@@ -50,7 +50,7 @@ export const group = (v) => {
     (v.pState?.p1 === "live" && v.inbox?.p1 === "unread") ||
     (v.pState?.p2 === "live" && v.inbox?.p2 === "unread");
   const anyLive = v.pState?.p1 === "live" || v.pState?.p2 === "live";
-  const anyDeparting = v.pState?.p1 === "departing" || v.pState?.p2 === "departing";
+  const anyDeparting = v.depPc?.p1 !== "none" || v.depPc?.p2 !== "none";
   const anySweep = v.adoptSweep?.p1 !== "none" || v.adoptSweep?.p2 !== "none";
 
   if (
@@ -100,18 +100,22 @@ export const step = (action, from, to) => {
       return "repair wakers and finish send";
     case "PersonalDepart":
       return "personal agent departs";
-    case "FinishDepScanSelect":
-      return "departure scans unread mail";
+    case "FinishDepScan":
+      return "departure snapshots unread mail";
+    case "FinishDepLockSelect":
+      return "departure locks message and selects live peer";
     case "RedelAMQWrite":
       return "departure writes failover copy";
     case "RedelPutRecord":
       return "record redelivery";
     case "StoreFinishDeparture":
-      return "mark departure finished";
+      return "check binding and finish departure";
     case "AdoptPersonal":
       return "adopt personal agent";
-    case "AdoptSweepSelect":
-      return "adoption scans departed peers";
+    case "AdoptSweepScan":
+      return "adoption snapshots departed peer unread mail";
+    case "AdoptSweepLockSelect":
+      return "adoption locks message and selects live peer";
     case "AdoptSweepAMQWrite":
       return "adoption writes failover copy";
     case "AdoptSweepPutRecord":
