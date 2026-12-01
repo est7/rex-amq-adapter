@@ -21,30 +21,44 @@ const (
 	ReasonNoPersonal = "epic_session_no_personal"
 )
 
+// HostMode is what a Rex session's recorded policy makes it: a Hub's, an
+// Epic's, or neither (no policy recorded yet). It is resolved once, from the
+// policy alone; what the session's live agents make it is SessionFacts.Live.
+type HostMode uint8
+
+const (
+	HostNone HostMode = iota
+	HostHub
+	HostEpic
+)
+
 // SessionFacts is what admission reads of one Rex session, leaving out the
 // agent being admitted.
 type SessionFacts struct {
-	HubPolicy  bool // the session's policy is a Hub's
-	EpicPolicy bool // the session's policy is an Epic's
-	Crew       bool // the session works as a crew
-	// LivePersonal: a live personal agent is in the session. LiveOther: a
-	// live agent of any other role (a narrator included). LiveWorker: a live
-	// agent that is not Stealth.
-	LivePersonal, LiveOther, LiveWorker bool
+	Policy HostMode // what the session's recorded policy makes it
+	Crew   bool     // the session works as a crew
+	// Live is the placements its live agents hold (RoleCaps(role).Standing).
+	Live Standings
 }
 
 // Hub reports whether the session is a Hub's: its policy says so, or a
 // personal agent lives in it.
-func (f SessionFacts) Hub() bool { return f.HubPolicy || f.LivePersonal }
+func (f SessionFacts) Hub() bool { return f.Policy == HostHub || f.Live.Has(StandPersonal) }
 
 // Epic reports whether the session is an Epic's for a personal agent's
-// admission: its policy, its crew, or a live worker says so.
-func (f SessionFacts) Epic() bool { return f.EpicPolicy || f.Crew || f.LiveWorker }
+// admission: its policy, its crew, or a live crew member says so.
+func (f SessionFacts) Epic() bool { return f.Policy == HostEpic || f.Crew || f.Live.Has(StandCrew) }
+
+// liveEpicAgent reports whether a live agent that belongs to an Epic (a
+// crew member or an observer) is in the session.
+func (f SessionFacts) liveEpicAgent() bool { return f.Live.Has(StandCrew) || f.Live.Has(StandObserver) }
 
 // Conflict reports a session that is both: one mixed before admission was
 // enforced. It admits nothing new and changes no role; nothing in it is
 // killed or changed.
-func (f SessionFacts) Conflict() bool { return f.Hub() && (f.EpicPolicy || f.Crew || f.LiveOther) }
+func (f SessionFacts) Conflict() bool {
+	return f.Hub() && (f.Policy == HostEpic || f.Crew || f.liveEpicAgent())
+}
 
 // AdmitRole decides whether an agent whose role is from ("" for none, or a
 // new agent) may hold role to in a session with facts f: "" admits it,
@@ -67,7 +81,7 @@ func AdmitRole(f SessionFacts, from, to string) string {
 // Epic's policy beats its directory: an Epic opened in the Hub stays an
 // Epic), and it works in a Hub directory or the session is a Hub's already.
 func AutoPersonal(f SessionFacts, labelled, summoned, unattended, inHub bool) bool {
-	return !labelled && !summoned && !unattended && !f.EpicPolicy && !f.Crew && !f.LiveOther && (inHub || f.Hub())
+	return !labelled && !summoned && !unattended && f.Policy != HostEpic && !f.Crew && !f.liveEpicAgent() && (inHub || f.Hub())
 }
 
 // HubRefusalNotice is what an agent refused admission to a Hub session is

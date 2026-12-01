@@ -47,8 +47,8 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 		return
 	}
 	for _, r := range recs {
-		// A Stealth agent is not the orchestrator's to supervise.
-		if !r.Live() || !s.holds(r) || core.Stealth(r.Role) {
+		// An agent its role does not supervise is not the orchestrator's.
+		if !r.Live() || !s.holds(r) || !core.RoleCaps(r.Role).Supervised {
 			continue
 		}
 		if !r.Kind.InProcess() {

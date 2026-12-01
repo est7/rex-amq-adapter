@@ -172,7 +172,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 		}
 	}
 	res := SummonResult{Parent: caller.Handle, Depth: caller.Depth + 1, DryRun: r.DryRun}
-	if r.Split && stealthTarget(recs, target, isHandle) {
+	if r.Split && ownTabTarget(recs, target, isHandle) {
 		res.Action, res.Reason = "refused", "a narrator or personal agent never shares a worker's tab: it runs in a tab of its own, so summon it without --split"
 		e.summonLog(caller, r, res)
 		return res, nil
@@ -386,14 +386,15 @@ func (e Env) refused(caller agent, r SummonRequest, res SummonResult, departed *
 	return res, nil
 }
 
-// stealthTarget reports whether target names a Stealth agent (core.Stealth):
-// a Stealth role, or a handle whose record, live or departed, has one.
-func stealthTarget(recs []agent, target string, isHandle bool) bool {
+// ownTabTarget reports whether target names an agent that never shares a
+// worker's tab, one of no crew (RoleCaps): such a role, or a handle whose
+// record, live or departed, has one.
+func ownTabTarget(recs []agent, target string, isHandle bool) bool {
 	if !isHandle {
-		return core.Stealth(target)
+		return !core.RoleCaps(target).Crew()
 	}
 	for _, rec := range recs {
-		if string(rec.Handle) == target && core.Stealth(rec.Role) {
+		if string(rec.Handle) == target && !core.RoleCaps(rec.Role).Crew() {
 			return true
 		}
 	}
@@ -466,8 +467,8 @@ func (e Env) reserve(ctx context.Context, caller agent, s Session, kind string, 
 	}
 	live := 0
 	for _, rec := range recs {
-		// A Stealth agent takes no place a worker would.
-		if rec.Live() && s.holds(rec) && !core.Stealth(rec.Role) {
+		// Only a crew member takes a worker's place.
+		if rec.Live() && s.holds(rec) && core.RoleCaps(rec.Role).Crew() {
 			live++
 		}
 	}

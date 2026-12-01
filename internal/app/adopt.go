@@ -717,7 +717,7 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 		}
 	}
 	mates := core.SessionMates(rec.BlockID, windowOf, peers)
-	if !arrived || core.Stealth(rec.Role) {
+	if !arrived || !core.RoleCaps(rec.Role).Announced {
 		// A narrator or personal agent arrives unannounced.
 		return mates
 	}

@@ -326,10 +326,10 @@ func (e Env) clearWindowNotes(ctx context.Context, h core.Handle) error {
 // leaveSession queues, for each live agent recorded in rec's session, a note
 // that rec's agent left. It reads only records, so a crash found by
 // collection, whose block is gone, is told like a SessionEnd. Like a join
-// it is advice: a failure is reported, and the departure stands. A Stealth
-// agent (core.Stealth) neither is told nor tells.
+// it is advice: a failure is reported, and the departure stands. An agent
+// its role does not announce (RoleCaps) neither is told nor tells.
 func (e Env) leaveSession(ctx context.Context, rec agent) {
-	if !placed(rec) || core.Stealth(rec.Role) {
+	if !placed(rec) || !core.RoleCaps(rec.Role).Announced {
 		return
 	}
 	recs, err := e.agents()
@@ -339,7 +339,7 @@ func (e Env) leaveSession(ctx context.Context, rec agent) {
 	}
 	note := core.LeftNotice(peerOf(rec))
 	for _, r := range recs {
-		if r.Live() && r.Handle != rec.Handle && together(r, rec) && !core.Stealth(r.Role) {
+		if r.Live() && r.Handle != rec.Handle && together(r, rec) && core.RoleCaps(r.Role).Announced {
 			if err := e.noteWindow(ctx, r.Handle, note); err != nil {
 				fmt.Fprintf(Diagnostics, "tell %s that %s left: %v\n", r.Handle, rec.Handle, err)
 			}

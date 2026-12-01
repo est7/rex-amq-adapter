@@ -81,8 +81,8 @@ func (s Store) PutPulse(id string, c PulseCursor) error {
 func (p Paths) crewPath(id string) string { return filepath.Join(p.SessionDir(id), "crew.json") }
 
 // SessionCrew is the crew a Rex session (an Epic) works as. A session has at
-// most one: its conventions brief every agent of the session that is not
-// Stealth, in whichever tab it runs. ClaimedBy is the agent whose join or epic
+// most one: its conventions brief every crew member of the session
+// (core.RoleCaps), in whichever tab it runs. ClaimedBy is the agent whose join or epic
 // claimed it.
 type SessionCrew struct {
 	Crew      string      `json:"crew"`

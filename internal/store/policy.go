@@ -54,6 +54,19 @@ func (p SessionPolicy) Hub() bool { return p.Kind == PolicyHub }
 // kind included.
 func (p SessionPolicy) Epic() bool { return p.Kind == PolicyEpic || p.Kind == "" && p.SessionID != "" }
 
+// Host is the host mode p gives its session (core.HostMode): the one place
+// a recorded policy is read as a Hub's or an Epic's. The zero policy (none
+// recorded) gives none.
+func (p SessionPolicy) Host() core.HostMode {
+	switch {
+	case p.Hub():
+		return core.HostHub
+	case p.Epic():
+		return core.HostEpic
+	}
+	return core.HostNone
+}
+
 // SessionPolicy reads the policy of Rex session sessionID; ok is false when
 // the session has none (no epic opened it, and no Hub adopted a personal
 // agent in it).

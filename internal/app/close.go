@@ -67,7 +67,7 @@ type CloseResult struct {
 //
 // It refuses a request without the user's words, and an Epic the Operator
 // may not close; unless
-// forced, also while an agent other than a Stealth one is not at rest or
+// forced, also while an agent a close waits for (RoleCaps) is not at rest or
 // holds unread mail. Membership, the link, and the busy check are decided
 // under LockEpicLifecycle and then LockLifecycle, so two closes of one Epic
 // (two tabs of the Hub, two op ids) converge on one termination: the second
@@ -526,8 +526,8 @@ func (e Env) linkTo(caller agent, me core.Endpoint, session string) (core.Link, 
 	return core.Link{}, fmt.Errorf("%w: %s is not an Epic linked to %s or its Hub (`rex-amq-adapter epic list` lists them); a session you did not open is the user's to close", ErrRefused, session, caller.Handle)
 }
 
-// unsettled names each live agent of epic, Stealth ones aside, that is not
-// at rest (unrest).
+// unsettled names each live agent of epic whose role a close waits for
+// (RoleCaps Unrest) that is not at rest (unrest).
 func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) ([]string, error) {
 	recs, err := e.agents()
 	if err != nil {
@@ -535,7 +535,7 @@ func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) (
 	}
 	var busy []string
 	for _, rec := range recs {
-		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID || core.Stealth(rec.Role) {
+		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID || !core.RoleCaps(rec.Role).Unrest {
 			continue
 		}
 		why, err := e.unrest(ctx, on, rec)

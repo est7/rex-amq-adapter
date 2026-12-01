@@ -255,7 +255,7 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 			if !r.Live() || r.Server != l.Epic.Server || r.SessionID != l.Epic.SessionID {
 				continue
 			}
-			if !core.Stealth(r.Role) {
+			if core.RoleCaps(r.Role).Crew() {
 				pe.ActiveMembers++
 			}
 			a, err := e.attention(r)

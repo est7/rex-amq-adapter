@@ -56,13 +56,11 @@ func (e Env) sessionFacts(session string, recs []agent, self core.Handle) (core.
 	if session == "" {
 		return f, store.SessionPolicy{}, nil
 	}
-	p, ok, err := e.Store.SessionPolicy(session)
+	p, _, err := e.Store.SessionPolicy(session)
 	if err != nil {
 		return f, p, err
 	}
-	if ok {
-		f.HubPolicy, f.EpicPolicy = p.Hub(), p.Epic()
-	}
+	f.Policy = p.Host()
 	if _, f.Crew, err = e.Store.SessionCrew(session); err != nil {
 		return f, p, err
 	}
@@ -70,24 +68,14 @@ func (e Env) sessionFacts(session string, recs []agent, self core.Handle) (core.
 		if !r.Live() || r.Handle == self || r.SessionID != session {
 			continue
 		}
-		switch {
-		case r.Role == core.PersonalRole:
-			f.LivePersonal = true
-		default:
-			f.LiveOther = true
-			f.LiveWorker = f.LiveWorker || !core.Stealth(r.Role)
-		}
+		f.Live.Add(core.RoleCaps(r.Role).Standing)
 	}
 	return f, p, nil
 }
 
 // withSelf is f with the live agent of role counted in.
 func withSelf(f core.SessionFacts, role string) core.SessionFacts {
-	if role == core.PersonalRole {
-		f.LivePersonal = true
-	} else {
-		f.LiveOther, f.LiveWorker = true, f.LiveWorker || !core.Stealth(role)
-	}
+	f.Live.Add(core.RoleCaps(role).Standing)
 	return f
 }
 

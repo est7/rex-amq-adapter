@@ -35,12 +35,12 @@ func (p Peer) named() string {
 // in self's own block (an agent this one replaced there). windowOf places
 // every block of the session; a peer whose block it does not list is
 // elsewhere. A Rex session holds one task, whose agents may fill several tabs
-// (a tab is a team), so these are the agents "beside" this one. A Stealth
-// agent (a narrator, a personal agent) is nobody's mate.
+// (a tab is a team), so these are the agents "beside" this one. An agent
+// its role does not announce (RoleCaps) is nobody's mate.
 func SessionMates(selfBlock string, windowOf map[string]string, peers []Peer) []Peer {
 	var out []Peer
 	for _, p := range peers {
-		if _, placed := windowOf[p.Block]; placed && p.Block != selfBlock && !Stealth(p.Role) {
+		if _, placed := windowOf[p.Block]; placed && p.Block != selfBlock && RoleCaps(p.Role).Announced {
 			out = append(out, p)
 		}
 	}
@@ -153,13 +153,13 @@ func OrchestratorLeft(p Peer) (subject, body string) {
 // others, the other live agents in its session (Peer.Lead), or, when left
 // led the goal, one peer to report that. to is empty when no lead is
 // involved.
-// A Stealth agent's departure is nobody's mail, and none is told to one: the
-// session watcher tells a narrator itself.
+// The departure of an agent its role does not announce is nobody's mail, and
+// none is told to one: the session watcher tells a narrator itself.
 func DepartureMail(left Peer, session string, others []Peer) (to []Handle, subject, body string) {
-	if Stealth(left.Role) {
+	if !RoleCaps(left.Role).Announced {
 		return nil, "", ""
 	}
-	others = slices.DeleteFunc(slices.Clone(others), func(p Peer) bool { return Stealth(p.Role) })
+	others = slices.DeleteFunc(slices.Clone(others), func(p Peer) bool { return !RoleCaps(p.Role).Announced })
 	for _, p := range others {
 		if p.Lead {
 			to = append(to, p.Handle)

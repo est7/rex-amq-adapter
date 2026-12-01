@@ -38,7 +38,7 @@ func (c SummonCheck) Error() string { return c.Reason }
 // mail just a linked narrator, so an agent it summoned could never report
 // back to it. It opens an Epic instead, whose orchestrator starts the crew.
 func GuardSummoner(role string) SummonCheck {
-	if role == PersonalRole {
+	if !RoleCaps(role).Summons {
 		return SummonCheck{Refused: true, Reason: "a personal agent coordinates Epics only; open one with '" + EpicOpenCommand + "'"}
 	}
 	return SummonCheck{}
