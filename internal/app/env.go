@@ -49,6 +49,10 @@ type Terminal interface {
 	NewTab(ctx context.Context, session, label string) (window, block string, err error)
 	MoveBlock(ctx context.Context, session, block, anchor string) error
 	CloseBlock(ctx context.Context, block string) error
+	// CloseBlockIn closes block only while it is in window of session; Rex
+	// refuses otherwise (ErrNotFound), so the check and the close are one
+	// call (a consult's close).
+	CloseBlockIn(ctx context.Context, session, window, block string) error
 	// KillSession ends a session and its processes (an Epic's close,
 	// internal/app/close.go).
 	KillSession(ctx context.Context, session string) error

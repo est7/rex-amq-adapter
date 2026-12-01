@@ -61,6 +61,8 @@ type fakeTerm struct {
 	closed         []string
 	closeErr       error // CloseBlock fails, closing nothing
 	closeHangs     bool  // CloseBlock waits until its context ends, as a stalled Rex would
+	closing        func(block string) // runs as CloseBlockIn starts: a move or an adoption racing the close
+	closeLost      bool               // CloseBlock closes the block, then fails, as a reply lost after Rex acted
 	newTabs        []string
 	launches       []launch
 	states         map[string]rex.Status                 // block -> program status, overriding state
@@ -746,7 +748,30 @@ func (f *fakeTerm) CloseBlock(ctx context.Context, block string) error {
 	}
 	delete(f.windows, block)
 	f.closed = append(f.closed, block)
+	if f.closeLost {
+		return errors.New("rex timed out")
+	}
 	return nil
+}
+
+// CloseBlockIn closes block only while it is in window of session.
+func (f *fakeTerm) CloseBlockIn(ctx context.Context, session, window, block string) error {
+	f.mu.Lock()
+	w, ok := f.windows[block]
+	in := ok && w == window && f.sessionOf(w) == session
+	hook := f.closing
+	f.mu.Unlock()
+	if hook != nil {
+		hook(block)
+		f.mu.Lock()
+		w, ok = f.windows[block]
+		in = ok && w == window && f.sessionOf(w) == session
+		f.mu.Unlock()
+	}
+	if !in {
+		return rex.ErrNotFound
+	}
+	return f.CloseBlock(ctx, block)
 }
 
 // KillSession ends session: its blocks are gone. A second kill finds

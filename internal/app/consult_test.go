@@ -18,6 +18,20 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
+// claudeScreen is Claude Code's screen with its input box holding box.
+func claudeScreen(t *testing.T, box string) string {
+	t.Helper()
+	name := "claude-empty.ansi"
+	if box != "" {
+		name = "claude-draft.ansi"
+	}
+	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 // consultWorld is a Hub whose session session:s holds the personal agent of
 // block:a; personal returns it as the Operator.
 func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal Operator) {
@@ -31,6 +45,17 @@ func consultWorld(t *testing.T) (e Env, term *fakeTerm, hubDir string, personal 
 	if err != nil || !ok || rec.Role != core.PersonalRole {
 		t.Fatalf("the personal agent: %+v %v %v", rec, ok, err)
 	}
+	// Each consult's tab shows an empty Claude Code box.
+	term.mu.Lock()
+	if term.screens == nil {
+		term.screens = map[string]string{}
+	}
+	term.started = func(l launch) {
+		term.mu.Lock()
+		term.screens[l.Block] = claudeScreen(t, "")
+		term.mu.Unlock()
+	}
+	term.mu.Unlock()
 	return e, term, hubDir, Operator{Agent: &rec, Loc: Location{Server: fakeServer, Block: "block:a"}}
 }
 
@@ -716,4 +741,154 @@ func TestConsultHoldsNoGlobalLockAcrossRex(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	free("a stalled consult close")
 	<-done
+}
+
+// Review S2 round 2: S2-1 a move between the checks and the close is
+// refused by Rex's scoped close; S2-4 an adoption racing the close is
+// departed with it, and a close whose reply is lost after Rex closed the
+// tab still ends the consult; S2-5 an idle harness with a draft is busy.
+func TestConsultCloseRaces(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	ctx := context.Background()
+	one := openConsult(t, e, personal, "one")
+	c1, _ := startConsult(t, &e, term, one, "c1")
+	// A move into the personal agent's tab while the close is under way.
+	term.mu.Lock()
+	term.closing = func(block string) {
+		term.mu.Lock()
+		term.windows[block] = term.windows["block:a"]
+		term.mu.Unlock()
+	}
+	term.mu.Unlock()
+	_, err := e.CloseConsult(ctx, personal, one.Block, true, false)
+	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || slices.Contains(term.closed, one.Block) {
+		t.Fatalf("a block moved during close: %v, closed %v", err, term.closed)
+	}
+	if r := recordNamed(t, e, c1.Handle); !r.Live() {
+		t.Fatal("a refused close departed the consultant")
+	}
+
+	// A first adoption racing the close: it is departed with the tab.
+	two := openConsult(t, e, personal, "two")
+	pid := orphan(t)
+	if err := e.bindConsultProcess(ctx, two.Receipt(), pid); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[two.Block] = rex.Process{PID: pid, Name: "claude"}
+	var adopted core.Handle
+	term.closing = func(string) {
+		term.mu.Lock()
+		term.label = core.ConsultantRole + " | x"
+		term.mu.Unlock()
+		prev := e.Ancestors
+		e.Ancestors = func() ([]proc, error) { return []proc{{PID: pid}}, nil }
+		a, err := e.Adopt(ctx, Location{Block: two.Block}, core.Claude, HookInput{SessionID: "c2", AgentPID: pid, Consult: two.Receipt()})
+		e.Ancestors = prev
+		if err != nil {
+			t.Errorf("the racing adoption: %v", err)
+			return
+		}
+		adopted = a.Agent.Handle
+		term.mu.Lock()
+		term.label = ""
+		term.mu.Unlock()
+	}
+	term.mu.Unlock()
+	if res, err := e.CloseConsult(ctx, personal, two.Block, true, false); err != nil || res.Action != "closed" {
+		t.Fatalf("close racing adoption: %+v %v", res, err)
+	}
+	if adopted == "" || recordNamed(t, e, adopted).Live() {
+		t.Fatalf("an adoption during close outlived its tab: %q", adopted)
+	}
+
+	// Rex closes the tab, then its reply is lost.
+	three := openConsult(t, e, personal, "three")
+	term.mu.Lock()
+	term.closing = nil
+	term.mu.Unlock()
+	c3, _ := startConsult(t, &e, term, three, "c3")
+	term.mu.Lock()
+	term.closeLost = true
+	term.mu.Unlock()
+	if res, err := e.CloseConsult(ctx, personal, three.Block, true, false); err != nil || res.Action != "closed" {
+		t.Fatalf("a lost close reply: %+v %v", res, err)
+	}
+	term.mu.Lock()
+	term.closeLost = false
+	term.mu.Unlock()
+	if recordNamed(t, e, c3.Handle).Live() {
+		t.Fatal("the consultant outlived its closed tab")
+	}
+
+	// An idle unadopted harness with a draft in its box.
+	four := openConsult(t, e, personal, "four")
+	pid4 := orphan(t)
+	if err := e.bindConsultProcess(ctx, four.Receipt(), pid4); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs[four.Block] = rex.Process{PID: pid4, Name: "claude"}
+	term.screens[four.Block] = claudeScreen(t, "draft")
+	term.mu.Unlock()
+	_, err = e.CloseConsult(ctx, personal, four.Block, false, false)
+	if c, r := faultOf(err); c != fault.Busy || r != "not_at_rest" || !strings.Contains(err.Error(), "draft") {
+		t.Fatalf("an idle draft: %v", err)
+	}
+}
+
+// Review S2 round 2: S2-2 an adoption that has not finished is no
+// adopted consult; S2-7 a retry replays against the host the launch
+// recorded, whatever live discovery would pick now; S2-8 a dry close of an
+// already closed consult repairs nothing.
+func TestConsultReplayAndStatus(t *testing.T) {
+	e, term, hubDir, personal := consultWorld(t)
+	ctx := context.Background()
+	outside := Operator{}
+	r := ConsultRequest{Name: "o", Harness: "claude", Asked: "o", OpID: "op:o"}
+	first, err := e.OpenConsult(ctx, outside, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putHub(t, e, "session:t", core.NewHubKey(fakeServer, hubDir)) // now there are two
+	again, err := e.OpenConsult(ctx, outside, r)
+	if err != nil || !again.Replayed || again.Block != first.Block {
+		t.Fatalf("replay after the Hub got a second session: %+v %v", again, err)
+	}
+	// An adoption whose lease is still adopting.
+	res := openConsult(t, e, personal, "a")
+	c, _ := startConsult(t, &e, term, res, "ca")
+	rec := recordNamed(t, e, c.Handle)
+	s := seedOf(rec)
+	s.Adopting = true
+	plant(t, e, s)
+	rcpt, _, _ := e.Store.Consult(res.Receipt())
+	if st := e.consultStatus(ctx, rcpt); st == ConsultAdopted {
+		t.Fatal("an unfinished adoption reads as adopted")
+	}
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if got, _, _ := e.AwaitConsult(short, res); got.Status == ConsultAdopted {
+		t.Fatalf("await reported an unfinished adoption adopted: %+v", got)
+	}
+	// A dry close of an already closed consult whose consultant is still
+	// live (its cleanup stopped halfway): the preview repairs nothing.
+	s.Adopting = false
+	plant(t, e, s)
+	rcpt.ClosedAt, rcpt.Closed = time.Now().UTC(), store.ConsultClosed
+	if err := e.Store.PutConsult(rcpt); err != nil {
+		t.Fatal(err)
+	}
+	before := stateFiles(t, e)
+	if r, err := e.CloseConsult(ctx, personal, res.Block, false, true); err != nil || !r.DryRun || r.Action != "already_closed" {
+		t.Fatalf("dry close of a closed consult: %+v %v", r, err)
+	}
+	sameState(t, "consult close --dry-run of a closed consult", before, stateFiles(t, e))
+	if !recordNamed(t, e, c.Handle).Live() {
+		t.Fatal("the preview departed the consultant")
+	}
+	// The real retry finishes it.
+	if r, err := e.CloseConsult(ctx, personal, res.Block, false, false); err != nil || r.Action != "already_closed" || recordNamed(t, e, c.Handle).Live() {
+		t.Fatalf("the retry did not finish the close: %+v %v", r, err)
+	}
 }
