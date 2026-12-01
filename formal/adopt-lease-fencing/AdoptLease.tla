@@ -15,16 +15,25 @@
 (*   - internal/app/lifecycle.go (releaseBound, sameBinding, sameLease)    *)
 (*   - internal/app/discovery.go (followMoves)                             *)
 (*                                                                         *)
-(* Concurrency fidelity note on labelPane (adopt.go:554-568):              *)
+(* Concurrency fidelity note on labelPane (adopt.go:31-33,494,552-568):    *)
 (*   labelPane holds LockPane(block) (not LockLifecycle), checks           *)
 (*   sameBinding(now, c.rec) at :564, and then calls Rex.RenameBlock at    *)
-(*   :567 while still holding LockPane. A competing commitAdoption holds   *)
-(*   LockLifecycle (:266) and can replace the lease while RenameBlock is   *)
-(*   in flight, so the old RenameBlock CAN finish writing late; LockPane   *)
-(*   serializes the replacement's labelPane after it to restore the pane   *)
-(*   label (lockfree_race_test.go:577-623), and finishAdoption (:622)      *)
-(*   still returns errSuperseded. ReconcileLabelStart / ReconcileLabelDone *)
-(*   split those two steps explicitly.                                     *)
+(*   :567 while still holding LockPane. Two Go realities are modeled:      *)
+(*   1. A competing commitAdoption holds LockLifecycle (:266) and can      *)
+(*      replace the lease while RenameBlock is in flight, so the old       *)
+(*      RenameBlock CAN finish writing late; LockPane serializes the       *)
+(*      replacement's labelPane after it to restore the pane label         *)
+(*      (lockfree_race_test.go:577-623), and finishAdoption (:622) still   *)
+(*      returns errSuperseded.                                             *)
+(*   2. Rex.RenameBlock errors (Adoption.LabelErr) are nonfatal by design  *)
+(*      (adopt.go:31-33,494,552): adoption still proceeds through          *)
+(*      finishAdoption with the previous handle displayed until a later    *)
+(*      rename succeeds. ReconcileLabelDone (success) and                  *)
+(*      ReconcileLabelFail (nonfatal LabelErr) model both outcomes, so     *)
+(*      PaneLabelMatchesLiveAdopted asserts convergence whenever the live  *)
+(*      replacement's RenameBlock succeeded (labelOK), while               *)
+(*      SupersededNeverStartsLabelWrite, SupersededNeverFinishesAdoption,  *)
+(*      and LockPane release hold unconditionally.                         *)
 (***************************************************************************)
 
 EXTENDS Naturals, FiniteSets
@@ -45,7 +54,7 @@ Adopters == {"a1", "a2"}
 
 VARIABLES
     identities,           \* [Handles -> [exists, sessions, currentConv, fenceSess, fenceGen, lastEpoch]]
-    leases,               \* [Handles -> [live, block, sess, proc, epoch, adopting]]
+    leases,               \* [Handles -> [live, block, sess, proc, epoch, adopting, labelOK]]
     procAlive,            \* [Procs -> BOOLEAN]
     blockSess,            \* [Blocks -> Sessions] (ground-truth Rex session of each block)
     paneLock,             \* [Blocks -> Adopters \cup {NONE}] (e.Store.LockPane at adopt.go:555)
@@ -156,7 +165,7 @@ EmptyId == [exists |-> FALSE, sessions |-> {}, currentConv |-> NONE,
             fenceSess |-> NONE, fenceGen |-> 0, lastEpoch |-> 0]
 
 EmptyLease == [live |-> FALSE, block |-> NONE, sess |-> NONE,
-               proc |-> NONE, epoch |-> 0, adopting |-> FALSE]
+               proc |-> NONE, epoch |-> 0, adopting |-> FALSE, labelOK |-> FALSE]
 
 InitAdopter(a) ==
     [pc         |-> "idle",
@@ -313,7 +322,8 @@ CommitAdoption(a) ==
                               sess     |-> sess,
                               proc     |-> p,
                               epoch    |-> ep,
-                              adopting |-> adoptingFlag]
+                              adopting |-> adoptingFlag,
+                              labelOK  |-> FALSE]
                  repH == IF occH # NONE /\ occH # targetH THEN occH ELSE NONE
                  commitSnap == [present   |-> TRUE,
                                 handle    |-> targetH,
@@ -368,10 +378,11 @@ ReconcileLabelStart(a) ==
                             departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
                             supersededFinish, staleFinish>>
 
-\* labelPane step 2 (adopt.go:567): RenameBlock RPC completes and releases LockPane.
-\* Because LockLifecycle was NOT held during the RPC, a replacement may have committed
-\* in between, so this write may land late; LockPane forces the replacement's labelPane
-\* to run afterward and converge paneLabel[c.block] to the replacement's handle.
+\* labelPane step 2a (adopt.go:567): RenameBlock RPC succeeds (LabelErr == nil)
+\* and releases LockPane. Because LockLifecycle was NOT held during the RPC, a
+\* replacement may have committed in between, so this write may land late; LockPane
+\* forces the replacement's labelPane to run afterward and converge paneLabel[c.block]
+\* whenever the replacement's own RenameBlock succeeds.
 ReconcileLabelDone(a) ==
     /\ adopter[a].pc = "reconcile_label_rpc"
     /\ LET c == adopter[a].committed
@@ -379,9 +390,27 @@ ReconcileLabelDone(a) ==
        IN
        /\ paneLock[c.block] = a
        /\ paneLabel' = [paneLabel EXCEPT ![c.block] = h]
+       /\ leases' = IF SameBinding(h, c)
+                    THEN [leases EXCEPT ![h].labelOK = TRUE]
+                    ELSE leases
        /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
        /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
-       /\ UNCHANGED <<identities, leases, procAlive, blockSess, departSnap,
+       /\ UNCHANGED <<identities, procAlive, blockSess, departSnap,
+                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                      supersededLabelStart, supersededFinish, staleFinish>>
+
+\* labelPane step 2b (adopt.go:31-33,494,552,567): RenameBlock RPC fails with a
+\* nonfatal Rex error (LabelErr != nil) and releases LockPane. paneLabel stays as
+\* it was (possibly showing an earlier handle), labelOK stays FALSE, and Reconcile
+\* still proceeds to admitHeld and finishAdoption.
+ReconcileLabelFail(a) ==
+    /\ adopter[a].pc = "reconcile_label_rpc"
+    /\ LET c == adopter[a].committed
+       IN
+       /\ paneLock[c.block] = a
+       /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
+       /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
+       /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLabel, departSnap,
                       departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
                       supersededLabelStart, supersededFinish, staleFinish>>
 
@@ -502,6 +531,7 @@ Next ==
     \/ \E a \in Adopters : CommitAdoption(a)
     \/ \E a \in Adopters : ReconcileLabelStart(a)
     \/ \E a \in Adopters : ReconcileLabelDone(a)
+    \/ \E a \in Adopters : ReconcileLabelFail(a)
     \/ \E a \in Adopters : ReconcileFinishAdoption(a)
     \/ \E p \in Procs : ProcessDies(p)
     \/ \E h \in Handles : MoveBlockSession(h)
@@ -546,14 +576,18 @@ SupersededNeverFinishesAdoption == ~supersededFinish
 
 MovedAdoptionNeverFinishesStale == ~staleFinish
 
-\* Final label convergence: once all adopters settle, LockPane is released and every live
-\* adopted handle's pane label matches the live replacement (never stays on a late write).
+\* Final label convergence (conditional on successful RenameBlock, i.e., LabelErr == nil):
+\* Once all adopters settle, LockPane is released unconditionally, and for every live
+\* adopted handle whose RenameBlock succeeded (labelOK = TRUE), paneLabel[b] equals that
+\* live handle (never stays on an earlier superseded late write). When RenameBlock fails
+\* with a nonfatal LabelErr (adopt.go:31-33,494), adoption still completes with the prior
+\* label displayed.
 PaneLabelMatchesLiveAdopted ==
     (\A a \in Adopters : adopter[a].pc \in {"idle", "done", "refused", "superseded", "failed"}) =>
         \A b \in Blocks :
             /\ paneLock[b] = NONE
             /\ \A h \in Handles :
-                   (leases[h].live /\ ~leases[h].adopting /\ leases[h].block = b /\ paneLabel[b] # NONE) =>
+                   (leases[h].live /\ ~leases[h].adopting /\ leases[h].labelOK /\ leases[h].block = b) =>
                        paneLabel[b] = h
 
 =============================================================================

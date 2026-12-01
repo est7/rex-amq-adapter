@@ -63,7 +63,9 @@ export const step = (action, from, to) => {
     case "ReconcileLabelStart":
       return "labelPane locks pane and verifies binding";
     case "ReconcileLabelDone":
-      return "labelPane finishes RenameBlock and unlocks pane";
+      return "labelPane RenameBlock succeeds and unlocks pane";
+    case "ReconcileLabelFail":
+      return "labelPane RenameBlock fails nonfatally and unlocks pane";
     case "ReconcileFinishAdoption":
       return "reconcile clears adopting under lock";
     case "ProcessDies":
