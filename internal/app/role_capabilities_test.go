@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ type roleOutcome struct {
 	hub, epic, conflictBesidePersonal                                bool
 	autoPersonalBeside, personalAdmittedBeside, workerAdmittedBeside bool
 	// Roster and announcements.
-	listed, mate, departureMailed, departureHeard, leftNoteSent, leftNoteHeard bool
+	listed, mate, arrivalNoted, departureMailed, departureHeard, leftNoteSent, leftNoteHeard bool
 	// Crew work: the crew it is briefed in, error routing, and stand-in.
 	crewBriefed, errorPeer, standIn, holdsCrewClaim bool
 	// Supervision and close-time unrest.
@@ -41,7 +42,7 @@ type roleOutcome struct {
 func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 	worker := roleOutcome{
 		epic: true, conflictBesidePersonal: true, workerAdmittedBeside: true,
-		listed: true, mate: true, departureMailed: true, departureHeard: true, leftNoteSent: true, leftNoteHeard: true,
+		listed: true, mate: true, arrivalNoted: true, departureMailed: true, departureHeard: true, leftNoteSent: true, leftNoteHeard: true,
 		crewBriefed: true, errorPeer: true, standIn: true, holdsCrewClaim: true,
 		supervised: true, unrestCounted: true,
 		takesWorkerPlace: true,
@@ -146,6 +147,12 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.joinSession(ctx, recordOf(t, e, "pi-01"), rex.Block{ID: "block:r", WindowID: "window:1", SessionID: session}, mustAgents(t, e), true)
+	arrival, err := e.Store.TakeWindowNotes("pi-02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.arrivalNoted = slices.ContainsFunc(arrival, func(n string) bool { return strings.Contains(n, "pi-01") })
 	agents, err := e.SessionAgents(sess, false)
 	if err != nil {
 		t.Fatal(err)
@@ -244,4 +251,47 @@ func splitRefused(t *testing.T, e Env, target string) bool {
 	}()
 	res := summon(t, e, Location{Block: "block:x"}, target, func(r *SummonRequest) { r.Split, r.DryRun, r.Asked = true, true, "split one" })
 	return res.Action == "refused" && strings.Contains(res.Reason, "never shares a worker's tab")
+}
+
+func mustAgents(t *testing.T, e Env) []agent {
+	t.Helper()
+	recs, err := e.agents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return recs
+}
+
+// A recorded policy decides the host mode as the store reads it: a legacy
+// policy without a kind is an Epic's (no personal agent starts beside it),
+// a Hub's is a Hub's, and a session with none is neither.
+func TestRoleCapabilitiesPreserveBehaviorLegacyPolicy(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{})
+	write := func(session, body string) {
+		path := filepath.Join(e.Paths.SessionDir(session), "policy.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("session:legacy", `{"session_id":"session:legacy","created_at":"2026-11-15T00:00:00Z"}`)
+	write("session:hub", `{"kind":"hub","session_id":"session:hub","created_at":"2026-11-15T00:00:00Z"}`)
+	for session, w := range map[string]struct{ hub, epic, auto bool }{
+		"session:legacy": {epic: true},
+		"session:hub":    {hub: true, auto: true},
+		"session:none":   {auto: true},
+	} {
+		f, _, err := e.sessionFacts(session, nil, "nobody")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Hub() != w.hub || f.Epic() != w.epic || core.AutoPersonal(f, false, false, false, true) != w.auto {
+			t.Errorf("%s: facts %+v hub %v epic %v auto %v, want %+v", session, f, f.Hub(), f.Epic(), core.AutoPersonal(f, false, false, false, true), w)
+		}
+		if reason := core.AdmitRole(f, "", core.PersonalRole); (reason == core.ReasonNoPersonal) != w.epic {
+			t.Errorf("%s: personal admission %q", session, reason)
+		}
+	}
 }

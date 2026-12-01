@@ -25,7 +25,8 @@ const (
 )
 
 // MailScope is whom an agent of a role writes to, as its start notice
-// teaches it; the gateway (CanExchange) enforces it.
+// (SessionNotice) teaches it. It is guidance: the gateway (CanExchange)
+// decides each exchange from the endpoints' roles.
 type MailScope uint8
 
 const (
