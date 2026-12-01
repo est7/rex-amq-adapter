@@ -34,17 +34,17 @@ Properties that **PASS** on `f7382c15`:
 - `internal/app/adopt.go:509-519` (`Adopt` -> `redeliverPending`)
 
 **TLC / `/statechart` counterexample (11 steps, exact trace from `PersonalFailover.cfg`):**
-1. Starting from `p1` live and `p2` departed, `p2` publishes a new live lease (`AdoptPersonal(p2)`, `adopt.go:443`) and enters `provisioning` (`adopt.go:488, 530`), making both `p1` and `p2` live.
+1. Starting from `p1` departed and `p2` live, `p1` publishes a new live lease under `LockLifecycle` (`AdoptPersonal(p1)`, `adopt.go:443`) and enters `provisioning` (`adoptSweep[p1] = "provisioning"`), making both `p1` and `p2` live.
 2. Narrator calls `routeNarratorMail` (`route.go:249`); preferred personal agent `p1` (`l.Personal`) is live, so `o.To = [p1]`.
 3. Pre-append `admits(o)` (`managed.go:207`) passes (`p1` is live).
 4. Narrator runs `keepNarratorMail` -> `AppendHubInbox` (`managed.go:242`, `store/hubinbox.go:125`), durably persisting entry `#1` to `inbox.jsonl`.
 5. Narrator calls `Env.post` (`managed.go:288`), passing `checkedRecipients` (`gateway.go:328`) and starting `AMQ.Post` to `p1`.
 6. Mid-delivery, `p1` departs (`park` -> `releaseBound`, `lifecycle.go:161-193`), entering `departing` (`Unfinished = true`).
-7. `p2` completes `provisionHeld` / `finishAdoption` under `LockHandle(p2)` (`AdoptProvision(p2)`, `adopt.go:488, 509, 530`).
+7. `p1`'s adoption runs `provisionHeld` under `LockHandle(p1)` (`adopt.go:488, 530`) and `finishAdoption` under `LockLifecycle` (`adopt.go:509, 613`), sees `p1`'s lease is no longer live (`stillCommitted` fails), and aborts without running `redeliverPending` (`AdoptProvision(p1)` -> `adoptSweep[p1] = "none"`).
 8. `finishDeparture(p1)` acquires `LockHandle(p1)` (`lifecycle.go:263`) and snapshots `amq.Unread(root, p1)` (`FinishDepScan(p1)`, `route.go:366`), finds no unread message yet, and advances to `Store.FinishDeparture(p1)`.
 9. `AMQ.Post` (`gateway.go:338`) writes `msg1` into `p1`'s `inbox/new/`.
 10. `managed.post` calls `repairWakers(ctx, [p1])` (`managed.go:317, 462-478`), sees `!rec.Live()` at `managed.go:471` and skips it, then records `DeliveryDelivered{MsgID: msg1, RoutedTo: p1}` (`managed.go:351`) and exits 0.
-11. `finishDeparture(p1)` checks `sameDeparture` and calls `Store.FinishDeparture(p1)` (`lifecycle.go:296-299`, clearing `Unfinished = false`). System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub with an empty inbox.
+11. `finishDeparture(p1)` checks `sameDeparture` under `LockLifecycle`, calls `Store.FinishDeparture(p1)` (`lifecycle.go:291-299`, clearing `Unfinished = false`), and releases `LockHandle(p1)`. System stutters forever: `msg1` sits unread in departed `p1`'s mailbox with `Store.Redelivered(msg1) == false`, while `p2` is live in the same Hub with an empty inbox. *(Multi-worker `check.sh` may interleave `PersonalDepart(p1)` earlier, immediately after `RouteNarratorMail`, with the same `p1` adoption abort and stranded end state.)*
 
 **Separate direct Go witness (both peers already live, no adoption needed):**
 Even when `p1` (`claude-02`) and `p2` (`claude-03`) are both already live before the send starts, `p1` can pass `routeNarratorMail` (`route.go:249`), pre-append `admits(o)` (`managed.go:207`), `AppendHubInbox` (`managed.go:242`), and `Env.post`'s `checkedRecipients` (`gateway.go:328`), then depart and finish `park` -> `finishDeparture` (`redeliverFrom` sees empty inbox, `Store.FinishDeparture` clears `Unfinished = false`) immediately before `AMQ.Post` (`gateway.go:338`) writes `p1`'s inbox. This applies to *any* live personal target (preferred or non-preferred peer).
