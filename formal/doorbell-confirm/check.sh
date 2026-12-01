@@ -61,8 +61,13 @@ trap 'rm -rf "$tmpdir"' EXIT
 run_tlc() {
 	local cfg="$1"
 	local label="$2"
+	local work="$tmpdir/work-${label}"
 	local out_file="$tmpdir/${label}.out"
 	local status=0
+
+	mkdir -p "$work"
+	cp "$script_dir/DoorbellConfirm.tla" "$work/DoorbellConfirm.tla"
+	cp "$cfg" "$work/run.cfg"
 
 	set +e
 	"$JAVA_BIN" -XX:+UseParallelGC \
@@ -71,8 +76,8 @@ run_tlc() {
 		-workers 1 \
 		-metadir "$tmpdir/meta-${label}" \
 		-cleanup \
-		-config "$cfg" \
-		"$script_dir/DoorbellConfirm.tla" >"$out_file" 2>&1
+		-config "$work/run.cfg" \
+		"$work/DoorbellConfirm.tla" >"$out_file" 2>&1
 	status=$?
 	set -e
 
@@ -92,5 +97,20 @@ run_tlc() {
 	fi
 }
 
-run_tlc "$script_dir/DoorbellConfirm.cfg" "full"
-run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart"
+case "${1:-}" in
+	--scoped)
+		run_tlc "$script_dir/DoorbellConfirmScoped.cfg" "scoped"
+		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart"
+		;;
+	"")
+		rc=0
+		run_tlc "$script_dir/DoorbellConfirmScoped.cfg" "scoped" || rc=$?
+		run_tlc "$script_dir/DoorbellConfirmChart.cfg" "chart" || rc=$?
+		run_tlc "$script_dir/DoorbellConfirm.cfg" "baseline" || rc=$?
+		run_tlc "$script_dir/DoorbellConfirmStealth.cfg" "stealth" || rc=$?
+		exit "$rc"
+		;;
+	*)
+		run_tlc "$1" "custom"
+		;;
+esac

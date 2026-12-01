@@ -254,31 +254,116 @@ func sanitizeQuestion(raw string) string {
 	return res
 }
 
+// sanitizeSafeVTPrefix preserves valid printable lines and complete closed SGR
+// escape sequences (\x1b[...m) so real terminal fixtures such as
+// testdata/claude-empty.ansi pass through intact, while stripping unterminated
+// or non-SGR escape sequences and raw control characters so concatenated frames
+// always start on a clean line boundary.
+func sanitizeSafeVTPrefix(raw string) string {
+	var b strings.Builder
+	hasSGR := false
+	rs := []rune(raw)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if r == 0x1b {
+			if i+1 < len(rs) && rs[i+1] == '[' {
+				j := i + 2
+				validParams := true
+				for j < len(rs) && (rs[j] < 0x40 || rs[j] > 0x7e) {
+					if (rs[j] < '0' || rs[j] > '9') && rs[j] != ';' {
+						validParams = false
+					}
+					j++
+				}
+				if j < len(rs) && rs[j] == 'm' && validParams {
+					for k := i; k <= j; k++ {
+						b.WriteRune(rs[k])
+					}
+					hasSGR = true
+					i = j
+					continue
+				}
+				if j < len(rs) {
+					i = j
+				} else {
+					break
+				}
+			}
+			continue
+		}
+		if !utf8.ValidRune(r) || r == utf8.RuneError {
+			continue
+		}
+		if r == '\n' {
+			b.WriteByte('\n')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 8192 {
+			break
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return ""
+	}
+	if hasSGR {
+		out += "\x1b[0m"
+	}
+	if !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return out
+}
+
+func sanitizeSafeCmd(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if !utf8.ValidRune(r) || r == utf8.RuneError || unicode.IsControl(r) || r == 0x1b {
+			continue
+		}
+		switch r {
+		case '⚠', '│':
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 80 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // FuzzCountdownNeverBoxEmpty constructs active Claude Code self-denying
-// permission countdown dialogs with fuzzed transcript prefixes, commands,
-// questions, and timestamps, asserting that an active countdown dialog is never
-// misclassified as BoxEmpty.
+// permission countdown dialogs with terminal-safe transcript prefixes,
+// commands, questions, and timestamps, asserting that an active countdown
+// dialog is never misclassified as BoxEmpty. Raw malformed VT escape fuzzing is
+// covered separately by FuzzInspectAndParsersNoPanic.
 func FuzzCountdownNeverBoxEmpty(f *testing.F) {
 	rule := strings.Repeat("─", 40)
 	f.Add("", "rm -rf /tmp/x", "to proceed", uint8(1), uint8(24))
 	f.Add("⏺ Working on task\n", "git push --force", "to run this command", uint8(0), uint8(5))
-	// Existing real-world scrollback pattern from screen_test.go ("box in the scrollback").
+	// Existing real-world scrollback patterns from screen_test.go ("box in the scrollback").
 	f.Add(rule+"\n❯ \n"+rule+"\n", "rm -rf /tmp/x", "to proceed", uint8(1), uint8(24))
 	if b, err := os.ReadFile(filepath.Join("testdata", "claude-empty.ansi")); err == nil {
 		f.Add(string(b)+"\n", "rm -rf /tmp/x", "to proceed", uint8(1), uint8(24))
 	}
+	// Regression seed: unterminated CSI in fuzzed prefix must be sanitized at
+	// the frame boundary so it never swallows the constructed dialog warning.
+	f.Add("\x1b[", "123", "to proceed", uint8(1), uint8(24))
 
-	f.Fuzz(func(t *testing.T, prefix, cmd, q string, mins, secs uint8) {
-		if len(prefix) > 8192 || len(cmd) > 512 {
+	f.Fuzz(func(t *testing.T, rawPrefix, rawCmd, q string, mins, secs uint8) {
+		if len(rawPrefix) > 8192 || len(rawCmd) > 512 {
 			return
 		}
+		prefix := sanitizeSafeVTPrefix(rawPrefix)
 		mm := int(mins % 10)
 		ss := int(secs % 60)
 		question := sanitizeQuestion(q)
-		cleanCmd := strings.ReplaceAll(strings.ReplaceAll(cmd, "\n", " "), "\r", " ")
-		if len(cleanCmd) > 80 {
-			cleanCmd = cleanCmd[:80]
-		}
+		cleanCmd := sanitizeSafeCmd(rawCmd)
 		clock := string(rune('0'+mm)) + ":" + string(rune('0'+ss/10)) + string(rune('0'+ss%10))
 		dlg := "╌╌╌╌\n│ " + cleanCmd + "\n╌╌╌╌\n" +
 			"⚠ Claude Code will automatically block this request in " + clock + ", to avoid holding up an unattended session\n" +

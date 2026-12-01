@@ -10,49 +10,50 @@
  *   - internal/app/inject.go      (Inject, inject, clearLeftover, erase, confirm)
  *   - internal/store/turn.go      (TurnRecord, UpdateTurn, Turn, PutTurn)
  *   - internal/core/watchdog.go   (Stuck, MayMove, Delivered, Episode)
- *   - internal/app/watchdog.go    (watchPeer, stepPeer, observe, report)
+ *   - internal/app/watchdog.go    (watchdog, watchPeer, stepPeer, observe, report)
+ *   - internal/core/gateway.go    (Stealth)
  *   - internal/core/activity.go   (HarnessProfile, AssessActivity)
  *   - internal/app/activity.go    (assessActivity, readTurn, inspectSurface)
  *   - internal/app/hook.go        (Hook, announce, recordTurn, recordTurnIdleAt)
  *   - internal/app/title.go       (PaneTitle, healTurnIdle, healTurnIdleCAS)
  *
- * Safety invariants verified:
- *   1. NeverEraseUserDraft: ctrl+u (erase) is never issued when the input box
- *      holds a user draft (neither in clearLeftover nor in DecideConfirm).
- *   2. NoFalseAcceptedWhileOursInBox: Inject never records Accepted while our
- *      doorbell text remains unsubmitted in the input box, even under frozen
- *      OSC working, competing turn opens, competing OSC rises, or capture errors.
- *   3. PendingPreservedWhileOursInBox: whenever our doorbell sits unsubmitted
- *      in the input box, Store.Pending stays set until submission or verified
- *      erasure, surviving injector crashes and capture/erase errors.
- *   4. TurnSeqMonotonic: TurnRecord.Seq never decreases within a live incarnation
- *      (UpdateTurn flock + healTurnIdleCAS Seq guard).
- *   5. NoSilentAgentWorkingWatchdogAlarm: Watchdog never reports Stuck on a
- *      backed CodeAgentWorking streak while TurnWorking is fresh (< MaxQuiet).
- *
- * Temporal liveness verified under fairness:
- *   - NoSilentStarvationUnderFrozenOSC: whenever unread mail exists and OSC
- *     7501 stays frozen at working (whether the turn ledger is absent, stale
- *     from a dead incarnation, TurnWorking stuck quiet past MaxQuiet, or
- *     TurnIdle under agy or codex), the mail eventually reaches a resolved
- *     state (drained, legitimately Accepted, or surfaced by Watchdog report).
+ * Indivisible RPC / step boundaries modeled faithfully:
+ *   - clearLeftover and confirm-timeout cleanup split into 3 RPC steps:
+ *       1) CaptureVT + classification (InjClearLeftoverCapture / InjConfirmTimeoutCapture)
+ *       2) SendKeys("ctrl+u") (InjEraseSendKeys) — derives erasedUserDraft from actual box at keypress
+ *       3) CaptureVT verification (InjEraseVerify) — clears Pending only when box verified empty
+ *   - Readiness check vs mailbox admission vs SetPending split across:
+ *       1) assessActivity(FullScreen) + DecideWrite (InjAssessReady)
+ *       2) admit() empty -> Accepted/nothing_unread without Pending or PTY write (InjAdmitEmpty)
+ *          or admit() non-empty -> SetPending (InjAdmitAndPend)
+ *   - Concurrent mailbox drain (MailboxDrain) can flip unread TRUE -> FALSE at any step.
+ *   - Hook working updates separate explicit turn opens (HookOpenTurn, increments Seq) from
+ *     same-sequence working heartbeats (HookWorkingHeartbeat, e.g. EventPostTool, refreshes At
+ *     without incrementing Seq or creating a TurnSeq confirmation edge).
+ *   - Watchdog models role eligibility (role = "worker" supervised non-stealth vs role = "stealth"
+ *     narrator/personal skipped by watchdog.go:51) and notification delivery failure
+ *     (WatchdogReportFail, watchdog.go:555-561).
  *)
 
 EXTENDS Integers, Sequences
 
 CONSTANTS
-    OSCModes,          \* Subset of {"normal", "frozen_working", "absent"}
-    Profiles,          \* Subset of {"agy", "codex"} ("agy": OSCWorkingIsTurn=FALSE; "codex": TRUE)
-    InitBoxes,         \* Subset of {"empty", "user_draft", "missing"}
-    InitTurnPhases,    \* Subset of {"absent", "stale_inc", "working", "idle"}
-    AllowPaneTitle,    \* BOOLEAN: enable PaneTitle(idle) CAS healing callbacks (agy Esc-cancel)
-    MaxSeq,            \* Upper bound on TurnRecord.Seq (e.g. 2)
-    MaxFaults          \* Bound on total faults/perturbations per trace (crashes, I/O errors, draft edits, OSC flips)
+    OSCModes,                 \* Subset of {"normal", "frozen_working", "absent"}
+    Profiles,                 \* Subset of {"agy", "codex"} ("agy": OSCWorkingIsTurn=FALSE; "codex": TRUE)
+    Roles,                    \* Subset of {"worker", "stealth"} ("stealth": narrator/personal skipped by watchdog.go:51)
+    InitBoxes,                \* Subset of {"empty", "user_draft", "missing"}
+    InitTurnPhases,           \* Subset of {"absent", "stale_inc", "working", "idle"}
+    AllowPaneTitle,           \* BOOLEAN: enable PaneTitle(idle) CAS healing callbacks (agy Esc-cancel)
+    AllowUserEditDuringErase, \* BOOLEAN: TRUE models real CaptureVT -> SendKeys("ctrl+u") RPC race (S3-1)
+    AllowDrain,               \* BOOLEAN: enable concurrent MailboxDrain (S3-3)
+    MaxSeq,                   \* Upper bound on TurnRecord.Seq (e.g. 2)
+    MaxFaults                 \* Bound on total faults/perturbations per trace
 
 VARIABLES
     \* Fixed scenario parameters chosen at Init
     profile,           \* "agy" | "codex"
     oscMode,           \* "normal" | "frozen_working" | "absent"
+    role,              \* "worker" | "stealth"
 
     \* External environment & terminal state
     unread,            \* BOOLEAN: admitted unread mail waits for this handle
@@ -70,7 +71,9 @@ VARIABLES
     pending,           \* BOOLEAN: Store.Pending(block) is set
 
     \* Injector control & confirmation state (internal/app/inject.go)
-    injPC,             \* "idle" | "pre_write" | "confirming"
+    injPC,             \* "idle" | "erase_leftover" | "verify_erase_leftover"
+                       \* | "admit" | "pre_write" | "confirming"
+                       \* | "erase_timeout" | "verify_erase_timeout"
     preTurnSeq,        \* 0..MaxSeq
     preOSCWorking,     \* BOOLEAN
     preOSCReports,     \* BOOLEAN
@@ -87,13 +90,13 @@ VARIABLES
     faultsLeft,        \* 0..MaxFaults
 
     \* Safety-violation latches (must remain FALSE in every reachable state)
-    erasedUserDraft,   \* TRUE iff erase (ctrl+u) ran while box = "user_draft"
+    erasedUserDraft,   \* TRUE iff SendKeys("ctrl+u") arrived while box = "user_draft"
     falseAccepted,     \* TRUE iff Accepted recorded while box = "ours"
     seqRegressed,      \* TRUE iff turnSeq decreased within live incarnation
     wdFalseWorking     \* TRUE iff watchdog reported Stuck on CodeAgentWorking
 
 vars == <<
-    profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+    profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
     turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
     pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
     lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -153,47 +156,14 @@ IsStuck ==
     /\ lastCode /= "agent_working"
     /\ stuckElapsed
 
+\* internal/app/watchdog.go:49-58 & internal/core/gateway.go:40 (Stealth skipped by watchdog)
+WatchdogEligible == role = "worker"
+
 \* Terminal resolution predicate for liveness
 Resolved ==
     \/ ~unread
     \/ lastOutcome = "accepted"
     \/ wdReported
-
-\* ---------------------------------------------------------------------------
-\* Type invariant
-\* ---------------------------------------------------------------------------
-
-TypeOK ==
-    /\ profile \in Profiles
-    /\ oscMode \in OSCModes
-    /\ unread \in BOOLEAN
-    /\ box \in {"empty", "user_draft", "ours", "missing"}
-    /\ oscWorking \in BOOLEAN
-    /\ oscNewerThanTurn \in BOOLEAN
-    /\ turnPhase \in {"absent", "stale_inc", "working", "idle"}
-    /\ turnSeq \in 0..MaxSeq
-    /\ turnQuietStale \in BOOLEAN
-    /\ pendingHealSeq \in 0..MaxSeq
-    /\ pending \in BOOLEAN
-    /\ injPC \in {"idle", "pre_write", "confirming"}
-    /\ preTurnSeq \in 0..MaxSeq
-    /\ preOSCWorking \in BOOLEAN
-    /\ preOSCReports \in BOOLEAN
-    /\ empties \in 0..2
-    /\ sawOurs \in BOOLEAN
-    /\ lastOutcome \in {"none", "accepted", "deferred"}
-    /\ lastCode \in {
-        "none", "agent_working", "working_unconfirmed", "draft_in_box",
-        "box_not_found", "agent_state_unknown", "not_submitted",
-        "cleanup_unverified", "unconfirmed", "rex_error", "box_emptied"
-       }
-    /\ stuckElapsed \in BOOLEAN
-    /\ wdReported \in BOOLEAN
-    /\ faultsLeft \in 0..MaxFaults
-    /\ erasedUserDraft \in BOOLEAN
-    /\ falseAccepted \in BOOLEAN
-    /\ seqRegressed \in BOOLEAN
-    /\ wdFalseWorking \in BOOLEAN
 
 ResetConfirmLocals ==
     /\ preTurnSeq' = 0
@@ -203,12 +173,55 @@ ResetConfirmLocals ==
     /\ sawOurs' = FALSE
 
 \* ---------------------------------------------------------------------------
+\* Type invariant
+\* ---------------------------------------------------------------------------
+
+TypeOK ==
+    /\ profile \in Profiles
+    /\ oscMode \in OSCModes
+    /\ role \in Roles
+    /\ unread \in BOOLEAN
+    /\ box \in {"empty", "user_draft", "ours", "missing"}
+    /\ oscWorking \in BOOLEAN
+    /\ oscNewerThanTurn \in BOOLEAN
+    /\ turnPhase \in {"absent", "stale_inc", "working", "idle"}
+    /\ turnSeq \in 0..MaxSeq
+    /\ turnQuietStale \in BOOLEAN
+    /\ pendingHealSeq \in 0..MaxSeq
+    /\ pending \in BOOLEAN
+    /\ injPC \in {
+        "idle", "erase_leftover", "verify_erase_leftover",
+        "admit", "pre_write", "confirming",
+        "erase_timeout", "verify_erase_timeout"
+       }
+    /\ preTurnSeq \in 0..MaxSeq
+    /\ preOSCWorking \in BOOLEAN
+    /\ preOSCReports \in BOOLEAN
+    /\ empties \in 0..2
+    /\ sawOurs \in BOOLEAN
+    /\ lastOutcome \in {"none", "accepted", "deferred"}
+    /\ lastCode \in {
+        "none", "agent_working", "working_unconfirmed", "draft_in_box",
+        "box_not_found", "agent_state_unknown", "not_submitted",
+        "cleanup_unverified", "unconfirmed", "rex_error", "box_emptied",
+        "nothing_unread"
+       }
+    /\ stuckElapsed \in BOOLEAN
+    /\ wdReported \in BOOLEAN
+    /\ faultsLeft \in 0..MaxFaults
+    /\ erasedUserDraft \in BOOLEAN
+    /\ falseAccepted \in BOOLEAN
+    /\ seqRegressed \in BOOLEAN
+    /\ wdFalseWorking \in BOOLEAN
+
+\* ---------------------------------------------------------------------------
 \* Initial states
 \* ---------------------------------------------------------------------------
 
 Init ==
     /\ profile \in Profiles
     /\ oscMode \in OSCModes
+    /\ role \in Roles
     /\ unread = TRUE
     /\ box \in InitBoxes
     /\ oscWorking = CASE oscMode = "frozen_working" -> TRUE
@@ -240,49 +253,99 @@ Init ==
 \* Injector actions (internal/app/inject.go & internal/core/inject.go)
 \* ---------------------------------------------------------------------------
 
-\* internal/app/inject.go:232-271 (clearLeftover + erase)
-\* Only erases when screen.BoxHolds(kind, vt, pending) matches our exact doorbell.
-\* Any other text (including a user draft) is left untouched and Pending is cleared.
-InjClearLeftover ==
+\* Step 1 of clearLeftover — internal/app/inject.go:232-253 (CaptureVT + BoxHolds classification).
+\* If BoxHolds(pending) matches, transitions to erase_leftover; SendKeys("ctrl+u") is a separate RPC.
+\* Otherwise leaves the box untouched and clears Pending.
+InjClearLeftoverCapture ==
     /\ injPC = "idle"
     /\ unread
     /\ pending
     /\ IF box = "ours" THEN
-           /\ box' = "empty"
-           /\ pending' = FALSE
-           /\ UNCHANGED <<lastOutcome, lastCode, stuckElapsed, erasedUserDraft>>
+           /\ injPC' = "erase_leftover"
+           /\ UNCHANGED <<pending>>
        ELSE
-           \* box is empty, user_draft, or missing: never calls erase (ctrl+u)
            /\ pending' = FALSE
-           /\ UNCHANGED <<box, lastOutcome, lastCode, stuckElapsed, erasedUserDraft>>
+           /\ UNCHANGED <<injPC>>
     /\ UNCHANGED <<
-        profile, oscMode, unread, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        wdReported, faultsLeft,
-        falseAccepted, seqRegressed, wdFalseWorking
-       >>
-
-\* internal/app/inject.go:256-271 (clearLeftover -> erase fails cleanup_unverified)
-InjClearLeftoverFail ==
-    /\ faultsLeft > 0
-    /\ injPC = "idle"
-    /\ unread
-    /\ pending
-    /\ box = "ours"
-    /\ faultsLeft' = faultsLeft - 1
-    /\ RecordOutcome("deferred", "cleanup_unverified")
-    \* pending stays TRUE and box still holds ours for next retry
-    /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
-        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        wdReported,
+        preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:98-129 (assessActivity(FullScreen) + DecideWrite + SetPending)
-InjAssessAndPend ==
+\* Step 2 of erase (shared by clearLeftover and confirm-timeout) — internal/app/inject.go:257 (SendKeys("ctrl+u")).
+\* Derives erasedUserDraft directly from the actual terminal box when ctrl+u arrives.
+InjEraseSendKeys ==
+    /\ injPC \in {"erase_leftover", "erase_timeout"}
+    /\ erasedUserDraft' = (erasedUserDraft \/ box = "user_draft")
+    /\ box' = IF box \in {"ours", "user_draft"} THEN "empty" ELSE box
+    /\ injPC' = IF injPC = "erase_leftover" THEN "verify_erase_leftover" ELSE "verify_erase_timeout"
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* Step 2 failure — internal/app/inject.go:257-259 (SendKeys fails -> rex_error, Pending kept).
+InjEraseSendKeysFail ==
+    /\ faultsLeft > 0
+    /\ injPC \in {"erase_leftover", "erase_timeout"}
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "rex_error")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* Step 3 of erase — internal/app/inject.go:263-270, 249, 349 (CaptureVT verification + ClearPending).
+\* Only clears Pending if screen.Check == Empty; otherwise returns deferred/cleanup_unverified with Pending kept.
+InjEraseVerify ==
+    /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
+    /\ IF box = "empty" THEN
+           /\ pending' = FALSE
+           /\ injPC' = "idle"
+           /\ ResetConfirmLocals
+           /\ IF injPC = "verify_erase_timeout" THEN
+                  RecordOutcome("deferred", "not_submitted")
+              ELSE
+                  UNCHANGED <<lastOutcome, lastCode, stuckElapsed>>
+       ELSE
+           \* Box did not empty (e.g. user typed again before verify): keep Pending, defer cleanup_unverified
+           /\ injPC' = "idle"
+           /\ ResetConfirmLocals
+           /\ RecordOutcome("deferred", "cleanup_unverified")
+           /\ UNCHANGED <<pending>>
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* Step 3 failure — internal/app/inject.go:263-266 (CaptureVT fails during erase verify -> Pending kept).
+InjEraseVerifyFail ==
+    /\ faultsLeft > 0
+    /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
+    /\ faultsLeft' = faultsLeft - 1
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("deferred", "cleanup_unverified")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:98-115 (assessActivity(FullScreen) + DecideWrite; captures baseline before admit)
+InjAssessReady ==
     /\ injPC = "idle"
     /\ unread
     /\ ~pending
@@ -290,18 +353,46 @@ InjAssessAndPend ==
     /\ LET act == AssessActivity IN
        IF ~DecideWriteOK(act, box) THEN
            /\ RecordOutcome("deferred", DecideWriteCode(act, box))
-           /\ UNCHANGED <<pending, injPC, preTurnSeq, preOSCWorking, preOSCReports>>
+           /\ UNCHANGED <<injPC, preTurnSeq, preOSCWorking, preOSCReports>>
        ELSE
-           /\ pending' = TRUE
            /\ preTurnSeq' = EffectiveTurnSeq
            /\ preOSCWorking' = oscWorking
            /\ preOSCReports' = OSCReports
-           /\ injPC' = "pre_write"
+           /\ injPC' = "admit"
            /\ UNCHANGED <<lastOutcome, lastCode, stuckElapsed>>
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        empties, sawOurs, wdReported, faultsLeft,
+        pending, empties, sawOurs, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:116-122 (admit finds 0 unread -> Accepted/nothing_unread with NO Pending and NO PTY write)
+InjAdmitEmpty ==
+    /\ injPC = "admit"
+    /\ ~unread
+    /\ falseAccepted' = (falseAccepted \/ box = "ours")
+    /\ injPC' = "idle"
+    /\ ResetConfirmLocals
+    /\ RecordOutcome("accepted", "nothing_unread")
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, wdReported, faultsLeft,
+        erasedUserDraft, seqRegressed, wdFalseWorking
+       >>
+
+\* internal/app/inject.go:116-129 (admit finds unread > 0 -> Store.SetPending before write-boundary check)
+InjAdmitAndPend ==
+    /\ injPC = "admit"
+    /\ unread
+    /\ pending' = TRUE
+    /\ injPC' = "pre_write"
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -315,7 +406,7 @@ InjWriteBoundaryAbort ==
        /\ ResetConfirmLocals
        /\ RecordOutcome("deferred", IF act = "in_turn_unbacked" THEN "working_unconfirmed" ELSE "agent_working")
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
@@ -334,7 +425,7 @@ InjWriteDoorbell ==
        /\ empties' = 0
        /\ sawOurs' = FALSE
     /\ UNCHANGED <<
-        profile, oscMode, unread, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, lastOutcome, lastCode, stuckElapsed,
         wdReported, faultsLeft,
@@ -350,13 +441,11 @@ InjWriteDoorbellFail ==
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
-    \* pending remains TRUE so next attempt checks leftover if bytes landed
     /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        pending,
-        wdReported,
+        pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -365,19 +454,17 @@ InjConfirmPollTurnSeq ==
     /\ injPC = "confirming"
     /\ EffectiveTurnSeq > preTurnSeq
     /\ IF box = "ours" THEN
-           \* Live surface fence disqualifies promotion while our doorbell stays in box
            /\ ~sawOurs
            /\ sawOurs' = TRUE
            /\ UNCHANGED <<pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
        ELSE
-           \* Confirmed by causal TurnSeq edge (box does not hold our doorbell)
            /\ falseAccepted' = (falseAccepted \/ box = "ours")
            /\ pending' = FALSE
            /\ injPC' = "idle"
            /\ ResetConfirmLocals
            /\ RecordOutcome("accepted", "none")
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -398,7 +485,7 @@ InjConfirmPollOSCRise ==
            /\ ResetConfirmLocals
            /\ RecordOutcome("accepted", "none")
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
@@ -413,102 +500,107 @@ InjConfirmPollEmptyBox ==
            /\ empties' = 1
            /\ UNCHANGED <<pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, sawOurs, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
        ELSE IF empties = 1 /\ ~sawOurs THEN
-           \* Two consecutive empty-box polls confirm submission (DecideConfirm -> Accepted box_emptied)
            /\ falseAccepted' = (falseAccepted \/ box = "ours")
            /\ pending' = FALSE
            /\ injPC' = "idle"
            /\ ResetConfirmLocals
            /\ RecordOutcome("accepted", "box_emptied")
        ELSE
-           \* sawOurs was latched from an earlier poll; loop stays unconfirmed until final surface capture
            /\ empties < 2
            /\ empties' = 2
            /\ UNCHANGED <<pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, sawOurs, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:334-350 & internal/core/inject.go:206-227 (confirm timeout -> live capture -> DecideConfirm -> optional erase)
-\* The 3s poll loop (pollEvery = 150ms) runs before the deadline expires, so timeout
-\* only happens when no currently observable confirmation edge would break out first.
-InjConfirmTimeout ==
+\* internal/app/inject.go:334-350 & internal/core/inject.go:206-227 (confirm timeout -> live capture -> DecideConfirm).
+\* If box = "ours" (ClearOurText), transitions to erase_timeout; SendKeys("ctrl+u") is a separate RPC (InjEraseSendKeys).
+InjConfirmTimeoutCapture ==
     /\ injPC = "confirming"
     /\ ~(EffectiveTurnSeq > preTurnSeq /\ box /= "ours")
     /\ ~(OSCPresent /\ oscWorking /\ ~preOSCWorking /\ box /= "ours")
     /\ ~((~preOSCReports \/ preOSCWorking) /\ box = "empty" /\ empties < 2)
-    /\ ResetConfirmLocals
     /\ CASE box = "ours" ->
-            \* DecideConfirm -> Deferred/not_submitted + ClearOurText -> erase -> ClearPending
-            /\ box' = "empty"
-            /\ pending' = FALSE
-            /\ injPC' = "idle"
-            /\ RecordOutcome("deferred", "not_submitted")
-            /\ UNCHANGED <<erasedUserDraft, falseAccepted>>
+            \* DecideConfirm -> ClearOurText; next RPC is InjEraseSendKeys (ctrl+u)
+            /\ injPC' = "erase_timeout"
+            /\ ResetConfirmLocals
+            /\ UNCHANGED <<pending, lastOutcome, lastCode, stuckElapsed, falseAccepted>>
          [] ((~preOSCReports \/ preOSCWorking) /\ empties = 2) ->
-            \* Final capture proved box /= ours; EmptiedTwice now satisfies DecideConfirm
             /\ falseAccepted' = (falseAccepted \/ box = "ours")
             /\ pending' = FALSE
             /\ injPC' = "idle"
+            /\ ResetConfirmLocals
             /\ RecordOutcome("accepted", "box_emptied")
-            /\ UNCHANGED <<box, erasedUserDraft>>
          [] box = "user_draft" ->
-            \* DecideConfirm -> Deferred/draft_in_box + NoCleanup (never erases user draft!)
+            \* DecideConfirm -> Deferred/draft_in_box + NoCleanup (never schedules erase!)
             /\ pending' = FALSE
             /\ injPC' = "idle"
+            /\ ResetConfirmLocals
             /\ RecordOutcome("deferred", "draft_in_box")
-            /\ UNCHANGED <<box, erasedUserDraft, falseAccepted>>
+            /\ UNCHANGED <<falseAccepted>>
          [] OTHER ->
-            \* DecideConfirm -> Deferred/unconfirmed + NoCleanup
             /\ pending' = FALSE
             /\ injPC' = "idle"
+            /\ ResetConfirmLocals
             /\ RecordOutcome("deferred", "unconfirmed")
-            /\ UNCHANGED <<box, erasedUserDraft, falseAccepted>>
+            /\ UNCHANGED <<falseAccepted>>
     /\ UNCHANGED <<
-        profile, oscMode, unread, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         wdReported, faultsLeft,
-        seqRegressed, wdFalseWorking
+        erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:335-338 & 344-346 (confirm final CaptureVT or erase fails -> Pending retained!)
-InjConfirmCaptureOrEraseFail ==
+\* internal/app/inject.go:335-338 (confirm final CaptureVT fails -> rex_error, Pending retained)
+InjConfirmCaptureFail ==
     /\ faultsLeft > 0
     /\ injPC = "confirming"
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
-    \* pending stays TRUE so the next attempt's clearLeftover cleans up if needed
-    /\ RecordOutcome("deferred", IF box = "ours" THEN "cleanup_unverified" ELSE "rex_error")
+    /\ RecordOutcome("deferred", "rex_error")
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        pending,
-        wdReported,
+        pending, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* Injector process crashes mid-flight after SetPending (before or after Rex.Write)
+\* Injector process crashes mid-flight after SetPending (or mid-erase)
 InjCrash ==
     /\ faultsLeft > 0
-    /\ injPC \in {"pre_write", "confirming"}
+    /\ injPC \in {"pre_write", "confirming", "erase_leftover", "verify_erase_leftover", "erase_timeout", "verify_erase_timeout"}
     /\ faultsLeft' = faultsLeft - 1
     /\ injPC' = "idle"
     /\ ResetConfirmLocals
     \* pending stays TRUE on disk for crash recovery by next attempt's clearLeftover
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
-        pending,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
+        pending, lastOutcome, lastCode, stuckElapsed, wdReported,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
 \* ---------------------------------------------------------------------------
-\* Harness, Hook Turn Ledger, PaneTitle CAS, and User actions
+\* Harness, Mailbox, Hook Turn Ledger, PaneTitle CAS, and User actions
 \* ---------------------------------------------------------------------------
+
+\* Concurrent mailbox drain (e.g. agent ran `mail drain` in-band before or during Inject)
+MailboxDrain ==
+    /\ AllowDrain
+    /\ unread
+    /\ ~Resolved
+    /\ unread' = FALSE
+    /\ UNCHANGED <<
+        profile, oscMode, role, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
+       >>
 
 \* Harness processes \r on our doorbell: input box empties (and normal OSC rises to working)
 AgentSubmitDoorbell ==
@@ -517,21 +609,19 @@ AgentSubmitDoorbell ==
     /\ oscWorking' = IF oscMode = "normal" THEN TRUE ELSE oscWorking
     /\ oscNewerThanTurn' = IF oscMode = "normal" THEN TRUE ELSE oscNewerThanTurn
     /\ UNCHANGED <<
-        profile, oscMode, unread,
+        profile, oscMode, role, unread,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/hook.go:278-286, 328-361 & internal/store/turn.go:43-59 (recordTurn TurnWorking)
-\* Models both a turn opened by our doorbell AND a competing turn opening while our doorbell sits in box.
+\* internal/app/hook.go:279-283, 328-361 & internal/store/turn.go:43-59 (recordTurn TurnWorking, new turn)
+\* Explicit turn open (EventPrompt / PreInvocation#0, or transitioning from absent/stale_inc/idle -> working): increments Seq.
 HookOpenTurn ==
     /\ ~Resolved
     /\ turnSeq < MaxSeq
-    /\ LET nextSeq == IF turnPhase \in {"absent", "stale_inc", "idle"} THEN turnSeq + 1 ELSE turnSeq + 1 IN
-       /\ nextSeq <= MaxSeq
+    /\ LET nextSeq == turnSeq + 1 IN
        /\ seqRegressed' = (seqRegressed \/ (turnPhase \in {"working", "idle"} /\ nextSeq < turnSeq))
        /\ turnSeq' = nextSeq
        /\ turnPhase' = "working"
@@ -539,11 +629,29 @@ HookOpenTurn ==
        /\ oscNewerThanTurn' = FALSE
        /\ oscWorking' = IF oscMode = "normal" THEN TRUE ELSE oscWorking
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, pendingHealSeq,
+        profile, oscMode, role, unread, box, pendingHealSeq,
+        pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
+        erasedUserDraft, falseAccepted, wdFalseWorking
+       >>
+
+\* internal/app/hook.go:284-285, 341-357 (recordTurn TurnWorking with forceNewTurn=false, e.g. EventPostTool)
+\* Same-sequence liveness refresh: preserves Seq (works even at turnSeq = MaxSeq, does NOT create a TurnSeq
+\* confirmation edge) and refreshes At (clears turnQuietStale and oscNewerThanTurn).
+HookWorkingHeartbeat ==
+    /\ ~Resolved
+    /\ faultsLeft > 0
+    /\ turnPhase = "working"
+    /\ (turnQuietStale \/ oscNewerThanTurn)
+    /\ faultsLeft' = faultsLeft - 1
+    /\ turnQuietStale' = FALSE
+    /\ oscNewerThanTurn' = FALSE
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking,
+        turnPhase, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
-        erasedUserDraft, falseAccepted, wdFalseWorking
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
 \* internal/app/hook.go:307-309, 315-321 (Stop / StopFailure / Settle without continuation writes TurnIdle)
@@ -555,10 +663,9 @@ HookStopSettled ==
     /\ oscNewerThanTurn' = FALSE
     /\ oscWorking' = IF oscMode = "normal" THEN FALSE ELSE oscWorking
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, turnSeq, pendingHealSeq,
+        profile, oscMode, role, unread, box, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -571,11 +678,10 @@ PaneTitleObserveWorking ==
     /\ pendingHealSeq = 0
     /\ pendingHealSeq' = turnSeq
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -592,10 +698,9 @@ PaneTitleHealIdleCAS ==
        ELSE
            /\ UNCHANGED <<turnPhase, turnQuietStale>>
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnSeq, pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
@@ -606,25 +711,30 @@ QuietTimeoutMaxQuiet ==
     /\ ~Resolved
     /\ turnQuietStale' = TRUE
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* User types an unsent draft when box is empty or replaces/edits during idle/confirming
+\* User types an unsent draft when box is empty or replaces/edits our doorbell.
+\* When AllowUserEditDuringErase = TRUE, also allowed between CaptureVT and SendKeys("ctrl+u") (S3-1).
 UserTypesDraft ==
     /\ ~Resolved
     /\ faultsLeft > 0
-    /\ injPC \in {"idle", "confirming"}
+    /\ injPC \in (
+        IF AllowUserEditDuringErase THEN
+            {"idle", "admit", "confirming", "erase_leftover", "erase_timeout", "verify_erase_leftover", "verify_erase_timeout"}
+        ELSE
+            {"idle", "admit", "confirming"}
+       )
     /\ box \in {"empty", "ours"}
     /\ faultsLeft' = faultsLeft - 1
     /\ box' = "user_draft"
     /\ empties' = 0
     /\ UNCHANGED <<
-        profile, oscMode, unread, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -641,7 +751,7 @@ OSCRiseNormal ==
     /\ oscWorking' = TRUE
     /\ oscNewerThanTurn' = TRUE
     /\ UNCHANGED <<
-        profile, oscMode, unread, box,
+        profile, oscMode, role, unread, box,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -657,7 +767,7 @@ OSCHealIdleNormal ==
     /\ oscWorking' = FALSE
     /\ oscNewerThanTurn' = TRUE
     /\ UNCHANGED <<
-        profile, oscMode, unread, box,
+        profile, oscMode, role, unread, box,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
         lastOutcome, lastCode, stuckElapsed, wdReported,
@@ -676,28 +786,42 @@ ClockAdvanceStuckFor ==
     /\ ~Resolved
     /\ stuckElapsed' = TRUE
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, wdReported,
-        faultsLeft,
+        lastOutcome, lastCode, wdReported, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/watchdog.go:122-191 & internal/core/watchdog.go:49-58 (watchPeer -> observe -> report)
-\* Never sends ctrl+u or erases user draft; never fires on CodeAgentWorking.
+\* internal/app/watchdog.go:49-58, 122-191, 537-564 & internal/core/watchdog.go:49-58
+\* Only runs for supervised non-stealth roles (WatchdogEligible); stealth roles are skipped at watchdog.go:51.
 WatchdogReport ==
+    /\ WatchdogEligible
     /\ IsStuck
     /\ ~wdReported
     /\ wdFalseWorking' = (wdFalseWorking \/ lastCode = "agent_working")
     /\ wdReported' = TRUE
     /\ UNCHANGED <<
-        profile, oscMode, unread, box, oscWorking, oscNewerThanTurn,
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
         turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
         pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
-        lastOutcome, lastCode, stuckElapsed,
-        faultsLeft,
+        lastOutcome, lastCode, stuckElapsed, faultsLeft,
         erasedUserDraft, falseAccepted, seqRegressed
+       >>
+
+\* internal/app/watchdog.go:555-561 (watchdog report sendSystem or PutEpisode fails; retried on next tick)
+WatchdogReportFail ==
+    /\ WatchdogEligible
+    /\ IsStuck
+    /\ ~wdReported
+    /\ faultsLeft > 0
+    /\ faultsLeft' = faultsLeft - 1
+    /\ UNCHANGED <<
+        profile, oscMode, role, unread, box, oscWorking, oscNewerThanTurn,
+        turnPhase, turnSeq, turnQuietStale, pendingHealSeq,
+        pending, injPC, preTurnSeq, preOSCWorking, preOSCReports, empties, sawOurs,
+        lastOutcome, lastCode, stuckElapsed, wdReported,
+        erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
 \* Terminal stutter action (satisfies NoDeadlock once mail is resolved and injector is idle)
@@ -706,25 +830,39 @@ Done ==
     /\ injPC = "idle"
     /\ UNCHANGED vars
 
+\* Stealth-role stuck stutter (prevents spurious NoDeadlock so TLC reports the true liveness violation)
+StealthStuckStutter ==
+    /\ ~WatchdogEligible
+    /\ IsStuck
+    /\ injPC = "idle"
+    /\ UNCHANGED vars
+
 \* ---------------------------------------------------------------------------
 \* Next-state relation & fairness
 \* ---------------------------------------------------------------------------
 
 Next ==
-    \/ InjClearLeftover
-    \/ InjClearLeftoverFail
-    \/ InjAssessAndPend
+    \/ InjClearLeftoverCapture
+    \/ InjEraseSendKeys
+    \/ InjEraseSendKeysFail
+    \/ InjEraseVerify
+    \/ InjEraseVerifyFail
+    \/ InjAssessReady
+    \/ InjAdmitEmpty
+    \/ InjAdmitAndPend
     \/ InjWriteBoundaryAbort
     \/ InjWriteDoorbell
     \/ InjWriteDoorbellFail
     \/ InjConfirmPollTurnSeq
     \/ InjConfirmPollOSCRise
     \/ InjConfirmPollEmptyBox
-    \/ InjConfirmTimeout
-    \/ InjConfirmCaptureOrEraseFail
+    \/ InjConfirmTimeoutCapture
+    \/ InjConfirmCaptureFail
     \/ InjCrash
+    \/ MailboxDrain
     \/ AgentSubmitDoorbell
     \/ HookOpenTurn
+    \/ HookWorkingHeartbeat
     \/ HookStopSettled
     \/ PaneTitleObserveWorking
     \/ PaneTitleHealIdleCAS
@@ -734,20 +872,26 @@ Next ==
     \/ OSCHealIdleNormal
     \/ ClockAdvanceStuckFor
     \/ WatchdogReport
+    \/ WatchdogReportFail
     \/ Done
+    \/ StealthStuckStutter
 
-\* Weak fairness on progress-making protocol steps (retries, confirm finish,
-\* quiet/stuck clocks, and watchdog ticks). Environmental faults (crashes,
-\* capture failures, user edits) are NOT required to happen.
+\* Weak fairness on progress-making protocol steps (retries, erase completion,
+\* admission, confirm finish, quiet/stuck clocks, and eligible watchdog ticks).
+\* MailboxDrain, crashes, capture/report failures, and user edits are NOT fair.
 Fairness ==
-    /\ WF_vars(InjClearLeftover)
-    /\ WF_vars(InjAssessAndPend)
+    /\ WF_vars(InjClearLeftoverCapture)
+    /\ WF_vars(InjEraseSendKeys)
+    /\ WF_vars(InjEraseVerify)
+    /\ WF_vars(InjAssessReady)
+    /\ WF_vars(InjAdmitEmpty)
+    /\ WF_vars(InjAdmitAndPend)
     /\ WF_vars(InjWriteBoundaryAbort)
     /\ WF_vars(InjWriteDoorbell)
     /\ WF_vars(InjConfirmPollTurnSeq)
     /\ WF_vars(InjConfirmPollOSCRise)
     /\ WF_vars(InjConfirmPollEmptyBox)
-    /\ WF_vars(InjConfirmTimeout)
+    /\ WF_vars(InjConfirmTimeoutCapture)
     /\ WF_vars(QuietTimeoutMaxQuiet)
     /\ WF_vars(ClockAdvanceStuckFor)
     /\ WF_vars(WatchdogReport)
