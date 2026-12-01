@@ -5,10 +5,10 @@
 (* concurrent placement moves, departures/replacements, and in-place role  *)
 (* transitions.                                                            *)
 (*                                                                         *)
-(* Sync commit: f7382c1505acc9a7f3ee5de73959371fe91d3a10                   *)
+(* Sync commit: 76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec                   *)
 (* Covered Go files:                                                       *)
 (*   - internal/app/gateway.go (gatewayEndpoint L46, judge L66, admit L95, *)
-(*     quarantineFenced L154, placedAsRead L207, post L290)                *)
+(*     quarantineFenced L154, placedAsRead L216, post L299)                *)
 (*   - internal/app/adopt.go (samePlacement L88, commitAdoption L337-445)  *)
 (*   - internal/store/identity.go (AcquireLease L352, ReleaseLease L405,   *)
 (*     Moved L439)                                                         *)
@@ -60,9 +60,9 @@ AllowedFor(rSess, rFenceGen, rRole) ==
     /\ rFenceGen = 0
     /\ rRole = "orchestrator"
 
-\* internal/app/gateway.go:207 placedAsRead -> internal/app/adopt.go:88 samePlacement
+\* internal/app/gateway.go:216 placedAsRead -> internal/app/adopt.go:88 samePlacement
 \* Checks Live, Epoch, Place (SessionID), and Fence (SessionID, Generation).
-\* Faithfully models the real code: does NOT check Identity.Role (or Lead / Hub).
+\* Role, Lead, and Hub are verified via e.gatewayEndpoint(now) under LockLifecycle.
 PlacedAsRead ==
     IF snapLive
     THEN live /\ epoch = snapEpoch /\ sess = snapSess /\ fenceGen = snapFenceGen
@@ -118,7 +118,7 @@ CommitRoleChange ==
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
                    preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Narrator in epicA sends OpControl via Env.post (gateway.go:290, Check: true):
+\* Narrator in epicA sends OpControl via Env.post (gateway.go:299, Check: true):
 \* allowed only once reader's live endpoint has role = "orchestrator" in ("epicA", 0).
 NarratorPostControl ==
     /\ msgState = "absent"
@@ -184,12 +184,13 @@ GateJudgeAndPrepare ==
                    snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
                    wrongfulQuarantine, quarantinedAfterMove>>
 
-\* quarantineFenced locked half (gateway.go:164-201, UNDER LockLifecycle):
-\* 1. Reads live now := e.agentOf(rec.Handle).
-\* 2. Checks placedAsRead(now, rec); if false, drops reason and returns errReaderMoved.
-\* 3. Re-judges with e.judge(reader, hdr, links) using pre-lock reader (preLockRole),
-\*    NOT e.gatewayEndpoint(now) (faithful to gateway.go:156 & 182!).
-\* 4. If still denied, calls MoveToQuarantine (store/gateway.go:291).
+\* quarantineFenced locked half (gateway.go:164-211, UNDER LockLifecycle):
+\* 1. Reads live now := e.agentOf(rec.Handle) (:169).
+\* 2. Checks placedAsRead(now, rec) (:173); if false, drops reason and returns errReaderMoved.
+\* 3. Recomputes liveReader := e.gatewayEndpoint(now) (:177) and re-judges with
+\*    e.judge(liveReader, hdr, links) (:188) against the live endpoint (sess, fenceGen, role).
+\* 4. If allowed, drops reason and keeps the message (:192-194); if still denied, refreshes
+\*    q.To/q.Decision/q.From via PrepareQuarantine (:200-205) and calls MoveToQuarantine (:206).
 GateCommitQuarantine ==
     /\ gatePC = "prepared"
     /\ IF ~PlacedAsRead THEN
@@ -198,7 +199,7 @@ GateCommitQuarantine ==
           /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,
                          snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
                          preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
-       ELSE IF AllowedFor(snapSess, snapFenceGen, preLockRole) THEN
+       ELSE IF AllowedFor(sess, fenceGen, role) THEN
           /\ reasonFile' = FALSE
           /\ gatePC' = "kept"
           /\ UNCHANGED <<live, epoch, sess, fenceGen, role, msgState,

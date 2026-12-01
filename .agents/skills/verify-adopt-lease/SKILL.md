@@ -21,10 +21,10 @@ implementation.
 
 ## Coverage and sync commit
 
-- **Sync commit**: `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
+- **Sync commit**: `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`
 - **Check drift since last sync**:
   ```bash
-  git diff f7382c1505acc9a7f3ee5de73959371fe91d3a10..HEAD -- \
+  git diff 76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -107,15 +107,15 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
 
-## Known finding at sync commit `f7382c1505acc9a7f3ee5de73959371fe91d3a10`
+## Status at sync commit `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`
 
-`QuarantineFencing.tla` currently **fails `NoWrongfulQuarantine`** on a genuine concurrency bug in `internal/app/gateway.go:154-196` (`quarantineFenced`), confirmed by live Go replay through both `Adopt` and `Join`. See `formal/adopt-lease-fencing/FINDINGS.md` for the 5-step counterexample, affected lines, harm, and proposed fix. Do **not** weaken `NoWrongfulQuarantine` or remove `CommitRoleChange` to make `check.sh` pass; fix `quarantineFenced` under `LockLifecycle` first, then update the model to match the fixed code.
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); see `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
 ## Bounds, assumptions, and out of scope
 
 - **Bounds**:
   - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 concurrent adopters (up to 3 probe attempts), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 `Store.Moved` and 1 `Depart` snapshot (`321,730` distinct states).
-  - `QuarantineFencing.tla`: 1 reader agent, 1 narrator `OpControl` message addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`252` states on current code; `260` states when fixed).
+  - `QuarantineFencing.tla`: 1 reader agent, 1 narrator `OpControl` message addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`260` distinct states).
   - `LeadSingleSeat.tla`: 1 read-only lead (`claude`, depth 0), 1 departed seat (`codex`, depth 1), 2 concurrent role summoners, 1 concurrent handle-based resume, explicit launch-before-adoption causality, 1 depth-1 seat summon attempt, `SummonCap = 3` (`302` distinct states; production `core.SummonCap = 6`).
   - `TestCanExchangeExhaustive`: finite equivalence-class domain (`16,727,040` evaluations across 5 link sets, including drifted `Addressed` metadata).
 - **Assumptions**:

@@ -9,7 +9,7 @@ export const state = (v) => {
   if (v.gatePC === "prepared") {
     return v.sess !== v.snapSess || v.epoch !== v.snapEpoch || v.live !== v.snapLive
       ? "Reason prepared, reader moved or replaced"
-      : "Reason prepared (stale role snapshot)";
+      : "Reason prepared, placement unchanged";
   }
   if (v.gatePC === "snapshotted") {
     if (v.msgState === "inbox" && v.role === "orchestrator" && v.snapRole === "none") {
