@@ -40,6 +40,7 @@ const (
 func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
 	o := e.injectLeased(ctx, r)
 	_ = e.Store.RecordInject(r.Handle, o, e.Now()) // the log is diagnostic; the marker is the contract
+	e.checkUnsupervisedStuck(ctx, r, o)
 	return o
 }
 
@@ -237,14 +238,8 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 	if !ok {
 		return core.Outcome{}, true
 	}
-	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
-	if err != nil {
-		return rexOutcome(err), false
-	}
-	if screen.BoxHolds(string(rec.Kind), vt, pending) {
-		if o, ok := e.erase(ctx, rec); !ok {
-			return o, false
-		}
+	if _, _, o, ok := e.eraseIfOurs(ctx, rec, pending); !ok {
+		return o, false
 	}
 	if err := e.Store.ClearPending(rec.BlockID); err != nil {
 		return deferredErr("state_unwritable", err), false
@@ -252,22 +247,42 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 	return core.Outcome{}, true
 }
 
-// erase clears the input box and verifies it emptied.
-func (e Env) erase(ctx context.Context, rec agent) (core.Outcome, bool) {
+// eraseIfOurs verifies immediately before sending ctrl+u (with zero intervening
+// I/O, locks, or sleeps) that the input box still holds exactly expected, then
+// sends ctrl+u and confirms the box emptied. If the box no longer holds
+// expected (submitted or replaced by a user draft), it sends no keystrokes and
+// returns erased=false with the fresh Surface snapshot.
+//
+// External Rex boundary: Rex exposes CaptureVT (com.superlogical.terminal.format)
+// and SendKeys (block.event) as separate stateless RPCs with no atomic
+// compare-and-erase or screen-generation precondition, so a user keystroke
+// arriving in the residual IPC gap between CaptureVT returning and ctrl+u
+// landing cannot be fenced inside rex-amq-adapter alone.
+func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erased bool, surf screen.Surface, o core.Outcome, ok bool) {
+	if expected == "" {
+		return false, screen.Surface{}, core.Outcome{}, true
+	}
+	s, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, expected)
+	if err != nil {
+		return false, screen.Surface{}, rexOutcome(err), false
+	}
+	if s.Box != screen.BoxDraft || !s.OursInBox {
+		return false, s, core.Outcome{}, true
+	}
 	if err := e.Rex.SendKeys(ctx, rec.BlockID, "ctrl+u"); err != nil {
-		return rexOutcome(err), false
+		return false, s, rexOutcome(err), false
 	}
 	if !sleep(ctx, pollEvery) {
-		return deferredErr("cleanup_unverified", ctx.Err()), false
+		return false, s, deferredErr("cleanup_unverified", ctx.Err()), false
 	}
 	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
 	if err != nil {
-		return rexOutcome(err), false
+		return false, s, rexOutcome(err), false
 	}
 	if screen.Check(string(rec.Kind), vt) != screen.Empty {
-		return core.Outcome{Progress: core.Deferred, Code: "cleanup_unverified", Note: "the input box did not empty after erasing the doorbell"}, false
+		return false, s, core.Outcome{Progress: core.Deferred, Code: "cleanup_unverified", Note: "the input box did not empty after erasing the doorbell"}, false
 	}
-	return core.Outcome{}, true
+	return true, s, core.Outcome{}, true
 }
 
 // confirm waits for causal evidence that the doorbell was submitted, and
@@ -341,8 +356,19 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 	}
 	o, cleanup := core.DecideConfirm(c)
 	if cleanup == core.ClearOurText {
-		if eo, ok := e.erase(ctx, rec); !ok {
+		erased, fresh, eo, ok := e.eraseIfOurs(ctx, rec, doorbell)
+		if !ok {
 			return eo // pending stays: the next attempt clears it
+		}
+		if !erased {
+			// Between DecideConfirm's capture and the fresh pre-erase capture,
+			// our doorbell disappeared (submitted or replaced by a user draft).
+			// Re-classify conservatively without sending ctrl+u and without
+			// promoting any pre-timeout EmptiedTwice count.
+			c.EmptiedTwice = false
+			c.Box = fresh.Box
+			c.OursInBox = fresh.OursInBox
+			o, _ = core.DecideConfirm(c)
 		}
 	}
 	// Here the doorbell was submitted, erased, or is not in the box.

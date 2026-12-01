@@ -58,4 +58,51 @@ func TestInspectExtractsSurfaceFactsInOnePass(t *testing.T) {
 			t.Fatalf("countdown dialog: got %+v", s)
 		}
 	})
+
+	t.Run("scrollback empty box never shadows active permission, question, or trust dialogs", func(t *testing.T) {
+		rule := strings.Repeat("─", 40)
+		scrollbackClaude := fixture(t, "claude-empty") + "\n"
+		scrollbackAgy := fixture(t, "rex-agy-empty") + "\n"
+
+		countdownDlg := "╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n" +
+			"⚠ Claude Code will automatically block this request in 1:24, to avoid holding up an unattended session\n" +
+			"Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
+		if s := Inspect("claude", scrollbackClaude+countdownDlg); s.Box != BoxMissing || !s.SelfDenyingCountdown || Check("claude", scrollbackClaude+countdownDlg) != Unknown {
+			t.Errorf("scrollback + countdown: got Surface=%+v Check=%v, want BoxMissing/SelfDenyingCountdown", s, Check("claude", scrollbackClaude+countdownDlg))
+		}
+
+		attendedDlg := "Bash command\n│ rm -rf /tmp/x\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
+		if s := Inspect("claude", scrollbackClaude+attendedDlg); s.Box != BoxMissing || Check("claude", scrollbackClaude+attendedDlg) != Unknown {
+			t.Errorf("scrollback + attended permission: got Surface=%+v Check=%v, want BoxMissing", s, Check("claude", scrollbackClaude+attendedDlg))
+		}
+
+		questionDlg := fixture(t, "rex-claude-question")
+		if s := Inspect("claude", scrollbackClaude+questionDlg); s.Box != BoxMissing || Check("claude", scrollbackClaude+questionDlg) != Unknown {
+			t.Errorf("scrollback + AskUserQuestion: got Surface=%+v Check=%v, want BoxMissing", s, Check("claude", scrollbackClaude+questionDlg))
+		}
+
+		mcpTrust := "╭────╮\n│ New MCP server found in this project: ctx7\n│ ❯ 1. Use this MCP server\n╰────╯\n"
+		if s := Inspect("claude", scrollbackClaude+mcpTrust); s.Box != BoxMissing || s.TrustPhrase != "New MCP server found" {
+			t.Errorf("scrollback + MCP trust: got %+v, want BoxMissing + TrustPhrase", s)
+		}
+		if phrase, ok := TrustScreen("claude", scrollbackClaude+mcpTrust); !ok || phrase != "New MCP server found" {
+			t.Errorf("TrustScreen(scrollback + MCP trust) = (%q, %v), want New MCP server found", phrase, ok)
+		}
+
+		bareTrust := "Hooks need review\n"
+		if s := Inspect("claude", rule+"\n❯ \n"+rule+"\n"+bareTrust); s.Box != BoxMissing || s.TrustPhrase != "Hooks need review" {
+			t.Errorf("scrollback + bare trust phrase: got %+v, want BoxMissing + TrustPhrase", s)
+		}
+
+		// Adversarial dim countdown wrapped in rules must still never read as BoxEmpty.
+		dimWrapped := rule + "\n❯ \n\x1b[2m" + countdownDlg + "\x1b[0m\n" + rule + "\n"
+		if s := Inspect("claude", dimWrapped); !s.SelfDenyingCountdown || s.Box == BoxEmpty || Check("claude", dimWrapped) == Empty {
+			t.Errorf("dim-wrapped countdown: got Surface=%+v Check=%v, must not be BoxEmpty", s, Check("claude", dimWrapped))
+		}
+
+		// Agy scrollback empty box above a live dialog must also fail closed to BoxMissing.
+		if s := Inspect("agy", scrollbackAgy+attendedDlg); s.Box != BoxMissing || Check("agy", scrollbackAgy+attendedDlg) != Unknown {
+			t.Errorf("agy scrollback + dialog: got Surface=%+v Check=%v, want BoxMissing", s, Check("agy", scrollbackAgy+attendedDlg))
+		}
+	})
 }

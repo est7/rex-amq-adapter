@@ -44,14 +44,13 @@ func (d Draft) String() string {
 
 // Check reads the input box of an agent of kind from its screen.
 func Check(kind, screen string) Draft {
-	text, ok := boxText(kind, screen)
-	switch {
-	case !ok:
-		return Unknown
-	case text == "":
+	switch Inspect(kind, screen).Box {
+	case BoxEmpty:
 		return Empty
-	default:
+	case BoxDraft:
 		return Typed
+	default:
+		return Unknown
 	}
 }
 
@@ -413,8 +412,7 @@ func inputBox(kind string, lines []line) ([]line, bool) {
 // across rows. Only the box is compared, never the transcript above it, so
 // an earlier copy of text in the history does not match.
 func BoxHolds(kind, screen, text string) bool {
-	got, ok := boxText(kind, screen)
-	return ok && got != "" && squash(got) == squash(text)
+	return Inspect(kind, screen, text).OursInBox
 }
 
 func squash(s string) string {
@@ -422,7 +420,9 @@ func squash(s string) string {
 }
 
 // ruledBox is an input box whose first row starts with glyph right under a top
-// border, continued until the closing horizontal rule.
+// border, continued until the closing horizontal rule. If an active dialog,
+// menu, prompt, or trust phrase appears below the closing rule, the matched
+// box sits in scrollback rather than being the live bottom prompt.
 func ruledBox(lines []line, glyph rune, titledTop bool) ([]line, bool) {
 	at := lastIndex(lines, func(i int, l line) bool {
 		return trimmedStarts(l, string(glyph)) && i > 0 && isTopBorder(lines[i-1], titledTop)
@@ -440,11 +440,39 @@ func ruledBox(lines []line, glyph rune, titledTop bool) ([]line, bool) {
 	if end < 0 {
 		return nil, false
 	}
+	if hasActiveDialogBelow(lines[end+1:]) {
+		return nil, false
+	}
 	first, ok := after(lines[at], glyph)
 	if !ok {
 		return nil, false
 	}
 	return append([]line{first}, lines[at+1:end]...), true
+}
+
+// hasActiveDialogBelow reports whether lines below a ruled box's bottom rule
+// hold an interactive prompt, dialog, menu, or trust phrase instead of status
+// bar chrome.
+func hasActiveDialogBelow(below []line) bool {
+	if len(below) == 0 {
+		return false
+	}
+	var parts []string
+	for _, l := range below {
+		t := strings.Join(strings.Fields(l.text()), " ")
+		if t == "" {
+			continue
+		}
+		if interactive(t) || strings.Contains(t, dialogFooter) {
+			return true
+		}
+		parts = append(parts, t)
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	_, isTrust := trustPhraseFromPlain(strings.Join(parts, "\n"))
+	return isTrust
 }
 
 // boxText is the text typed in the input box, its lines joined by spaces

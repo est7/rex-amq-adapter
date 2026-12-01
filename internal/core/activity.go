@@ -251,6 +251,14 @@ func AssessActivity(profile HarnessProfile, ev ActivityEvidence) AgentActivity {
 				Source:      SignalSupervisor,
 			}
 		}
+		if selfDenying {
+			return AwaitingUser{
+				What:        "a permission countdown is on screen",
+				Kind:        "permission",
+				SelfDenying: true,
+				Source:      SignalSupervisor,
+			}
+		}
 		return AtPrompt{Box: box, Source: SignalSupervisor, RawState: ev.External.State}
 	}
 
@@ -278,14 +286,24 @@ func AssessActivity(profile HarnessProfile, ev ActivityEvidence) AgentActivity {
 		}
 	}
 
-	// 3. A trust dialog on screen outranks working, idle, and absent status.
-	// screen.Inspect suppresses TrustPhrase whenever Box == BoxEmpty, so quoted
-	// transcript text above an empty prompt box never triggers this.
+	// 3. A trust dialog or active Claude permission countdown on screen
+	// outranks working, idle, and absent status. screen.Inspect suppresses
+	// TrustPhrase whenever Box == BoxEmpty, so quoted transcript text above an
+	// empty prompt box never triggers this, and SelfDenyingCountdown requires a
+	// bottom-anchored dialog so quoted warnings in scrollback do not match.
 	if trustPhrase != "" {
 		return AwaitingUser{
 			What:        "a trust screen is up: " + trustPhrase,
 			Kind:        "trust_screen",
 			TrustPhrase: trustPhrase,
+			Source:      ext.Source,
+		}
+	}
+	if selfDenying {
+		return AwaitingUser{
+			What:        "a permission countdown is on screen",
+			Kind:        "permission",
+			SelfDenying: true,
 			Source:      ext.Source,
 		}
 	}
