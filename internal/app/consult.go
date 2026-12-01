@@ -7,8 +7,10 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
@@ -524,12 +526,11 @@ type ConsultCloseResult struct {
 // order: activity first (adopted or not; --force skips only that), then the
 // block's binding (a receipt Rex confirmed for it, of op's scope, the block
 // alone in that tab of that session, the consult's own bootstrap process in
-// its foreground), then one Rex call that closes the block only while it is
-// still in that tab of that session (CloseBlockIn), so a move after the
-// checks is refused by Rex itself. Only once the block is gone does it
-// depart the consultant the receipt names then and stamp the receipt. A
-// refused or failed close changes nothing; an unknown Rex outcome is
-// inspected and reported as what it is; a retry finishes a close that
+// its foreground), then it ends that process (endConsultProcess), which
+// Rex follows by removing its tab: a move, a split, or a program that
+// replaced the consult after the checks is never what is ended. Only then
+// does it depart the consultant the receipt names and stamp the receipt. A
+// refused or failed close changes nothing, and a retry finishes a close that
 // stopped halfway. No global lock is held across Rex.
 func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force, dry bool) (ConsultCloseResult, error) {
 	res := ConsultCloseResult{Block: block, DryRun: dry}
@@ -573,26 +574,68 @@ func (e Env) CloseConsult(ctx context.Context, op Operator, block string, force,
 	}
 	how := store.ConsultExited
 	if !gone {
-		cctx, cancel := context.WithTimeout(ctx, retireRexFor)
-		cerr := e.Rex.CloseBlockIn(cctx, rcpt.SessionID, rcpt.Window, block)
-		cancel()
-		after, ierr := e.Rex.InspectBlock(ctx, block)
-		switch {
-		case errors.Is(ierr, rex.ErrNotFound) && cerr == nil:
-			res.Action, res.Pane, how = "closed", PaneClosed, store.ConsultClosed
-		case errors.Is(ierr, rex.ErrNotFound):
-			// Rex's reply was lost or the tab went meanwhile: either way the
-			// block is gone, and the consult ends.
-			res.Action, res.Pane, how = "closed", PaneGone, store.ConsultClosed
-		case ierr == nil && errors.Is(cerr, rex.ErrNotFound):
-			return res, consultMoved("its block left the tab it was opened in (now %s in %s) before it could close", after.WindowID, after.SessionID)
-		case ierr == nil:
-			return res, fmt.Errorf("the consult's tab did not close (%v); it is still there, unchanged, and its consultant still runs: run consult close again", cerr)
-		default:
-			return res, fmt.Errorf("whether the consult's tab closed is unknown (close: %v; inspect: %v); nothing else was changed: run consult close again once Rex answers", cerr, ierr)
+		if err := e.endConsultProcess(ctx, rcpt); err != nil {
+			return res, err
 		}
+		res.Action, res.Pane, how = "closed", PaneClosed, store.ConsultClosed
 	}
 	return res, e.finishConsult(ctx, rcpt.ID, how)
+}
+
+// consultEndFor is how long close waits for the consult's process to exit
+// and its tab to go, and how often it looks.
+var (
+	consultEndFor   = 10 * time.Second
+	consultEndEvery = 100 * time.Millisecond
+)
+
+// signalChecksHook runs right before the last incarnation check (a seam for
+// tests that race it).
+var signalChecksHook func()
+
+// signalProcess sends sig to pid (a seam for tests).
+var signalProcess = func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
+
+// endConsultProcess ends the consult by ending its own bootstrap process,
+// never by naming its block to Rex: Rex removes a tab whose program exits
+// (probed: a same-tab split and the host tab survive), and a program that
+// replaced the consult in the block, a split beside it, or a move are left
+// alone by construction, since none of them is that process. The
+// incarnation is checked again right before the signal (pid and start
+// time). It sends SIGHUP, as a closing terminal would, then waits for the
+// process to be gone and the block with it. A process that does not exit
+// is reported and left running; the block is never closed instead.
+func (e Env) endConsultProcess(ctx context.Context, rcpt store.ConsultReceipt) error {
+	if signalChecksHook != nil {
+		signalChecksHook()
+	}
+	if rcpt.Process.PID <= 1 || !sameStartStrict(rcpt.Process) {
+		return consultMoved("its process is no longer the one its launch recorded")
+	}
+	if err := signalProcess(rcpt.Process.PID, syscall.SIGHUP); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("signal the consult's process %d: %w; nothing changed", rcpt.Process.PID, err)
+	}
+	deadline := e.Now().Add(consultEndFor)
+	for {
+		procGone := !sameStartStrict(rcpt.Process)
+		_, ierr := e.Rex.InspectBlock(ctx, rcpt.Block)
+		blockGone := errors.Is(ierr, rex.ErrNotFound)
+		switch {
+		case procGone && blockGone:
+			return nil
+		case procGone && ierr == nil:
+			// The consult's process exited; the block that stays shows
+			// something else now (a shell it was started under, a
+			// replacement), which is not the consult's to close.
+			return nil
+		}
+		if !e.Now().Before(deadline) || !sleep(ctx, consultEndEvery) {
+			if procGone {
+				return nil
+			}
+			return fmt.Errorf("the consult's process %d did not exit within %s after SIGHUP; it still runs, its consultant is not departed: ask the user to quit it in its tab, then run consult close again", rcpt.Process.PID, consultEndFor)
+		}
+	}
 }
 
 // consultOfBlock is the receipt Rex confirmed for block, of op's scope: a
@@ -693,12 +736,12 @@ func (e Env) consultAtRest(ctx context.Context, rcpt store.ConsultReceipt) error
 		WithNext("rex-amq-adapter consult close " + rcpt.Block + " --force")
 }
 
-// consultUnrest is unrestIn for a consult's pane, with its screen always
-// read and judged by the receipt's harness.
+// consultUnrest says how a consult's harness is not at rest, from one full
+// snapshot of its pane judged by the receipt's harness: at rest only when
+// that snapshot's own verdict is at the prompt with an empty input box, and
+// then only with no unread mail when adopted. Anything else, an unreadable
+// pane included, is not at rest.
 func (e Env) consultUnrest(ctx context.Context, rcpt store.ConsultReceipt, rec *agent, name string) (string, error) {
-	if why, err := e.unrestIn(ctx, e.Rex, rec, rcpt.Block, name); err != nil || why != "" {
-		return why, err
-	}
 	snap, err := e.assessActivity(ctx, activityRequest{Agent: rec, Block: rcpt.Block, Kind: rcpt.Harness, Policy: FullScreen})
 	if errors.Is(err, rex.ErrNotFound) {
 		return "", nil
@@ -706,16 +749,32 @@ func (e Env) consultUnrest(ctx context.Context, rcpt store.ConsultReceipt, rec *
 	if err != nil {
 		return fmt.Sprintf("%s: state unknown (%v)", name, err), nil
 	}
-	if snap.Surface == nil {
-		return fmt.Sprintf("%s: its input box cannot be read", name), nil
+	switch a := snap.Activity.(type) {
+	case core.AtPrompt:
+		if snap.Surface == nil || a.Box != screen.BoxEmpty || snap.Surface.Box != screen.BoxEmpty {
+			if a.Box == screen.BoxDraft || snap.Surface != nil && snap.Surface.Box == screen.BoxDraft {
+				return fmt.Sprintf("%s: draft in input box", name), nil
+			}
+			return fmt.Sprintf("%s: its input box cannot be read as empty (a dialog?)", name), nil
+		}
+	case core.InTurn:
+		return fmt.Sprintf("%s: working", name), nil
+	case core.AwaitingUser:
+		return fmt.Sprintf("%s: blocked", name), nil
+	default:
+		return fmt.Sprintf("%s: reports no state it can be closed in", name), nil
 	}
-	switch snap.Surface.Box {
-	case screen.BoxEmpty:
+	if rec == nil {
 		return "", nil
-	case screen.BoxDraft:
-		return fmt.Sprintf("%s: draft in input box", name), nil
 	}
-	return fmt.Sprintf("%s: its input box is not on screen (a dialog?)", name), nil
+	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
+	if err != nil {
+		return "", err
+	}
+	if len(unread) > 0 {
+		return fmt.Sprintf("%s: %d unread message(s)", name, len(unread)), nil
+	}
+	return "", nil
 }
 
 // finishConsult ends receipt id, whose block is gone: under the lifecycle
