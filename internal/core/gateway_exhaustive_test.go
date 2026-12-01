@@ -6,15 +6,11 @@ import (
 )
 
 // TestCanExchangeExhaustive exhaustively verifies core.CanExchange across a
-// complete finite equivalence-class domain of endpoints, operations, fence
-// placements, and link sets against an independent specification oracle plus
-// direct universal security invariants:
-//
-//  1. Addressed fence dominance (Server, SessionID, or Generation mismatch).
-//  2. Unverified fail-closed for Personal and Narrator recipients.
-//  3. Cross-Epic isolation across distinct sessions and servers.
-//  4. Narrator OpControl-only outbound restriction and observation-only inbound.
-//  5. Same-Hub and same-session Personal peer boundaries and OpOperatorRelay/OpNotify rules.
+// finite equivalence-class domain of endpoints, operations, Addressed fences
+// (including historical non-fence metadata drift), and link sets using
+// independent declarative policy obligations (negative safety invariants and
+// positive permission obligations) plus focused precedence tables for boundary
+// reason codes.
 func TestCanExchangeExhaustive(t *testing.T) {
 	const (
 		srv1 = "unix:///rex-1.sock"
@@ -32,12 +28,12 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		session string
 	}
 	placements := []placement{
-		{"", ""},       // completely unplaced
-		{srv1, ""},     // server only (still unplaced)
-		{"", sessA},    // session only (still unplaced)
-		{srv1, sessA},  // placed on srv1 / sessA
-		{srv1, sessB},  // placed on srv1 / sessB
-		{srv2, sessA},  // placed on srv2 / sessA (same session id, different server)
+		{"", ""},      // completely unplaced
+		{srv1, ""},    // server only (still unplaced)
+		{"", sessA},   // session only (still unplaced)
+		{srv1, sessA}, // placed on srv1 / sessA
+		{srv1, sessB}, // placed on srv1 / sessB
+		{srv2, sessA}, // placed on srv2 / sessA (same session id, different server)
 	}
 
 	roles := []string{
@@ -74,23 +70,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		{{Personal: SessionKey{}, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
 	}
 
-	type addrMode int
-	const (
-		addrNil addrMode = iota
-		addrMatch
-		addrMismatchServer
-		addrMismatchSession
-		addrMismatchGeneration
-	)
-	addrModes := []addrMode{
-		addrNil,
-		addrMatch,
-		addrMismatchServer,
-		addrMismatchSession,
-		addrMismatchGeneration,
-	}
-
-	// Build finite representative sender and recipient endpoint universes.
+	// Build finite representative sender and recipient universes.
 	// CanExchange inspects sender.Handle only via equality with recipient.Handle,
 	// so fixing sender.Handle="h1" and varying recipient.Handle over {"h1","h2"}
 	// covers both self and distinct-handle equivalence classes without loss.
@@ -98,9 +78,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	for _, role := range roles {
 		for _, p := range placements {
 			for _, h := range hubs {
-				// Non-personal endpoints never carry a Hub in gatewayEndpoint,
-				// but testing all Hub values ensures CanExchange never leaks Hub
-				// authority to non-personal roles either.
+				if role != PersonalRole && h == hub2 {
+					continue
+				}
 				senders = append(senders, Endpoint{
 					Handle:     "h1",
 					Role:       role,
@@ -119,6 +99,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 			for _, p := range placements {
 				for _, lead := range []bool{false, true} {
 					for _, h := range hubs {
+						if role != PersonalRole && h == hub2 {
+							continue
+						}
 						recipients = append(recipients, Endpoint{
 							Handle:     handle,
 							Role:       role,
@@ -134,16 +117,14 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		}
 	}
 
-	// Build the finite operation templates (before instantiating Addressed against recipient).
-	type opTemplate struct {
+	type baseOpSpec struct {
 		kind             OpKind
 		controlRequestID string
 		system           bool
 		hub              HubKey
 		unverified       bool
-		addr             addrMode
 	}
-	var opTemplates []opTemplate
+	var baseOps []baseOpSpec
 	for _, kind := range opKinds {
 		reqIDs := []string{""}
 		if kind == OpControl {
@@ -157,292 +138,442 @@ func TestCanExchangeExhaustive(t *testing.T) {
 			for _, sys := range []bool{false, true} {
 				for _, oh := range opHubs {
 					for _, unv := range []bool{false, true} {
-						for _, am := range addrModes {
-							opTemplates = append(opTemplates, opTemplate{
-								kind:             kind,
-								controlRequestID: reqID,
-								system:           sys,
-								hub:              oh,
-								unverified:       unv,
-								addr:             am,
-							})
-						}
+						baseOps = append(baseOps, baseOpSpec{
+							kind:             kind,
+							controlRequestID: reqID,
+							system:           sys,
+							hub:              oh,
+							unverified:       unv,
+						})
 					}
 				}
 			}
 		}
 	}
 
-	makeAddressed := func(mode addrMode, recipient Endpoint) *Endpoint {
-		switch mode {
-		case addrNil:
-			return nil
-		case addrMatch:
-			cp := recipient
-			return &cp
-		case addrMismatchServer:
-			cp := recipient
-			if cp.Server == srv1 {
-				cp.Server = srv2
-			} else {
-				cp.Server = srv1
-			}
-			return &cp
-		case addrMismatchSession:
-			cp := recipient
-			if cp.SessionID == sessA {
-				cp.SessionID = sessB
-			} else {
-				cp.SessionID = sessA
-			}
-			return &cp
-		case addrMismatchGeneration:
-			cp := recipient
-			cp.Generation = recipient.Generation + 1
-			return &cp
-		default:
-			panic("unexpected addrMode")
+	// Build Addressed snapshots whose placement fence matches recipient while
+	// non-fence historical metadata (Handle, Role, Lead, Hub) differs, reflecting
+	// real provenance records stored before an in-place role/lead/Hub change.
+	driftedAddressed := func(r Endpoint) Endpoint {
+		otherRole := OrchestratorRole
+		if r.Role == OrchestratorRole {
+			otherRole = "implementer"
+		}
+		otherHub := hub1
+		if r.Hub == hub1 {
+			otherHub = hub2
+		}
+		otherHandle := Handle("stale-handle")
+		if r.Handle == otherHandle {
+			otherHandle = "other-handle"
+		}
+		return Endpoint{
+			Handle:     otherHandle,
+			Role:       otherRole,
+			Server:     r.Server,
+			SessionID:  r.SessionID,
+			Generation: r.Generation,
+			Lead:       !r.Lead,
+			Hub:        otherHub,
 		}
 	}
 
-	// Independent specification oracle derived directly from the gateway policy
-	// rules rather than by mirroring CanExchange's branch layout.
-	specDecision := func(sender, recipient Endpoint, op Operation, links []Link) Decision {
-		// Rule 1: Addressed fence dominates every other rule.
-		if op.Addressed != nil {
-			if op.Addressed.Server != recipient.Server ||
-				op.Addressed.SessionID != recipient.SessionID ||
-				op.Addressed.Generation != recipient.Generation {
-				return Decision{Allow: false, Reason: ReasonFenced}
-			}
+	mismatchAddressed := func(r Endpoint) [3]Endpoint {
+		badSrv := r
+		if badSrv.Server == srv1 {
+			badSrv.Server = srv2
+		} else {
+			badSrv.Server = srv1
 		}
-
-		// Rule 2: Unverified mail fails closed for Personal and Narrator recipients.
-		if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == NarratorRole) {
-			return Decision{Allow: false, Reason: ReasonUnverified}
+		badSess := r
+		if badSess.SessionID == sessA {
+			badSess.SessionID = sessB
+		} else {
+			badSess.SessionID = sessA
 		}
+		badGen := r
+		badGen.Generation = r.Generation + 1
+		return [3]Endpoint{badSrv, badSess, badGen}
+	}
 
-		recipientPlaced := recipient.Server != "" && recipient.SessionID != ""
-		senderPlaced := sender.Server != "" && sender.SessionID != ""
-		sameHandle := sender.Handle == recipient.Handle
+	hasHubEpicLink := func(links []Link, epic SessionKey, hub HubKey) bool {
+		return hub != "" && slices.ContainsFunc(links, func(l Link) bool {
+			return l.Epic == epic && l.Hub == hub
+		})
+	}
 
-		// Rule 3: System OpNotify to a Personal agent in its own name.
-		if op.Kind == OpNotify && op.System && sameHandle && recipient.Role == PersonalRole {
-			if !recipientPlaced {
-				return Decision{Allow: false, Reason: ReasonUnplaced}
+	hasPersonalNarratorLink := func(links []Link, personal, narrator Endpoint) bool {
+		return slices.ContainsFunc(links, func(l Link) bool {
+			if l.Epic != narrator.Session() {
+				return false
 			}
-			return Decision{Allow: true, Reason: ReasonNotify}
-		}
-
-		// Rule 4: OpOperatorRelay is dedicated to system self-relay to a placed, Hub-linked Narrator.
-		if op.Kind == OpOperatorRelay {
-			linkedToOpHub := op.Hub != "" && slices.ContainsFunc(links, func(l Link) bool {
-				return l.Epic == recipient.Session() && l.Hub == op.Hub
-			})
-			if op.System && sameHandle && recipient.Role == NarratorRole && recipientPlaced && linkedToOpHub {
-				return Decision{Allow: true, Reason: ReasonOperatorRelay}
-			}
-			return Decision{Allow: false, Reason: ReasonRelayNotLinked}
-		}
-
-		// Rule 5: Self-delivery (after fence, unverified, notify, and operator relay gates).
-		if sameHandle {
-			return Decision{Allow: true, Reason: ReasonSelf}
-		}
-
-		// Rule 6: Personal <-> Personal peer mail (same session or same non-empty Hub, ordinary non-system send/reply).
-		if sender.Role == PersonalRole && recipient.Role == PersonalRole {
-			if op.System || (op.Kind != OpSend && op.Kind != OpReply) {
-				return Decision{Allow: false, Reason: ReasonPersonalOnly}
-			}
-			if !senderPlaced || !recipientPlaced {
-				return Decision{Allow: false, Reason: ReasonUnplaced}
-			}
-			sameSession := sender.Session() == recipient.Session()
-			sameHub := sender.Hub != "" && sender.Hub == recipient.Hub
-			if sameSession || sameHub {
-				return Decision{Allow: true, Reason: ReasonPersonalPeer}
-			}
-			return Decision{Allow: false, Reason: ReasonPersonalOnly}
-		}
-
-		// Rule 7: Personal <-> non-Personal: only a linked Narrator qualifies.
-		if sender.Role == PersonalRole || recipient.Role == PersonalRole {
-			p, other := sender, recipient
-			pPlaced, otherPlaced := senderPlaced, recipientPlaced
-			if recipient.Role == PersonalRole {
-				p, other = recipient, sender
-				pPlaced, otherPlaced = recipientPlaced, senderPlaced
-			}
-			if other.Role != NarratorRole {
-				return Decision{Allow: false, Reason: ReasonPersonalOnly}
-			}
-			if !pPlaced || !otherPlaced {
-				return Decision{Allow: false, Reason: ReasonUnplaced}
-			}
-			linked := slices.ContainsFunc(links, func(l Link) bool {
-				if l.Epic != other.Session() {
-					return false
-				}
-				hubMatch := l.Hub != "" && p.Hub == l.Hub
-				sessMatch := l.Personal.Server != "" && l.Personal.SessionID != "" && l.Personal == p.Session()
-				return hubMatch || sessMatch
-			})
-			if linked {
-				return Decision{Allow: true, Reason: ReasonLinked}
-			}
-			return Decision{Allow: false, Reason: ReasonNotLinked}
-		}
-
-		// Rule 8: Non-Personal endpoints require a placed recipient.
-		if !recipientPlaced {
-			return Decision{Allow: false, Reason: ReasonUnplaced}
-		}
-
-		// Rule 9: Unplaced sender (outside Rex) reaches non-Narrator placed members only.
-		if !senderPlaced {
-			if recipient.Role == NarratorRole {
-				return Decision{Allow: false, Reason: ReasonNarratorObserves}
-			}
-			return Decision{Allow: true, Reason: ReasonOutside}
-		}
-
-		// Rule 10: Cross-Epic isolation for placed non-Personal endpoints.
-		if sender.Session() != recipient.Session() {
-			return Decision{Allow: false, Reason: ReasonCrossEpic}
-		}
-
-		// Rule 11: Same-Epic Narrator inbound (system non-narrator mail only).
-		if recipient.Role == NarratorRole {
-			if op.System && sender.Role != NarratorRole {
-				return Decision{Allow: true, Reason: ReasonSystem}
-			}
-			return Decision{Allow: false, Reason: ReasonNarratorObserves}
-		}
-
-		// Rule 12: Same-Epic Narrator outbound (OpControl with ControlRequestID to Orchestrator or Lead only).
-		if sender.Role == NarratorRole {
-			if recipient.Role == OrchestratorRole || recipient.Lead {
-				if op.Kind == OpControl && op.ControlRequestID != "" {
-					return Decision{Allow: true, Reason: ReasonControl}
-				}
-				return Decision{Allow: false, Reason: ReasonNarratorRoutine}
-			}
-			return Decision{Allow: false, Reason: ReasonNarratorWorker}
-		}
-
-		// Rule 13: Same-Epic non-Narrator, non-Personal peers.
-		return Decision{Allow: true, Reason: ReasonSameEpic}
+			hubMatch := l.Hub != "" && personal.Hub == l.Hub
+			sessMatch := l.Personal.Server != "" && l.Personal.SessionID != "" && l.Personal == personal.Session()
+			return hubMatch || sessMatch
+		})
 	}
 
 	var checked int64
 
-	// Focused exhaustive sweep over every (sender, recipient, opTemplate, linkSet) tuple.
-	// To keep total runtime under 1s even with -race while still checking the full
-	// Cartesian product of every discriminating attribute, we partition senders by
-	// whether Hub is meaningful (Personal vs non-Personal, still testing a non-empty Hub
-	// on non-Personal senders) and verify sender.Lead irrelevance in a dedicated subtest.
-	var compactSenders []Endpoint
-	for _, s := range senders {
-		if s.Role != PersonalRole && s.Hub == hub2 {
-			continue
-		}
-		compactSenders = append(compactSenders, s)
-	}
-	var compactRecipients []Endpoint
-	for _, r := range recipients {
-		if r.Role != PersonalRole && r.Hub == hub2 {
-			continue
-		}
-		compactRecipients = append(compactRecipients, r)
-	}
-
 	for _, links := range linkSets {
-		for _, s := range compactSenders {
-			for _, r := range compactRecipients {
-				for _, tmpl := range opTemplates {
-					op := Operation{
-						Kind:             tmpl.kind,
-						ControlRequestID: tmpl.controlRequestID,
-						System:           tmpl.system,
-						Hub:              tmpl.hub,
-						Unverified:       tmpl.unverified,
-						Addressed:        makeAddressed(tmpl.addr, r),
+		for _, s := range senders {
+			sPlaced := s.Server != "" && s.SessionID != ""
+			for _, r := range recipients {
+				rPlaced := r.Server != "" && r.SessionID != ""
+				exactAddr := r
+				driftedAddr := driftedAddressed(r)
+				mismatches := mismatchAddressed(r)
+
+				for _, spec := range baseOps {
+					baseOp := Operation{
+						Kind:             spec.kind,
+						ControlRequestID: spec.controlRequestID,
+						System:           spec.system,
+						Hub:              spec.hub,
+						Unverified:       spec.unverified,
 					}
-					got := CanExchange(s, r, op, links)
-					want := specDecision(s, r, op, links)
+					got := CanExchange(s, r, baseOp, links)
 					checked++
 
-					if got != want {
-						t.Fatalf("spec mismatch at case #%d:\n  sender=%+v\n  recipient=%+v\n  op=%+v (addressed=%+v)\n  links=%+v\n  got=%+v want=%+v",
-							checked, s, r, op, op.Addressed, links, got, want)
+					// Obligation 1: Addressed fence dominance and placement-only sensitivity.
+					// Any Server, SessionID, or Generation mismatch must deny with ReasonFenced
+					// regardless of Unverified, System, OpKind, Self, or Links.
+					for _, bad := range mismatches {
+						opFenced := baseOp
+						b := bad
+						opFenced.Addressed = &b
+						d := CanExchange(s, r, opFenced, links)
+						checked++
+						if d.Allow || d.Reason != ReasonFenced {
+							t.Fatalf("Addressed fence dominance violated: got=%+v for s=%+v r=%+v op=%+v addr=%+v", d, s, r, opFenced, b)
+						}
+					}
+					// Matching (Server, SessionID, Generation) must preserve the live policy
+					// decision both when exact and when historical Handle/Role/Lead/Hub drifted.
+					for _, okAddr := range []Endpoint{exactAddr, driftedAddr} {
+						opMatched := baseOp
+						a := okAddr
+						opMatched.Addressed = &a
+						d := CanExchange(s, r, opMatched, links)
+						checked++
+						if d != got {
+							t.Fatalf("Addressed non-fence metadata changed decision: base=%+v matched=%+v for s=%+v r=%+v addr=%+v op=%+v",
+								got, d, s, r, a, baseOp)
+						}
 					}
 
-					// Direct universal security invariant assertions (independent of specDecision):
+					// Obligation 2: Unverified fail-closed for Personal and Narrator recipients;
+					// Unverified must not alter decisions for non-Stealth recipients.
+					if baseOp.Unverified {
+						if r.Role == PersonalRole || r.Role == NarratorRole {
+							if got.Allow || got.Reason != ReasonUnverified {
+								t.Fatalf("Unverified fail-closed violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
+							}
+							continue
+						}
+						verifiedOp := baseOp
+						verifiedOp.Unverified = false
+						if v := CanExchange(s, r, verifiedOp, links); got != v {
+							t.Fatalf("Unverified altered non-Stealth decision: unverified=%+v verified=%+v for s=%+v r=%+v op=%+v",
+								got, v, s, r, baseOp)
+						}
+					}
 
-					// Property A: Addressed fence dominance.
-					if tmpl.addr != addrNil && tmpl.addr != addrMatch {
-						if got.Allow || got.Reason != ReasonFenced {
-							t.Fatalf("Addressed fence violated: got=%+v for sender=%+v recipient=%+v op=%+v", got, s, r, op)
+					// Obligation 3: OpOperatorRelay is dedicated to system self-relay to a placed,
+					// Hub-linked Narrator and never falls through to self or generic linked rules.
+					if baseOp.Kind == OpOperatorRelay {
+						wantAllow := baseOp.System && s.Handle == r.Handle && r.Role == NarratorRole &&
+							rPlaced && hasHubEpicLink(links, r.Session(), baseOp.Hub)
+						if got.Allow != wantAllow {
+							t.Fatalf("OpOperatorRelay policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
+								got, wantAllow, s, r, baseOp, links)
+						}
+						if wantAllow && got.Reason != ReasonOperatorRelay {
+							t.Fatalf("OpOperatorRelay allowed with wrong reason: got=%+v", got)
+						}
+						if !wantAllow && got.Reason != ReasonRelayNotLinked {
+							t.Fatalf("OpOperatorRelay denied with wrong reason: got=%+v", got)
 						}
 						continue
 					}
 
-					// Property B: Unverified fail-closed for Personal and Narrator recipients.
-					if op.Unverified && (r.Role == PersonalRole || r.Role == NarratorRole) {
-						if got.Allow || got.Reason != ReasonUnverified {
-							t.Fatalf("Unverified fail-closed violated: got=%+v for sender=%+v recipient=%+v op=%+v", got, s, r, op)
+					// Obligation 4: System OpNotify to a Personal agent in its own name, and
+					// positive self-delivery obligation for all other non-relay self ops.
+					if s.Handle == r.Handle {
+						if baseOp.Kind == OpNotify && baseOp.System && r.Role == PersonalRole {
+							if got.Allow != rPlaced {
+								t.Fatalf("OpNotify placement rule violated: got=%+v rPlaced=%v for r=%+v", got, rPlaced, r)
+							}
+							if rPlaced && got.Reason != ReasonNotify {
+								t.Fatalf("OpNotify allowed with wrong reason: got=%+v", got)
+							}
+							if !rPlaced && got.Reason != ReasonUnplaced {
+								t.Fatalf("OpNotify unplaced denied with wrong reason: got=%+v", got)
+							}
+						} else if !got.Allow || got.Reason != ReasonSelf {
+							t.Fatalf("Self-delivery positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 						}
 						continue
 					}
 
-					// Property C: Cross-Epic isolation for distinct placed non-Personal endpoints.
-					if s.Handle != r.Handle &&
-						s.Role != PersonalRole && r.Role != PersonalRole &&
-						s.Placed() && r.Placed() &&
-						s.Session() != r.Session() {
-						if got.Allow {
-							t.Fatalf("Cross-Epic isolation violated: got=%+v for sender=%+v recipient=%+v op=%+v links=%+v", got, s, r, op, links)
+					// Obligation 5: Personal <-> Personal peers (both positive and negative).
+					if s.Role == PersonalRole && r.Role == PersonalRole {
+						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
+						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
+						wantAllow := ordinary && sPlaced && rPlaced && sameScope
+						if got.Allow != wantAllow {
+							t.Fatalf("Personal peer policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
+								got, wantAllow, s, r, baseOp)
 						}
+						if wantAllow && got.Reason != ReasonPersonalPeer {
+							t.Fatalf("Personal peer allowed with wrong reason: got=%+v", got)
+						}
+						continue
 					}
 
-					// Property D: Narrator outbound OpControl-only restriction inside its Epic.
-					if s.Handle != r.Handle &&
-						s.Role == NarratorRole &&
-						r.Role != PersonalRole &&
-						s.Placed() && r.Placed() {
-						if got.Allow {
-							if s.Session() != r.Session() ||
-								op.Kind != OpControl ||
-								op.ControlRequestID == "" ||
-								(r.Role != OrchestratorRole && !r.Lead) ||
-								r.Role == NarratorRole {
-								t.Fatalf("Narrator OpControl-only restriction violated: got=%+v for sender=%+v recipient=%+v op=%+v", got, s, r, op)
-							}
+					// Obligation 6: Personal <-> Non-Personal channel (only a linked Narrator qualifies).
+					if s.Role == PersonalRole || r.Role == PersonalRole {
+						p, other := s, r
+						if r.Role == PersonalRole {
+							p, other = r, s
 						}
+						wantAllow := other.Role == NarratorRole && sPlaced && rPlaced && hasPersonalNarratorLink(links, p, other)
+						if got.Allow != wantAllow {
+							t.Fatalf("Personal/Narrator channel violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
+								got, wantAllow, s, r, baseOp, links)
+						}
+						if wantAllow && got.Reason != ReasonLinked {
+							t.Fatalf("Personal/Narrator allowed with wrong reason: got=%+v", got)
+						}
+						continue
 					}
 
-					// Property E: Same-Hub / same-session Personal peers never cross Hubs or use privileged op kinds.
-					if s.Handle != r.Handle && s.Role == PersonalRole && r.Role == PersonalRole {
-						if got.Allow {
-							sameSess := s.Session() == r.Session()
-							sameHub := s.Hub != "" && s.Hub == r.Hub
-							if !s.Placed() || !r.Placed() ||
-								op.System ||
-								(op.Kind != OpSend && op.Kind != OpReply) ||
-								(!sameSess && !sameHub) {
-								t.Fatalf("Personal peer isolation violated: got=%+v for sender=%+v recipient=%+v op=%+v", got, s, r, op)
-							}
+					// Obligation 7: Non-Personal recipient must be placed.
+					if !rPlaced {
+						if got.Allow || got.Reason != ReasonUnplaced {
+							t.Fatalf("Unplaced recipient rule violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 						}
+						continue
+					}
+
+					// Obligation 8: Outside (unplaced) sender reaches placed non-Narrators only.
+					if !sPlaced {
+						wantAllow := r.Role != NarratorRole
+						if got.Allow != wantAllow {
+							t.Fatalf("Outside sender rule violated: got=%+v wantAllow=%v for s=%+v r=%+v", got, wantAllow, s, r)
+						}
+						if wantAllow && got.Reason != ReasonOutside {
+							t.Fatalf("Outside sender allowed with wrong reason: got=%+v", got)
+						}
+						if !wantAllow && got.Reason != ReasonNarratorObserves {
+							t.Fatalf("Outside sender to narrator denied with wrong reason: got=%+v", got)
+						}
+						continue
+					}
+
+					// Obligation 9: Cross-Epic isolation for placed non-Personal peers.
+					if s.Session() != r.Session() {
+						if got.Allow || got.Reason != ReasonCrossEpic {
+							t.Fatalf("Cross-Epic isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
+								got, s, r, baseOp, links)
+						}
+						continue
+					}
+
+					// Obligation 10: Same-Epic Narrator inbound (system non-narrator mail only).
+					if r.Role == NarratorRole {
+						wantAllow := baseOp.System && s.Role != NarratorRole
+						if got.Allow != wantAllow {
+							t.Fatalf("Narrator inbound rule violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
+								got, wantAllow, s, r, baseOp)
+						}
+						if wantAllow && got.Reason != ReasonSystem {
+							t.Fatalf("Narrator system inbound allowed with wrong reason: got=%+v", got)
+						}
+						if !wantAllow && got.Reason != ReasonNarratorObserves {
+							t.Fatalf("Narrator inbound denied with wrong reason: got=%+v", got)
+						}
+						continue
+					}
+
+					// Obligation 11: Same-Epic Narrator outbound (OpControl with RequestID to Orchestrator/Lead only).
+					if s.Role == NarratorRole {
+						targetIsLead := r.Role == OrchestratorRole || r.Lead
+						wantAllow := targetIsLead && baseOp.Kind == OpControl && baseOp.ControlRequestID != ""
+						if got.Allow != wantAllow {
+							t.Fatalf("Narrator outbound rule violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
+								got, wantAllow, s, r, baseOp)
+						}
+						if wantAllow && got.Reason != ReasonControl {
+							t.Fatalf("Narrator control allowed with wrong reason: got=%+v", got)
+						}
+						if !wantAllow && targetIsLead && got.Reason != ReasonNarratorRoutine {
+							t.Fatalf("Narrator routine mail to lead denied with wrong reason: got=%+v", got)
+						}
+						if !wantAllow && !targetIsLead && got.Reason != ReasonNarratorWorker {
+							t.Fatalf("Narrator mail to worker denied with wrong reason: got=%+v", got)
+						}
+						continue
+					}
+
+					// Obligation 12: Same-Epic ordinary peers positive obligation.
+					if !got.Allow || got.Reason != ReasonSameEpic {
+						t.Fatalf("Same-Epic peer positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 					}
 				}
 			}
 		}
 	}
 
-	// Verify auxiliary invariants:
-	// 1) ControlRequestID and op.Hub do not leak authority into unrelated OpKinds.
-	// 2) sender.Lead has no effect on any decision.
+	// Focused boundary table pinning exact denial/allow reasons where multiple rules overlap.
+	t.Run("exact_reason_precedence_table", func(t *testing.T) {
+		p1 := Endpoint{Handle: "p1", Role: PersonalRole, Server: srv1, SessionID: sessA, Generation: 1, Hub: hub1}
+		p2SameHub := Endpoint{Handle: "p2", Role: PersonalRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub1}
+		p2OtherHub := Endpoint{Handle: "p2", Role: PersonalRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub2}
+		pUnplaced := Endpoint{Handle: "p2", Role: PersonalRole, Generation: 1, Hub: hub1}
+		narrA := Endpoint{Handle: "n1", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1}
+		narrA2 := Endpoint{Handle: "n2", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
+		orchA := Endpoint{Handle: "o1", Role: OrchestratorRole, Server: srv1, SessionID: sessA, Generation: 1}
+		pairLeadA := Endpoint{Handle: "i1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
+		workerA := Endpoint{Handle: "w1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1}
+
+		priorGen := p1
+		priorGen.Generation = 0
+		driftedOrchAddr := Endpoint{Handle: "o1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: false}
+		driftedPeerAddr := Endpoint{Handle: "p2", Role: "", Server: srv1, SessionID: sessB, Generation: 1, Hub: ""}
+
+		hubLink := []Link{{Hub: hub1, Epic: narrA.Session()}}
+		degenerateLink := []Link{{Personal: SessionKey{}, Epic: narrA.Session()}}
+
+		for _, tc := range []struct {
+			name   string
+			from   Endpoint
+			to     Endpoint
+			op     Operation
+			links  []Link
+			allow  bool
+			reason string
+		}{
+			{
+				name:   "fenced beats unverified and notify and self",
+				from:   p1,
+				to:     p1,
+				op:     Operation{Kind: OpNotify, System: true, Unverified: true, Addressed: &priorGen},
+				links:  hubLink,
+				allow:  false,
+				reason: ReasonFenced,
+			},
+			{
+				name:   "unverified beats operator relay to linked narrator",
+				from:   narrA,
+				to:     narrA,
+				op:     Operation{Kind: OpOperatorRelay, System: true, Hub: hub1, Unverified: true},
+				links:  hubLink,
+				allow:  false,
+				reason: ReasonUnverified,
+			},
+			{
+				name:   "unverified beats personal peer same hub",
+				from:   p1,
+				to:     p2SameHub,
+				op:     Operation{Kind: OpSend, Unverified: true},
+				allow:  false,
+				reason: ReasonUnverified,
+			},
+			{
+				name:   "personal peer privileged system send denied as personal_only before placement",
+				from:   p1,
+				to:     pUnplaced,
+				op:     Operation{Kind: OpSend, System: true},
+				allow:  false,
+				reason: ReasonPersonalOnly,
+			},
+			{
+				name:   "personal peer ordinary send to unplaced denied as unplaced",
+				from:   p1,
+				to:     pUnplaced,
+				op:     Operation{Kind: OpSend},
+				allow:  false,
+				reason: ReasonUnplaced,
+			},
+			{
+				name:   "personal peer across different hubs denied as personal_only",
+				from:   p1,
+				to:     p2OtherHub,
+				op:     Operation{Kind: OpReply},
+				allow:  false,
+				reason: ReasonPersonalOnly,
+			},
+			{
+				name:   "personal to non-narrator denied as personal_only",
+				from:   p1,
+				to:     orchA,
+				op:     Operation{Kind: OpSend},
+				links:  hubLink,
+				allow:  false,
+				reason: ReasonPersonalOnly,
+			},
+			{
+				name:   "degenerate unplaced personal link never matches",
+				from:   p1,
+				to:     narrA,
+				op:     Operation{Kind: OpSend},
+				links:  degenerateLink,
+				allow:  false,
+				reason: ReasonNotLinked,
+			},
+			{
+				name:   "narrator to second narrator denied even with system and lead flags",
+				from:   narrA,
+				to:     narrA2,
+				op:     Operation{Kind: OpControl, ControlRequestID: "req-1", System: true},
+				allow:  false,
+				reason: ReasonNarratorObserves,
+			},
+			{
+				name:   "drifted historical role in Addressed still allows narrator OpControl to orchestrator",
+				from:   narrA,
+				to:     orchA,
+				op:     Operation{Kind: OpControl, ControlRequestID: "req-1", Addressed: &driftedOrchAddr},
+				allow:  true,
+				reason: ReasonControl,
+			},
+			{
+				name:   "drifted historical role/hub in Addressed still allows same-Hub personal peer",
+				from:   p1,
+				to:     p2SameHub,
+				op:     Operation{Kind: OpSend, Addressed: &driftedPeerAddr},
+				allow:  true,
+				reason: ReasonPersonalPeer,
+			},
+			{
+				name:   "narrator OpControl reaches pair lead",
+				from:   narrA,
+				to:     pairLeadA,
+				op:     Operation{Kind: OpControl, ControlRequestID: "req-2"},
+				allow:  true,
+				reason: ReasonControl,
+			},
+			{
+				name:   "narrator OpControl refuses ordinary worker",
+				from:   narrA,
+				to:     workerA,
+				op:     Operation{Kind: OpControl, ControlRequestID: "req-2"},
+				allow:  false,
+				reason: ReasonNarratorWorker,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := CanExchange(tc.from, tc.to, tc.op, tc.links)
+				if got.Allow != tc.allow || got.Reason != tc.reason {
+					t.Fatalf("CanExchange = %+v, want allow=%v reason=%s", got, tc.allow, tc.reason)
+				}
+			})
+		}
+	})
+
+	// Auxiliary irrelevance invariants: sender.Lead, ControlRequestID outside OpControl,
+	// and op.Hub outside OpOperatorRelay must never change any gateway decision.
 	t.Run("auxiliary_invariance", func(t *testing.T) {
 		probeSenders := []Endpoint{
 			{Handle: "h1", Role: "", Server: srv1, SessionID: sessA},
@@ -477,11 +608,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 									base.Hub = hub1
 								}
 								dNoLead := CanExchange(s, r, base, links)
-								dWithLead := CanExchange(sLead, r, base, links)
-								if dNoLead != dWithLead {
+								if dWithLead := CanExchange(sLead, r, base, links); dNoLead != dWithLead {
 									t.Fatalf("sender.Lead affected CanExchange: s=%+v r=%+v op=%+v noLead=%+v withLead=%+v", s, r, base, dNoLead, dWithLead)
 								}
-								// Irrelevant ControlRequestID / Hub fields must not alter non-Control / non-OperatorRelay decisions.
 								if kind != OpControl {
 									opWithReq := base
 									opWithReq.ControlRequestID = "req-1"
@@ -504,5 +633,5 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		}
 	})
 
-	t.Logf("exhaustively verified %d CanExchange combinations across %d link sets", checked, len(linkSets))
+	t.Logf("exhaustively verified %d CanExchange evaluations across %d link sets (including drifted Addressed metadata)", checked, len(linkSets))
 }
