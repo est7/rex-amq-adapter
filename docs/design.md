@@ -1978,7 +1978,10 @@ and wakerless in-process harnesses such as Pi (`failed_precondition` /
 live parent `Env.post` is still in flight (within a bounded grace window),
 `admit` leaves unverified reminder-shaped candidates unread and unexposed
 without prematurely quarantining them — never minting provenance for an
-arbitrary ID; once `Env.post` settles (or exits/expires), only the exact
+arbitrary ID (and `Inject` returns retryable `Deferred/reminder_settling`
+rather than `Accepted/nothing_unread` when a held waking reminder is why no
+doorbell was sent, so `amq wake --retry-until injected` retains the cohort);
+once `Env.post` settles (or exits/expires), only the exact
 AMQ-issued `notice_id` authenticates while any forged self-mail fails closed
 into `unverified_sender` quarantine and moved placements stay fenced. A managed
 `mail trace` (including `--follow`) shows only evidence about messages the

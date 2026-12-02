@@ -184,20 +184,28 @@ func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID strin
 // under (a handle's, an injector's, or a consumer's may be held; the ledger's
 // may not: `agent join` takes it under the lifecycle lock).
 func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
+	kept, _, err := e.admitWithHeld(ctx, rec)
+	return kept, err
+}
+
+// admitWithHeld is admit, additionally returning ids of unverified
+// reminder-shaped candidates deferred because a live parent Env.post has not
+// yet settled authoritative notice_id provenance (kept unread and unexposed).
+func (e Env) admitWithHeld(ctx context.Context, rec agent) ([]string, []string, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	ids, err := amq.Unread(root, h)
 	if err != nil || len(ids) == 0 {
-		return ids, err
+		return ids, nil, err
 	}
 	links, err := e.Store.Links()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reader, err := e.gatewayEndpoint(rec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var kept []string
+	var kept, held []string
 	for _, id := range ids {
 		var d core.Decision
 		var from core.Endpoint
@@ -214,7 +222,7 @@ func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
 			d = core.Decision{Reason: core.ReasonUnreadableHeader}
 		default:
 			if d, from, err = e.judge(reader, hdr, links); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if d.Allow {
@@ -225,17 +233,18 @@ func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
 			// Parent Env.post is still live and has not yet committed
 			// authoritative notice_id provenance: leave unread and unexposed
 			// instead of admitting an unauthenticated ID or quarantining early.
+			held = append(held, id)
 			continue
 		}
 		quarantined, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !quarantined {
 			kept = append(kept, id)
 		}
 	}
-	return kept, nil
+	return kept, held, nil
 }
 
 // errReaderMoved is an arrival gate whose reader was moved, or replaced,

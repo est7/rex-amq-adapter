@@ -980,6 +980,168 @@ func TestPendingReminderFailsClosedWhenSenderExitsOrGraceExpires(t *testing.T) {
 	}
 }
 
+// A legitimate waking reminder promoted while its parent Env.post is still
+// settling must make Env.Inject return a retryable Deferred outcome (never
+// Accepted/nothing_unread, which would make amq wake --retry-until injected
+// consume the cohort without ringing the doorbell). Once Env.post settles and
+// commits exact notice_id provenance, Inject rings the doorbell and accepts.
+// A held passive reminder still returns Accepted/nothing_unread both before
+// and after settlement without ringing a doorbell, while staying unexposed
+// until settled.
+func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		reminderNotify string
+		wantInFlight   core.Progress
+		wantCode       string
+		wantWritesPost int
+	}{
+		{
+			name:           "waking",
+			reminderNotify: "wake",
+			wantInFlight:   core.Deferred,
+			wantCode:       "reminder_settling",
+			wantWritesPost: 1,
+		},
+		{
+			name:           "passive",
+			reminderNotify: "passive",
+			wantInFlight:   core.Accepted,
+			wantCode:       "nothing_unread",
+			wantWritesPost: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := &fakeTerm{
+				fgPID:   os.Getpid(),
+				windows: map[string]string{"block:claude-02": "window:1"},
+				screens: map[string]string{"block:claude-02": claudeScreen(t, "")},
+			}
+			e := realAmqEnv(t, term)
+			needsAmq(t, e, "amq follow-up promotion and Inject retry")
+			ctx := context.Background()
+
+			key := core.NewHubKey(fakeServer, "/hub")
+			old := time.Now().Add(-time.Hour)
+			put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-02", AgentPID: term.fgPID, AdoptedAt: old})
+			putHub(t, e, "session:claude-02", key)
+			put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:e", AdoptedAt: old})
+			for _, h := range []string{"claude-02", "agy-05"} {
+				if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.Store.PutLink(core.Link{
+				Hub: key, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:claude-02"},
+				PreferredPersonal: "claude-02", Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			pq := &pausingPostQueue{
+				Queue:   e.AMQ,
+				posted:  make(chan struct{}),
+				release: make(chan struct{}),
+			}
+			pq.armed.Store(true)
+			e.AMQ = pq
+
+			type sendRes struct {
+				out  string
+				code int
+				err  error
+			}
+			done := make(chan sendRes, 1)
+			go func() {
+				var out, errb bytes.Buffer
+				code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "send",
+					[]string{"--to", "agy-05", "--kind", "question", "--subject", "in-flight-" + tc.name, "--body", "checking",
+						"--follow-up", "1ms", "--reminder-notify", tc.reminderNotify, "--json"},
+					nil, &out, &errb)
+				done <- sendRes{out: out.String(), code: code, err: err}
+			}()
+
+			select {
+			case <-pq.posted:
+			case <-time.After(10 * time.Second):
+				close(pq.release)
+				t.Fatal("timed out waiting for paused Queue.Post")
+			}
+
+			time.Sleep(25 * time.Millisecond)
+			promoteDueFollowUps(t, e, "claude-02", 1)
+
+			// Before settlement: waking reminders return Deferred/reminder_settling
+			// (never Accepted/nothing_unread), passive reminders return
+			// Accepted/nothing_unread; both write zero bytes and stay unread/unexposed.
+			o1 := e.Inject(ctx, InjectRequest{Handle: "claude-02", Root: e.Paths.Root()})
+			if o1.Progress != tc.wantInFlight || o1.Code != tc.wantCode {
+				close(pq.release)
+				t.Fatalf("%s in-flight reminder Inject = %+v, want %s/%s", tc.name, o1, tc.wantInFlight, tc.wantCode)
+			}
+			term.mu.Lock()
+			writesBefore := len(term.writes)
+			term.mu.Unlock()
+			if writesBefore != 0 {
+				close(pq.release)
+				t.Fatalf("%s in-flight reminder wrote %d doorbells before settlement", tc.name, writesBefore)
+			}
+			unreadBefore, _ := amq.Unread(e.Paths.Root(), "claude-02")
+			if len(unreadBefore) != 1 {
+				close(pq.release)
+				t.Fatalf("%s expected 1 unread reminder held before settlement, got %v", tc.name, unreadBefore)
+			}
+			var rOut, rErr bytes.Buffer
+			if _, rerr := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", unreadBefore[0], "--json"}, nil, &rOut, &rErr); !errors.Is(rerr, ErrRefused) {
+				close(pq.release)
+				t.Fatalf("%s held reminder was exposed before settlement: err=%v out=%s", tc.name, rerr, rOut.String())
+			}
+
+			// Resume Env.post so exact notice_id provenance commits and pending deletes.
+			close(pq.release)
+			res := <-done
+			if res.err != nil || res.code != 0 {
+				t.Fatalf("%s paused send failed on resume: code=%d err=%v out=%s", tc.name, res.code, res.err, res.out)
+			}
+
+			// After settlement: waking reminders ring the doorbell; passive reminders stay quiet.
+			o2 := e.Inject(ctx, InjectRequest{Handle: "claude-02", Root: e.Paths.Root()})
+			if tc.wantWritesPost > 0 {
+				if o2.Progress != core.Accepted || o2.Code == "nothing_unread" {
+					t.Fatalf("%s post-settlement Inject = %+v, want Accepted doorbell", tc.name, o2)
+				}
+			} else {
+				if o2.Progress != core.Accepted || o2.Code != "nothing_unread" {
+					t.Fatalf("%s post-settlement Inject = %+v, want Accepted/nothing_unread", tc.name, o2)
+				}
+			}
+			term.mu.Lock()
+			writesAfter := len(term.writes)
+			term.mu.Unlock()
+			if writesAfter != tc.wantWritesPost {
+				t.Fatalf("%s expected %d doorbell writes after settlement, got %d", tc.name, tc.wantWritesPost, writesAfter)
+			}
+			// Draining confirms the reminder is delivered after settlement.
+			var dOut, dErr bytes.Buffer
+			if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &dOut, &dErr); err != nil || code != 0 {
+				t.Fatalf("%s post-settlement drain: code=%d err=%v stderr=%s", tc.name, code, err, dErr.String())
+			}
+			var doc struct {
+				Drained []map[string]any `json:"drained"`
+				Passive []map[string]any `json:"passive"`
+				Count   int              `json:"count"`
+			}
+			wantDrained, wantPassive := 1, 0
+			if tc.wantWritesPost == 0 {
+				wantDrained, wantPassive = 0, 1
+			}
+			if err := json.Unmarshal(dOut.Bytes(), &doc); err != nil || doc.Count != 1 || len(doc.Drained) != wantDrained || len(doc.Passive) != wantPassive {
+				t.Fatalf("%s post-settlement drain = %+v (err=%v, raw=%s), want count=1 drained=%d passive=%d", tc.name, doc, err, dOut.String(), wantDrained, wantPassive)
+			}
+		})
+	}
+}
+
 // Proof B regression: in-process harnesses (Pi) run without an amq wake daemon
 // to promote due timers, so --follow-up and --news-within are refused up front
 // on send, reply, and preview instead of stranding unpromoted timers on disk.
