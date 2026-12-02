@@ -69,11 +69,13 @@ type RetireResult struct {
 // agent, a target outside the caller's Rex session, the caller itself, and a
 // narrator, personal, or orchestrator target; unless forced, also a target
 // that is not at rest. A target already departed is a no-op
-// (RetireAlreadyDeparted). A block that no longer shows the agent (it left
-// the pane, its process exited, its background job is not shown there) is
-// left open, since closing it would close someone else's pane. When the
-// block does not close, the departure stands and the error names the block
-// to close by hand.
+// (RetireAlreadyDeparted). It checks the block before anything changes
+// (spec §4.6, R19): a block that shows something else is never closed; when
+// the agent still runs elsewhere (it left the pane, its background job is
+// not shown there) the retire is refused (binding_changed) and nothing
+// changes; when its process exited, it departs and the pane is left open.
+// When the block does not close, nothing changes either, and the error says
+// to retire it again.
 func (e Env) Retire(ctx context.Context, loc Location, r RetireRequest) (RetireResult, error) {
 	res := RetireResult{Handle: r.Handle}
 	if r.Handle == "" {
@@ -132,6 +134,9 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 	if !ok || !caller.Adopted() {
 		return agent{}, nil, left, errors.New("no AMQ identity for this pane, so nothing can retire an agent")
 	}
+	if !core.RoleCaps(caller.Role).RetiresPeers() {
+		return agent{}, nil, left, fmt.Errorf("%w: %s is a %s agent, which retires nobody", ErrRefused, caller.Handle, caller.Role)
+	}
 	target, err = e.retireTarget(caller, r.Handle)
 	if err != nil {
 		return agent{}, nil, left, err
@@ -159,69 +164,74 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 				WithNext("rex-amq-adapter agent retire " + string(r.Handle) + " --force")
 		}
 	}
+	// The binding before anything changes (spec §4.6, R19): a pane that
+	// shows something else is never closed, and a refused or failed close
+	// never detaches an agent that still runs.
+	pane, note, alive, err := e.paneOfRetired(ctx, on, target)
+	if err != nil {
+		return target, on, left, fmt.Errorf("%w: what %s's pane shows could not be read (%v), so nothing changed; retire it again", ErrRefused, r.Handle, err)
+	}
+	if pane == PaneLeftOpen && alive {
+		return target, on, left, fault.New(fault.Conflict, "%s: %s still runs, but its pane %s shows something else (%s), so nothing changed: end it where it runs, or let it finish, then retire it again", ErrRefused, r.Handle, target.BlockID, note).
+			WithCause(ErrRefused).With("reason", "binding_changed")
+	}
 	if r.DryRun {
 		res.Action, res.DryRun = RetireRetired, true
 		return target, on, left, nil
 	}
+	if pane == "" {
+		cctx, cancel := context.WithTimeout(ctx, retireRexFor)
+		err = on.CloseBlock(cctx, target.BlockID)
+		cancel()
+		switch {
+		case errors.Is(err, rex.ErrNotFound):
+			pane = PaneGone
+		case err != nil:
+			return target, on, left, fmt.Errorf("%w: %s's pane did not close (%v), so it was not retired and still runs; retire it again", ErrRefused, r.Handle, err)
+		default:
+			pane = PaneClosed
+		}
+	}
+	// Its block is gone, or shows something else after its process exited:
+	// the agent no longer runs, and departs as retired.
 	if left, err = e.departQuietly(target, store.DepartRetired); err != nil {
 		return target, on, left, fmt.Errorf("retire %s: %w", r.Handle, err)
 	}
-	res.Action, res.DepartReason = RetireRetired, store.DepartRetired
-	pane, note, err := e.paneOfRetired(ctx, on, target)
-	if err != nil {
-		res.Pane, res.PaneNote = PaneLeftOpen, fmt.Sprintf("what it shows could not be read: %v", err)
-		return target, on, left, fmt.Errorf("%s is retired, but its pane was not closed: what it shows could not be read (%w); look at it, then close it with `rex block close %s` if it still shows the agent", r.Handle, err, target.BlockID)
-	}
-	if pane != "" {
-		res.Pane, res.PaneNote = pane, note
-		return target, on, left, nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, retireRexFor)
-	err = on.CloseBlock(cctx, target.BlockID)
-	cancel()
-	switch {
-	case errors.Is(err, rex.ErrNotFound):
-		res.Pane = PaneGone
-	case err != nil:
-		res.Pane, res.PaneNote = PaneLeftOpen, fmt.Sprintf("the close failed: %v", err)
-		// The agent still runs, and its next turn takes its handle back
-		// (a resume): then a raw close would read as a crash again.
-		return target, on, left, fmt.Errorf("%s is retired, but its pane did not close (%w); close it with `rex block close %s`, or, once `rex-amq-adapter agent list` lists it again, retire it again", r.Handle, err, target.BlockID)
-	default:
-		res.Pane = PaneClosed
-	}
+	res.Action, res.DepartReason, res.Pane, res.PaneNote = RetireRetired, store.DepartRetired, pane, note
 	return target, on, left, nil
 }
 
 // paneOfRetired says what to do with rec's block, read on its server: ""
 // when it still shows rec's agent, to be closed; PaneGone when Rex no longer
-// has it; PaneLeftOpen, with why, when it shows something else.
-func (e Env) paneOfRetired(ctx context.Context, on Terminal, rec agent) (pane, note string, err error) {
+// has it; PaneLeftOpen, with why, when it shows something else. alive says
+// the agent still runs elsewhere (its conversation moved to the background,
+// its background job is not shown there), which retire never detaches.
+func (e Env) paneOfRetired(ctx context.Context, on Terminal, rec agent) (pane, note string, alive bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, retireRexFor)
 	defer cancel()
 	probe := e
 	probe.Rex = on
 	b, err := probe.observeBinding(ctx, rec)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	isJob := false
 	if localServer(rec.Server) {
 		if _, isJob, err = e.jobStatus(rec); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 	}
 	switch {
 	case b.BlockGone:
-		return PaneGone, "", nil
+		return PaneGone, "", false, nil
 	case b.LeftPane:
-		return PaneLeftOpen, "its conversation moved to the background; the pane shows something else", nil
+		return PaneLeftOpen, "its conversation moved to the background; the pane shows something else", true, nil
 	case b.AgentGone && b.ForegroundPID != 0:
-		return PaneLeftOpen, "its process exited; another program holds the pane", nil
+		return PaneLeftOpen, "its process exited; another program holds the pane", false, nil
 	case isJob && !b.JobShown:
-		return PaneLeftOpen, "the pane no longer shows its background session", nil
+		return PaneLeftOpen, "the pane no longer shows its background session", true, nil
 	}
-	return "", "", nil
+	return "", "", false, nil
 }
 
 // retireTarget is the record caller may retire as h, refused per Retire. A
@@ -237,8 +247,7 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 	if !ok || target.Server != caller.Server || !placed(caller) || !together(target, caller) {
 		return agent{}, refusal(fault.NotFound, "not_in_session", "no agent %s in your Rex session (`rex-amq-adapter agent list --all` lists them)", h).With("kind", "agent")
 	}
-	switch target.Role {
-	case core.NarratorRole, core.PersonalRole, core.OrchestratorRole:
+	if !core.RoleCaps(target.Role).Retirable {
 		return agent{}, fmt.Errorf("%w: %s is the session's %s agent, which retire does not close", ErrRefused, h, target.Role)
 	}
 	return target, nil

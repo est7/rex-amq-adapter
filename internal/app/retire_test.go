@@ -13,6 +13,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -222,20 +223,21 @@ func TestRetireOfADepartedAgentIsANoOp(t *testing.T) {
 	}
 }
 
-// When the block does not close, the departure stands, nobody is mailed, and
-// the error names the block for `rex block close`.
+// When the block does not close, nothing changes (spec §4.6, R19: a
+// refused or failed close never detaches a running agent): the agent stays
+// live, nobody is mailed, and the error says to retire it again.
 func TestRetireWhoseBlockDoesNotCloseStillDeparts(t *testing.T) {
 	e, term, _, _ := retireWorld(t)
 	term.closeErr = errors.New("rex timed out")
 	res, err := retire(e, "block:o", "codex-03", false)
-	if err == nil || !strings.Contains(err.Error(), "rex block close block:w") || !strings.Contains(err.Error(), "rex timed out") {
-		t.Fatalf("error %v, want one naming `rex block close block:w`", err)
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "retire it again") || !strings.Contains(err.Error(), "rex timed out") {
+		t.Fatalf("error %v, want a refusal saying to retire it again", err)
 	}
-	if res.Action != RetireRetired || res.Block != "block:w" || res.Pane != PaneLeftOpen {
+	if res.Action != "" || res.Block != "block:w" {
 		t.Errorf("result %+v", res)
 	}
-	if r := recordOf(t, e, "codex-03"); r.Live() || r.departReason() != store.DepartRetired {
-		t.Errorf("the departure did not stand: %+v", r)
+	if r := recordOf(t, e, "codex-03"); !r.Live() {
+		t.Errorf("a failed close detached the agent: %+v", r)
 	}
 	if mail := unreadBodies(t, e, "codex-01"); len(mail) != 0 {
 		t.Errorf("the orchestrator was mailed: %q", mail)
@@ -339,11 +341,13 @@ func TestRetireJudgesABackgroundJobByItsSupervisor(t *testing.T) {
 	}
 }
 
-// A retired agent whose block shows something else now keeps the block
-// open, since closing it would close another program's pane: a background
-// job its pane no longer shows, a terminal session whose conversation moved
-// to the background, an agent whose process exited under a shell. The
-// record still departs as retired, and nobody is mailed.
+// A block that shows something else now is never closed, since that would
+// close another program's pane. When the agent still runs elsewhere (a
+// background job its pane no longer shows, a terminal session whose
+// conversation moved to the background), nothing changes (spec §4.6, R19:
+// a refused retire never detaches a running agent). When its process exited
+// under a shell, it departs as retired and its pane is left open. Nobody is
+// mailed.
 func TestRetireLeavesAPaneThatNoLongerShowsTheAgentOpen(t *testing.T) {
 	w := newJobWorld(t)
 	w.jobHook(t, EventSessionStart)
@@ -351,8 +355,11 @@ func TestRetireLeavesAPaneThatNoLongerShowsTheAgentOpen(t *testing.T) {
 	tui := w.tuiRecord(t)
 	w.term.titles[viewBlock] = "something else"
 	res, err := retire(w.e, tuiBlock, job.Handle, false)
-	if err != nil || res.Action != RetireRetired || res.Pane != PaneLeftOpen || !strings.Contains(res.PaneNote, "background session") {
+	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || !strings.Contains(err.Error(), "background session") {
 		t.Errorf("a job its pane no longer shows: %+v %v", res, err)
+	}
+	if r := recordOf(t, w.e, job.Handle); !r.Live() {
+		t.Errorf("a refused retire detached the job: %+v", r)
 	}
 	w.term.titles[viewBlock] = "✳ " + jobName
 	w.e.ClaudeDir = t.TempDir() // the job is gone from the supervisor; claude-01 runs on
@@ -361,11 +368,11 @@ func TestRetireLeavesAPaneThatNoLongerShowsTheAgentOpen(t *testing.T) {
 	}
 	w.term.titles[tuiBlock] = "2 awaiting input · claude agents"
 	res, err = retire(w.e, viewBlock, tui.Handle, false)
-	if err != nil || res.Pane != PaneLeftOpen || !strings.Contains(res.PaneNote, "moved to the background") {
+	if c, r := faultOf(err); c != fault.Conflict || r != "binding_changed" || !strings.Contains(err.Error(), "moved to the background") {
 		t.Errorf("a terminal session that left its pane: %+v %v", res, err)
 	}
-	if r := recordOf(t, w.e, tui.Handle); r.Live() || r.departReason() != store.DepartRetired {
-		t.Errorf("the terminal session did not depart as retired: %+v", r)
+	if r := recordOf(t, w.e, tui.Handle); !r.Live() {
+		t.Errorf("a refused retire detached the terminal session: %+v", r)
 	}
 	if len(w.term.closed) != 0 {
 		t.Errorf("closed %v", w.term.closed)
@@ -386,6 +393,9 @@ func TestRetireLeavesAPaneThatNoLongerShowsTheAgentOpen(t *testing.T) {
 	res, err = retire(e, "block:o", "codex-03", false)
 	if err != nil || res.Pane != PaneLeftOpen || !strings.Contains(res.PaneNote, "process exited") || len(term.closed) != 0 {
 		t.Errorf("an agent whose process exited: %+v %v, closed %v", res, err, term.closed)
+	}
+	if r := recordOf(t, e, "codex-03"); r.Live() || r.departReason() != store.DepartRetired {
+		t.Errorf("an agent whose process exited did not depart as retired: %+v", r)
 	}
 	if mail := unreadBodies(t, e, "codex-01"); len(mail) != 0 {
 		t.Errorf("the orchestrator was mailed: %q", mail)
@@ -435,8 +445,9 @@ func TestRetireChecksItsGuardsUnderTheLock(t *testing.T) {
 }
 
 // A stalled Rex holds the host's lifecycle lock for one bounded call, not
-// the command's whole budget: the close gives up after retireRexFor, the
-// departure stands, and the lock is free again at once.
+// the command's whole budget: the close gives up after retireRexFor,
+// nothing is departed (the agent still runs), and the lock is free again at
+// once.
 func TestRetireBoundsAStalledCloseUnderTheLock(t *testing.T) {
 	e, term, _, _ := retireWorld(t)
 	term.mu.Lock()
@@ -449,11 +460,11 @@ func TestRetireBoundsAStalledCloseUnderTheLock(t *testing.T) {
 	if took := time.Since(start); took > retireRexFor+time.Second {
 		t.Errorf("the retire took %v with a stalled close", took)
 	}
-	if err == nil || !strings.Contains(err.Error(), "rex block close block:w") || res.Pane != PaneLeftOpen {
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "retire it again") || res.Action != "" {
 		t.Errorf("a stalled close: %+v %v", res, err)
 	}
-	if r := recordOf(t, e, "codex-03"); r.Live() || r.departReason() != store.DepartRetired {
-		t.Errorf("the departure did not stand: %+v", r)
+	if r := recordOf(t, e, "codex-03"); !r.Live() {
+		t.Errorf("a stalled close detached the agent: %+v", r)
 	}
 	lockCtx, cancelLock := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelLock()

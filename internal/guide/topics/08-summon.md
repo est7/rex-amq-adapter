@@ -87,3 +87,29 @@ A refusal exits 3 (`permission_denied`), or 5 for `cap_reached`, and says why.
 
 Every summon is logged (`logs/summon.log`: who, why, parent, depth); list yours
 in your hand-back under Changed, one line each from the command's output.
+
+## Hub consults (L2)
+
+In a Hub, a question the user wants to watch or steer in a pane is a consult,
+not a summon: a consultant in a new tab of the live Hub session, beside the
+personal agents. The Operator (a personal agent, or the user's shell) runs:
+
+```bash
+rex-amq-adapter consult open <name> --cwd <dir> --asked "<their words>" [--harness <cli>] [--brief @<file>] --op-id <id>
+rex-amq-adapter consult list [--include-closed]
+rex-amq-adapter consult close <block> [--force]
+```
+
+- `open` starts the consultant in its own tab, focus unchanged, with the
+  harness's own approvals. It exits 0 once adopted; a retry with the same
+  `--op-id` replays it, and another request under that id exits 5. With no
+  live Hub session it exits 4 (`no_hub_session`) and starts nothing; with
+  several, 5 with their ids (`--session` picks one).
+- The consultant mails only personal agents of its Hub: its summary goes to
+  the one that opened it, and any of them can ask it by handle.
+- `close` takes the block `open` or `list` names and ends the consultant's own
+  process, so only its tab goes. A busy consultant exits 5 unless the user
+  says `--force`; a moved block, a split beside it, or another program in it
+  exits 5 even then (checked right before; best effort, since Rex cannot make
+  the check and the close one step). Closing the tab or quitting the harness
+  ends it too.

@@ -50,8 +50,8 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 		if !r.Live() || !s.holds(r) {
 			continue
 		}
-		if core.Stealth(r.Role) {
-			// A Stealth agent is not the orchestrator's to supervise or move,
+		if !core.RoleCaps(r.Role).Supervised {
+			// An agent its role does not supervise is not the orchestrator's to supervise or move,
 			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
 			// OSC working) still escalates once per episode to the user's desktop.
 			if !r.Kind.InProcess() {
@@ -615,9 +615,9 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 	}
 }
 
-// checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so Stealth
-// roles (narrator, personal) and handles in sessions without a live lead never
-// starve silently under frozen OSC working or repeated delivery deferrals.
+// checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so roles no
+// watchdog supervises (narrator, personal, consultant) and handles in sessions
+// without a live lead never starve silently under frozen OSC working or repeated delivery deferrals.
 func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
 	if ctx.Err() != nil {
 		return
@@ -641,13 +641,14 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core
 }
 
 // shouldEscalateFromInject reports whether rec relies on desktop stuck-delivery
-// escalation instead of a live session lead's watchPeer loop: all Stealth roles
-// (narrator, personal) plus any handle whose session has no live lead.
+// escalation instead of a live session lead's watchPeer loop: every role no
+// watchdog supervises (narrator, personal, consultant: RoleCaps) plus any
+// handle whose session has no live lead.
 func (e Env) shouldEscalateFromInject(rec agent) bool {
 	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
 		return false
 	}
-	if core.Stealth(rec.Role) {
+	if !core.RoleCaps(rec.Role).Supervised {
 		return true
 	}
 	if !placed(rec) {
@@ -670,7 +671,7 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 }
 
 // watchStuckDelivery escalates undelivered mail stuck for core.StuckFor on
-// Stealth roles (narrator, personal) and unsupervised handles. It never moves
+// unsupervised roles (narrator, personal, consultant) and handles. It never moves
 // panes or sends worker/orchestrator mail; it deduplicates once per report code
 // per episode under leaf LockHealth and alerts the user's desktop.
 func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string) error {

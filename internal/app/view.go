@@ -382,8 +382,8 @@ func (e Env) refreshView(ctx context.Context, narr agent, key core.SessionKey, r
 	return RefreshResult{SessionView: v}, nil
 }
 
-// sessionMembers are the records of key's session other than the stealth
-// ones, sorted by handle.
+// sessionMembers are the records of key's session that are crew members
+// (RoleCaps), sorted by handle.
 func (e Env) sessionMembers(key core.SessionKey) ([]agent, error) {
 	recs, err := e.agents()
 	if err != nil {
@@ -391,7 +391,7 @@ func (e Env) sessionMembers(key core.SessionKey) ([]agent, error) {
 	}
 	var out []agent
 	for _, r := range recs {
-		if r.Server == key.Server && r.SessionID == key.SessionID && !core.Stealth(r.Role) {
+		if r.Server == key.Server && r.SessionID == key.SessionID && core.RoleCaps(r.Role).Crew() {
 			out = append(out, r)
 		}
 	}

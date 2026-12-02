@@ -708,8 +708,9 @@ func (s Store) DeleteSummon(token string) error {
 // PendingSummons counts the launches of session not yet adopted and not
 // yet expired at now.
 func (s Store) PendingSummons(session string, now time.Time) (int, error) {
-	// A Stealth launch (a narrator) takes no place a worker would.
-	return s.countPending(session, now, func(sm Summon) bool { return !core.Stealth(sm.For) })
+	// Only a crew member's launch takes a worker's place (a narrator's does
+	// not).
+	return s.countPending(session, now, func(sm Summon) bool { return core.RoleCaps(sm.For).Crew() })
 }
 
 // PendingSummonsFor counts the launches of session summoned for any of

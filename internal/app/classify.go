@@ -109,7 +109,7 @@ func SummonRefusal(reason string) *fault.Error {
 		untrustedNext(f, reason)
 	}
 	if why == "personal_summoner" || why == "hub_session" {
-		f.WithNext(core.EpicOpenCommand)
+		f.WithNext(core.EpicOpenCommand).WithHint("a question the user wants to watch in a pane is a consult (L2): " + core.ConsultOpenCommand)
 	}
 	return f
 }
