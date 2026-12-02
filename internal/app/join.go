@@ -35,7 +35,7 @@ var ErrCrewTaken = errors.New("this Rex session already works as another crew")
 // session works as one crew, which briefs every agent in it, in any tab; a
 // session already working as another crew with other agents in it refuses,
 // since their conventions would change under them. A narrator or personal
-// agent (core.Stealth) never joins a crew.
+// agent (no crew member, RoleCaps) never joins a crew.
 func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joined, error) {
 	plan, err := e.joinPlan(ctx, loc, crewName, role)
 	if err != nil {
@@ -61,7 +61,7 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 	}
 	out := Joined{Agent: rec, Label: core.PaneLabel(rec.Handle, rec.Role, rec.Task), Crew: c}
 	out.Briefing = joinNotices(core.BriefNotice(e.briefingIn(ctx, rec, rec.Role, e.sessionCrew(blk.SessionID, rec.Role))))
-	if rec.Role != core.OrchestratorRole && !core.Stealth(rec.Role) {
+	if rec.Role != core.OrchestratorRole && core.RoleCaps(rec.Role).Announced {
 		if orch := core.OrchestratorNotice(mates); orch != "" {
 			out.Briefing = strings.TrimSpace(out.Briefing + "\n\n" + orch)
 		}
@@ -77,7 +77,7 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 // caller holding the lifecycle lock, and records the claim unless preview. A
 // session that already works as name is joined as it stands; one that works
 // as another crew is claimed only while no other live agent outside the
-// Stealth ones is in it.
+// crew members (RoleCaps) is in it.
 func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent, preview bool) error {
 	if session == "" {
 		return errors.New("cannot determine this Rex session")
@@ -92,7 +92,7 @@ func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent,
 	if ok {
 		var others []string
 		for _, r := range recs {
-			if r.Live() && r.Handle != h && r.SessionID == session && !core.Stealth(r.Role) {
+			if r.Live() && r.Handle != h && r.SessionID == session && core.RoleCaps(r.Role).Crew() {
 				others = append(others, string(r.Handle))
 			}
 		}
@@ -106,12 +106,12 @@ func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent,
 	return e.Store.PutSessionCrew(session, store.SessionCrew{Crew: name, ClaimedBy: h, ClaimedAt: e.Now().UTC()})
 }
 
-// sessionCrew is the crew session works as, for an agent of role: none for a
-// Stealth agent (core.Stealth), which observes or talks to the user and
+// sessionCrew is the crew session works as, for an agent of role: none for an
+// agent that is no crew member (RoleCaps), which observes or talks to the user and
 // takes no part in the crew's work. Like a briefing it is advice: a ledger
 // that cannot be read is reported and names none.
 func (e Env) sessionCrew(session, role string) string {
-	if session == "" || core.Stealth(role) {
+	if session == "" || !core.RoleCaps(role).Crew() {
 		return ""
 	}
 	c, _, err := e.Store.SessionCrew(session)
@@ -237,7 +237,7 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 		if role == "" {
 			return joinPlan{}, fmt.Errorf("crew %s names no lead: pass --role", name)
 		}
-		if core.Stealth(role) {
+		if !core.RoleCaps(role).Crew() {
 			return joinPlan{}, fmt.Errorf("%w: a %s or %s agent never joins a crew", ErrRefused, core.NarratorRole, core.PersonalRole)
 		}
 	}

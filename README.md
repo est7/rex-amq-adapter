@@ -160,6 +160,7 @@ schema` describes every command offline, `schema <noun> <verb>` one, and
 | `agent` | `list`, `env [--sh]`, `title`, `join`, `summon`, `await`, `retire`, `collect` |
 | `mail` | `send`, `reply`, `read`, `drain`, `list`, `thread`, `trace`, `dlq list\|read\|retry\|purge` |
 | `epic` | `open`, `close`, `list`, `show`, `refresh`, `messages`, `grant`, `handback`, `artifacts`, `materialize`, `link`, `unlink` |
+| `consult` | `open`, `list`, `close` |
 | `hub` | `list`, `add`, `remove`, `notify` |
 | `crew` | `list`, `show` |
 | `trust` | `check`, `grant`, `root list\|add\|remove` |
@@ -194,7 +195,7 @@ The exit status says what kind of failure it was; `error.code` names it:
 | 3 | `permission_denied`, `untrusted_folder`, `unapproved_hooks`, `no_identity` | the gateway or a policy refused (`details.reason`), the folder is not trusted, Codex has not approved the hooks, or the caller has no AMQ identity |
 | 4 | `not_found` | `details.kind` is agent, session, block, crew, role, message, thread, artifact, topic, or hub |
 | 5 | `conflict`, `busy`, `cap_reached`, `failed_precondition` | a reused op or event id, a busy agent (`--force` only when you say so), the session's agent cap, or a precondition such as `not_in_rex` |
-| 6 | `guard_denied` | a guard refused the caller; `details.reason` is `human_only`, `operator_only`, `unattended`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
+| 6 | `guard_denied` | a guard refused the caller; `details.reason` is `human_only`, `operator_only`, `unattended`, `consult_process`, `personal_role_locked`, `personal_session_pure`, or `epic_session_no_personal` |
 | 7 | `partial_start`, `not_adopted`, `seat_failed` | part of a start took effect; `data` holds what did |
 | 130, 143 | `interrupted`, `terminated` | SIGINT or SIGTERM, after cleanup |
 
@@ -203,8 +204,8 @@ root add|remove`, `hub add|remove`, and `stream panel`. Run by an agent, by a
 process under one, or in a shell with `ME_UNATTENDED=1`, they exit 6 with
 `guard_denied` (`human_only`).
 
-The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`
-and `hub inbox|send|reply`) are the Operator's, inside Rex and out alike: a
+The Epic commands (`epic open|close|revive|list|show|grant|artifacts|materialize`,
+`hub inbox|send|reply`, and `consult open|list|close`) are the Operator's, inside Rex and out alike: a
 live personal agent with no agent of another role above it; a top-level agent
 you started with no role in a session nothing records as a Hub's, an Epic's,
 or a crew's; or you, from a shell outside Rex, a Rex pane with no agent, or a
@@ -238,7 +239,8 @@ conventions, shared by every agent of the session, in any tab:
 |---|---|
 | roles `implementer`, `reviewer`, `qa`, `architect`, `writer`, `editor` | work in any session |
 | role `orchestrator` | owns a goal and coordinates the agents that work on it (below) |
-| role `personal` | in a Hub's Rex session, starts the user's Epics (an orchestrator and a narrator each), talks to them through the narrator it links, and hands work to its Hub's other personal agents (below) |
+| role `personal` | in a Hub's Rex session, starts the user's Epics (an orchestrator and a narrator each) and consults, talks to Epics through the narrator it links, and hands work to its Hub's other personal agents (below) |
+| role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; its prompt (`roles/consultant.md`) keeps it in the pane until the user concludes, then it mails one summary to its opener; it mails only its Hub's personal agents (below) |
 | crew `pair` | implementer builds, reviewer critiques the working-tree diff (or a Slice branch the brief names), until clean, in the review tiers below |
 | crew `ship` | `pair`, then QA runs the reviewed candidate and reports a verdict with evidence |
 | crew `dev` | an architect decomposes the goal into tasks for an implementer and reviewer |
@@ -519,6 +521,45 @@ an Epic's, never both:
   never summon. An Epic opened with `--cwd ~/me` stays an Epic.
 - A session that already holds both kinds keeps its agents and admits no new
   agent and no role change (`policy_conflict`).
+- A Hub session also holds consultants, each started by `consult open` and
+  admitted from its launch receipt only, never from a `consultant` label or a
+  join. They make the session no Epic's, and an unlabelled start beside them
+  still becomes personal.
+
+#### Consults (Hub L2)
+
+A question you want to watch or steer in a pane is a consult: a consultant in
+a new tab of the live Hub session, beside your personal agents, with focus
+left where it was. The Operator (your personal agent, or your shell) runs:
+
+```bash
+rex-amq-adapter consult open login-design --cwd ~/projects/x --asked "开个 codex pane 聊聊登录设计" --harness codex --op-id me:consult:login
+rex-amq-adapter consult list [--include-closed]
+rex-amq-adapter consult close <block> [--force]
+```
+
+`consult open` never creates a session: with no live Hub session it exits 4
+(`no_hub_session`), with several 5 with their ids (`--session` picks one). It
+writes one launch receipt before Rex opens the tab; the tab runs a bootstrap
+that binds its process to the receipt and executes the harness's ordinary
+interactive form (`claude -- <brief>`, `codex --no-daemon -- <brief>`,
+`agy -i <brief>`, `pi -- <brief>`) with its native approvals, so a mail
+approval waits in the tab. The same `--op-id` replays the launch, even after
+close; another request under it, or a launch whose Rex reply was lost, is
+exit 5. Every process of a consult is refused as the Operator and as the
+user (`consult_process`, exit 6), whatever its environment.
+
+The consultant mails one actionable summary to the personal agent that opened
+it when you conclude, and answers any personal agent of the Hub by handle
+(`personal_consultant_same_hub`); it mails no other consultant, worker, or
+narrator, and nothing reaches the Hub inbox or a link. `consult close` checks
+that the consultant is at rest (`--force` skips only that), then that the
+block is still the consult's (refused even with `--force` when another
+program or pane is there), and then ends the consult's own process, which
+Rex follows by removing its tab, so nothing else is ever closed; a process
+that does not exit is reported and left running; closing the tab or quitting the harness ends
+it too, and `agent collect` retires its lease. Mail it sent before it ended
+stays readable.
 
 The personal agents of one Hub share its Epics: links, `epic list`,
 `epic show`, `epic close`, and `epic materialize` treat any of them alike. A
@@ -731,7 +772,7 @@ false`). A notice still over budget then is cut before its tail, which stays who
 | Agent's first hook runs | Handle chosen (`<kind>-<NN>`; the role, from the pane label, kept in its identity), mailbox created, `amq wake` started, pane relabeled `<role>(<handle>)` (then `… \| <task>` once the agent names its task); it is told its session-mates and its crew and role briefing, and its session-mates are told it joined |
 | Agent exits | `SessionEnd` retires its waker and tells its session-mates it left; the handle stays reserved for its session for 7 days |
 | Agent crashes or its pane closes | The next adoption or `agent collect` notices and does the same, as does a send to it, or within seconds an orchestrator there |
-| A finished peer is retired (`rex-amq-adapter agent retire <handle> [--force]`) | Its lease is released as `retired` (waker retired, no "left" mail or urgent narrator notice), then its pane closes (it stays open when it no longer shows the agent, `"pane":"left_open"`); its `SessionEnd`, late hooks, and collection then change nothing. A closed pane's handle loses its mailbox unless it holds mail; its record stays for the narrator until the Epic closes. An orchestrator uses this instead of `rex block close`, which reads as a crash. Refused for itself, a narrator, personal, or orchestrator agent, an agent of another session, and, unless `--force`, one still working or holding unread mail |
+| A finished peer is retired (`rex-amq-adapter agent retire <handle> [--force]`) | Its pane closes first (one that shows something else is never closed: while the agent runs elsewhere the retire is refused, exit 5; after its process exited the pane stays, `"pane":"left_open"`), then its lease is released as `retired` (waker retired, no "left" mail or urgent narrator notice); a refused or failed close changes nothing; its `SessionEnd`, late hooks, and collection then change nothing. A closed pane's handle loses its mailbox unless it holds mail; its record stays for the narrator until the Epic closes. An orchestrator uses this instead of `rex block close`, which reads as a crash. Refused for itself, a narrator, personal, or orchestrator agent, an agent of another session, and, unless `--force`, one still working or holding unread mail |
 | Session resumed (`claude --resume`, `codex resume`), in any pane | Gets its handle back, with the mail that arrived meanwhile; so does a Claude conversation that moved to a new session id, found through its transcript, and an agy conversation `/resume`d by a new agy in the same pane, whose next hook adopts it |
 | Mail sent to an agent that left | The sender's next hook says so once, naming who now runs in that pane and who is in its session |
 | New session in a used pane | Gets a new handle; the previous session keeps its own. `/clear` in the same process keeps the handle, and `agent list --fields handle,agent_session_id` shows the new session |

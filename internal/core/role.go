@@ -1,0 +1,127 @@
+package core
+
+// A role answers several independent questions about its agent: where it
+// is in its session (Standing, which admission reads), whether the
+// ordinary roster lists it, whether its session-mates hear of it, whether a
+// crew's watchdog supervises it, whether closing an Epic waits for it, what
+// it may do, and whom it may mail. Capabilities is that row; RoleCaps is the
+// one table of rows, so a new role is one entry and no caller asks "is it a
+// narrator or a personal agent" for a question that is about something else.
+
+// Standing is what an agent of a role is in its Rex session (its placement
+// category), which is what the session's host facts (SessionFacts) are
+// derived from.
+type Standing uint8
+
+const (
+	// StandCrew: a member of the session's work (an Epic's crew), which
+	// makes the session an Epic's.
+	StandCrew Standing = iota
+	// StandPersonal: the user's own agent, which makes the session a Hub's.
+	StandPersonal
+	// StandObserver: an agent that watches an Epic for the user (a
+	// narrator); it is no crew member and no personal agent.
+	StandObserver
+	// StandConsultant: an agent consult open launched in a tab of a Hub
+	// session; it neither makes the session an Epic's nor keeps a personal
+	// agent from starting there.
+	StandConsultant
+)
+
+// MailScope is whom an agent of a role writes to, as its start notice
+// (SessionNotice) teaches it. It is guidance: the gateway (CanExchange)
+// decides each exchange from the endpoints' roles.
+type MailScope uint8
+
+const (
+	// MailSession: the members of its session, by handle.
+	MailSession MailScope = iota
+	// MailNamed: only the agents its role prompt names.
+	MailNamed
+	// MailHubPersonal: only the personal agents of its Hub, by handle.
+	MailHubPersonal
+)
+
+// Capabilities is one role's row.
+type Capabilities struct {
+	Standing Standing
+	// Listed: the ordinary roster (agent list without --all) shows it.
+	Listed bool
+	// Announced: its session-mates hear when it joins or leaves, its
+	// departure is mailed to a lead, it is told of its mates and of who
+	// stands for the human, and it hears of theirs.
+	Announced bool
+	// Supervised: an orchestrator's watchdog looks after it, and its turn
+	// errors are routed among its session's agents.
+	Supervised bool
+	// Unrest: closing its Epic waits until it is at rest.
+	Unrest bool
+	// Summons: it may summon a peer (GuardSummoner).
+	Summons bool
+	// Retirable: agent retire closes it.
+	Retirable bool
+	Mail      MailScope
+}
+
+// Crew reports whether the agent takes part in its session's crew work: it
+// is briefed with the crew's conventions, holds a crew's claim, counts
+// toward the summon cap, shares a worker's tab, can take over a stalled
+// goal, and is a member as its Epic's narrator and panels see it.
+func (c Capabilities) Crew() bool { return c.Standing == StandCrew }
+
+// RetiresPeers reports whether an agent of the row may retire a peer (agent
+// retire): one that may start peers may also close them.
+func (c Capabilities) RetiresPeers() bool { return c.Summons }
+
+// StartsPeers reports whether its start notice points it at starting peers:
+// a crew member that may summon.
+func (c Capabilities) StartsPeers() bool { return c.Crew() && c.Summons }
+
+var (
+	crewRow = Capabilities{Standing: StandCrew, Listed: true, Announced: true, Supervised: true, Unrest: true, Summons: true, Retirable: true, Mail: MailSession}
+	// A personal agent talks to the user, its Hub's personal agents, and
+	// linked narrators; it coordinates Epics and summons nothing.
+	personalRow = Capabilities{Standing: StandPersonal, Mail: MailNamed}
+	// A narrator observes its Epic and mails no worker.
+	narratorRow = Capabilities{Standing: StandObserver, Summons: true, Mail: MailNamed}
+	// A consultant is the user's collaborator in a tab of the Hub: listed
+	// beside the personal agents, no crew peer, supervised by no watchdog,
+	// in no Epic a close waits on, and it starts or retires nobody.
+	consultantRow = Capabilities{Standing: StandConsultant, Listed: true, Mail: MailHubPersonal}
+)
+
+// ConsultantRole is the role of an agent consult open launched.
+const ConsultantRole = "consultant"
+
+// RoleCaps is the row of role. Every role it does not name (none, a crew
+// role, a custom one) is an ordinary crew member; an orchestrator is one
+// that agent retire does not close.
+func RoleCaps(role string) Capabilities {
+	switch role {
+	case PersonalRole:
+		return personalRow
+	case NarratorRole:
+		return narratorRow
+	case ConsultantRole:
+		return consultantRow
+	case OrchestratorRole:
+		c := crewRow
+		c.Retirable = false
+		return c
+	}
+	return crewRow
+}
+
+// Stealth reports whether an agent of role takes no part in its session's
+// crew work (RoleCaps(role).Crew is false). Callers ask the dimension their
+// question is about instead.
+func Stealth(role string) bool { return !RoleCaps(role).Crew() }
+
+// Standings is a set of placements: the ones a session's live agents hold.
+type Standings uint8
+
+// Add puts p in the set.
+func (s *Standings) Add(p Standing) { *s |= 1 << p }
+
+// Has reports whether p is in the set.
+func (s Standings) Has(p Standing) bool { return s&(1<<p) != 0 }

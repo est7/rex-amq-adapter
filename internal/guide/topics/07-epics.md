@@ -127,11 +127,10 @@ rex-amq-adapter hub notify --ref inbox:42 --event-id inbox-42
 rex-amq-adapter hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5"
 ```
 
-A Hub session holds only personal agents. An agent started without a role in a
-Hub directory becomes `personal`; a non-personal start there is refused with
-`personal_session_pure`, and a personal agent changing role gets
-`personal_role_locked`. A personal agent never summons: it opens an Epic, and
-the refusal mails and launches nothing.
+A Hub session holds personal agents, and consultants (`summon` topic). An
+agent started without a role in a Hub directory becomes `personal`; any other
+start there gets `personal_session_pure`, a role change `personal_role_locked`.
+A personal agent never summons: it opens an Epic, and nothing is launched.
 
 `hub notify` is for an outside producer (an Inbox entry, a Timer tick) and
 never starts an agent. It goes to the most recently active live personal of the

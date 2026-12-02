@@ -347,8 +347,22 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	stays := hasOwn && own.Live() && own.SessionID == blk.SessionID
 	admits := !stays || role != own.Role
 	hubKey := core.HubKey("")
+	// A consult's process is admitted from its launch receipt alone, as its
+	// consultant, whatever its label says; the evidence is its ancestry.
+	consult, isConsult, err := e.consultOfAdoption(in.Consult, server, blk, kind)
+	switch {
+	case errors.Is(err, ErrConsultForged):
+		return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
+	case err != nil:
+		return c, err
+	case isConsult:
+		role, admits = core.ConsultantRole, !stays || own.Role != core.ConsultantRole
+		if consult.Handle != "" && consult.Handle != handle {
+			return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
+		}
+	}
 	if admits {
-		if role, hubKey, err = e.admitAdoption(recs, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Unattended); err != nil {
+		if role, hubKey, err = e.admitAdoption(recs, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Unattended, isConsult); err != nil {
 			return c, err
 		}
 	}
@@ -446,6 +460,13 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	rec, _, err := e.agentOf(handle)
 	if err != nil {
 		return c, err
+	}
+	// The receipt names its consultant from now on: a replay reports it,
+	// and close finds it.
+	if isConsult {
+		if err := e.Store.PutConsultHandle(consult.ID, handle); err != nil {
+			return c, err
+		}
 	}
 	// The first agent of the Epic's lead role nobody summoned becomes its
 	// lead, before anything reads who leads (its watcher, its notice).
@@ -637,7 +658,7 @@ func (e Env) finishAdoption(ctx context.Context, admitted agent) (agent, error) 
 // Hub directory (or a Hub session) turns into personal (core.AutoPersonal).
 // A summoned agent never enters a Hub session. A refusal is a *HubRefusal;
 // hubKey is the Hub a personal agent joins.
-func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended bool) (string, core.HubKey, error) {
+func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (string, core.HubKey, error) {
 	f, p, err := e.sessionFacts(session, recs, h)
 	if err != nil {
 		return "", "", err
@@ -646,7 +667,7 @@ func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, 
 	if err != nil {
 		return "", "", fmt.Errorf("resolve the Hub directories: %w", err)
 	}
-	if role == "" && core.AutoPersonal(f, false, summoned, unattended, inHub) {
+	if role == "" && !consult && core.AutoPersonal(f, false, summoned, unattended, inHub) {
 		role = core.PersonalRole
 	}
 	from := ""
@@ -654,6 +675,9 @@ func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, 
 		from = own.Role
 	}
 	reason := core.AdmitRole(f, from, role)
+	if consult {
+		reason = core.AdmitConsultant(f, from)
+	}
 	if reason == "" && summoned && f.Hub() {
 		reason = core.ReasonSessionPure
 	}
@@ -717,7 +741,7 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 		}
 	}
 	mates := core.SessionMates(rec.BlockID, windowOf, peers)
-	if !arrived || core.Stealth(rec.Role) {
+	if !arrived || !core.RoleCaps(rec.Role).Announced {
 		// A narrator or personal agent arrives unannounced.
 		return mates
 	}

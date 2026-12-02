@@ -82,6 +82,7 @@ func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.
 	}
 	in.SummonToken = getenv(app.SummonEnv)
 	in.Reservation = getenv(app.ReservationEnv)
+	in.Consult = getenv(app.ConsultEnv)
 	in.Launch = app.LaunchFromEnv(func(k string) (string, bool) { v := getenv(k); return v, v != "" })
 	in.Unattended = getenv(app.UnattendedEnv) == "1"
 	loc, err := app.Here()
@@ -201,8 +202,23 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 	case len(args) == 3 && args[0] == "pane-title" && args[1] == "--agent":
 		out.PaneTitle(s, paneTitle(args[2], stdin))
 		return 0
+	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
+		return runConsultExec(args[1], args[3:], s)
 	}
 	fmt.Fprintln(s.Stderr, "rex-amq-adapter: __internal: want `watch <server> <session>` or `pane-title --agent K`")
+	return 1
+}
+
+// runConsultExec is a consult's bootstrap: it binds this process to the
+// launch receipt and executes the harness in place. It returns only when it
+// could not, and then the tab shows why.
+func runConsultExec(receipt string, argv []string, s out.Streams) int {
+	paths, err := store.DefaultPaths()
+	if err == nil {
+		e := app.Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now}
+		err = e.ConsultExec(context.Background(), receipt, argv)
+	}
+	fmt.Fprintf(s.Stderr, "rex-amq-adapter: this consult did not start: %v\n", err)
 	return 1
 }
 

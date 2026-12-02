@@ -67,7 +67,7 @@ type CloseResult struct {
 //
 // It refuses a request without the user's words, and an Epic the Operator
 // may not close; unless
-// forced, also while an agent other than a Stealth one is not at rest or
+// forced, also while an agent a close waits for (RoleCaps) is not at rest or
 // holds unread mail. Membership, the link, and the busy check are decided
 // under LockEpicLifecycle and then LockLifecycle, so two closes of one Epic
 // (two tabs of the Hub, two op ids) converge on one termination: the second
@@ -544,8 +544,8 @@ func (e Env) linkTo(caller agent, me core.Endpoint, session string) (core.Link, 
 	return core.Link{}, fmt.Errorf("%w: %s is not an Epic linked to %s or its Hub (`rex-amq-adapter epic list` lists them); a session you did not open is the user's to close", ErrRefused, session, caller.Handle)
 }
 
-// unsettled names each live agent of epic, Stealth ones aside, that is not
-// at rest (unrest).
+// unsettled names each live agent of epic whose role a close waits for
+// (RoleCaps Unrest) that is not at rest (unrest).
 func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) ([]string, error) {
 	recs, err := e.agents()
 	if err != nil {
@@ -553,7 +553,7 @@ func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) (
 	}
 	var busy []string
 	for _, rec := range recs {
-		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID || core.Stealth(rec.Role) {
+		if !rec.Live() || rec.Server != epic.Server || rec.SessionID != epic.SessionID || !core.RoleCaps(rec.Role).Unrest {
 			continue
 		}
 		why, err := e.unrest(ctx, on, rec)
@@ -572,46 +572,56 @@ func (e Env) unsettled(ctx context.Context, on Terminal, epic core.SessionKey) (
 // be told from working. It is "" at rest, and when its block is gone, which
 // leaves nothing in the way.
 func (e Env) unrest(ctx context.Context, on Terminal, rec agent) (string, error) {
-	snap, err := e.assessActivity(ctx, activityRequest{Terminal: on, Agent: &rec, Block: rec.BlockID, Policy: LazyScreen})
+	return e.unrestIn(ctx, on, &rec, rec.BlockID, string(rec.Handle))
+}
+
+// unrestIn is unrest for the program in block, named name, and, when rec
+// is the agent adopted there, its unread mail; rec nil for a program that
+// has no AMQ identity yet.
+func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name string) (string, error) {
+	snap, err := e.assessActivity(ctx, activityRequest{Terminal: on, Agent: rec, Block: block, Policy: LazyScreen})
 	if err != nil {
 		if errors.Is(err, rex.ErrNotFound) {
 			return "", nil
 		}
-		return fmt.Sprintf("%s: state unknown (%v)", rec.Handle, err), nil
+		return fmt.Sprintf("%s: state unknown (%v)", name, err), nil
 	}
 	switch a := snap.Activity.(type) {
 	case core.AtPrompt:
 		if a.Box == screen.BoxDraft {
-			return fmt.Sprintf("%s: draft in input box", rec.Handle), nil
+			return fmt.Sprintf("%s: draft in input box", name), nil
 		}
 		// When TurnIdle overrides a non-at-rest external status (such as
 		// frozen OSC working), require a successful empty-box check before
 		// allowing shutdown so a draft or hidden dialog cannot be discarded.
 		if a.Source == core.SignalTurnLedger && !snap.External.State.AtRest() && (snap.Surface == nil || a.Box != screen.BoxEmpty) {
-			return fmt.Sprintf("%s: cannot verify empty input box", rec.Handle), nil
+			return fmt.Sprintf("%s: cannot verify empty input box", name), nil
 		}
 		// At rest; check unread mail below.
 	case core.InTurn:
-		return fmt.Sprintf("%s: working", rec.Handle), nil
+		return fmt.Sprintf("%s: working", name), nil
 	case core.AwaitingUser:
-		return fmt.Sprintf("%s: blocked", rec.Handle), nil
+		return fmt.Sprintf("%s: blocked", name), nil
 	case core.Unknown:
 		if a.Why == "no_signal" {
-			return fmt.Sprintf("%s: reports no state", rec.Handle), nil
+			return fmt.Sprintf("%s: reports no state", name), nil
 		}
 		if a.Unrecognized != "" {
-			return fmt.Sprintf("%s: %s", rec.Handle, a.Unrecognized), nil
+			return fmt.Sprintf("%s: %s", name, a.Unrecognized), nil
 		}
-		return fmt.Sprintf("%s: %s", rec.Handle, a.Why), nil
+		return fmt.Sprintf("%s: %s", name, a.Why), nil
 	default:
-		return fmt.Sprintf("%s: reports no state", rec.Handle), nil
+		return fmt.Sprintf("%s: reports no state", name), nil
+	}
+	if rec == nil {
+		return "", nil
 	}
 	unread, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
 	if err != nil {
 		return "", err
 	}
 	if len(unread) > 0 {
-		return fmt.Sprintf("%s: %d unread message(s)", rec.Handle, len(unread)), nil
+		return fmt.Sprintf("%s: %d unread message(s)", name, len(unread)), nil
 	}
 	return "", nil
 }

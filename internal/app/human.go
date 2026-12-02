@@ -32,6 +32,9 @@ const (
 //
 // A refusal is guard_denied (exit 6) and still matches ErrRefused.
 func (e Env) HumanGate(getenv func(string) string) error {
+	if err := e.fenceConsult(); err != nil {
+		return err
+	}
 	for _, v := range sessionVars {
 		if getenv(v.name) != "" {
 			return humanRefused(GuardHumanOnly, "this command is the human's, and it runs in a %s session (%s is set)", v.kind, v.name)
@@ -73,9 +76,13 @@ func (e Env) HumanGate(getenv func(string) string) error {
 // Rex or amq binary: a refusal must not wait on, or be hidden by, a
 // missing dependency.
 func HumanGate(getenv func(string) string) error {
+	// The fence needs no state directory: a consult's env -i child has none.
+	if err := (Env{}).fenceConsult(); err != nil {
+		return err
+	}
 	paths, err := store.DefaultPaths()
 	if err != nil {
-		return err
+		return humanRefused(GuardHumanOnly, "the adapter's state cannot be found (%v), so nothing tells who runs this command", err)
 	}
 	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
 	return e.HumanGate(getenv)

@@ -257,10 +257,11 @@ func (e Env) markTurnError(rec agent) error {
 
 // sessionPeersForError reads only stored records (no Rex IPC inside the stop
 // hook budget): peers in rec's session via together(), and rec's crew lead from
-// its session's crew (sessionCrew) and rec.Cwd. A Stealth agent (core.Stealth) is never told of
-// another's error, and its own goes to the desktop: no worker hears of it.
+// its session's crew (sessionCrew) and rec.Cwd. An agent its role does not
+// supervise (RoleCaps) is never told of another's error, and its own goes to
+// the desktop: no worker hears of it.
 func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent, string) {
-	if core.Stealth(rec.Role) {
+	if !core.RoleCaps(rec.Role).Supervised {
 		return nil, nil, ""
 	}
 	recs, err := e.agents()
@@ -270,7 +271,7 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 	byHandle := make(map[core.Handle]agent, len(recs))
 	var peers []core.Peer
 	for _, r := range recs {
-		if !r.Live() || r.Handle == rec.Handle || !together(r, rec) || core.Stealth(r.Role) {
+		if !r.Live() || r.Handle == rec.Handle || !together(r, rec) || !core.RoleCaps(r.Role).Supervised {
 			continue
 		}
 		byHandle[r.Handle] = r
@@ -298,15 +299,15 @@ func (e Env) findingRecipient(s Session, rec, orch agent) (to core.Handle, ok bo
 }
 
 // otherFamily finds a live agent in s of a model family other than rec's and
-// the orchestrator's, whose own last turn did not end in an error. A Stealth
-// agent never takes over a stalled goal.
+// the orchestrator's, whose own last turn did not end in an error. Only a crew
+// member (RoleCaps) takes over a stalled goal.
 func (e Env) otherFamily(s Session, rec, orch agent) (agent, bool) {
 	recs, err := e.agents()
 	if err != nil {
 		return agent{}, false
 	}
 	for _, r := range recs {
-		if r.Live() && s.holds(r) && !core.Stealth(r.Role) && r.Kind != rec.Kind && r.Kind != orch.Kind && r.Handle != rec.Handle && !e.flagged(r) {
+		if r.Live() && s.holds(r) && core.RoleCaps(r.Role).Crew() && r.Kind != rec.Kind && r.Kind != orch.Kind && r.Handle != rec.Handle && !e.flagged(r) {
 			return r, true
 		}
 	}
