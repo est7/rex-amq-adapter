@@ -3,7 +3,7 @@
 (* Formal model of read-only Lead single-seat summon fencing in            *)
 (* rex-amq-adapter.                                                        *)
 (*                                                                         *)
-(* Sync commit: 06c6777491c897b738fa8826cf5a7ed69ed797c1                   *)
+(* Sync commit: 58060f2c873ba43e8f25c1cef754d6ee2c36a65a                   *)
 (* Covered Go files:                                                       *)
 (*   - internal/app/summon.go (Summon L95, seatClaim L321, seatTaken L331, *)
 (*     leadSeats L356, reserve L444, dropToken L515, resume L543,          *)
