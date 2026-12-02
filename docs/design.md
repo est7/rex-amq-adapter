@@ -1675,7 +1675,7 @@ headers, extension data, open obligations, and armed follow-ups; `agent
 collect` therefore declares `tier: destructive` with `--dry-run`). Each
 session watcher runs `SweepRoster` at most every 10 minutes host-wide
 (`roster-swept`, `roster-sweep.lock`), and under that same lock runs
-`CleanupHistory` at most every 6 hours (`history-cleaned`, written only on
+`CleanupHistory` at most every 7 days (`ReserveFor`; `history-cleaned`, written only on
 success so a failed pass retries on the next 10-minute roster tick without
 adding a new flock domain). The sweep
 reads mailboxes from `agents/`, not from `meta/config.json`: it takes the
