@@ -32,7 +32,8 @@ import (
 type Fake struct {
 	// Fail, when set, is asked at each step amq would run, named after amq's
 	// command ("init", "send", "reply", "wake check", "wake start",
-	// "wake repair", "wake retire", "wake config", "thread open", "thread");
+	// "wake repair", "wake retire", "wake config", "thread open", "thread",
+	// "cleanup", "cleanup history");
 	// a non-nil error fails that step, as a failing amq command would.
 	Fail func(op string, args []string) error
 	// OpenObligations, when set, is what ThreadOpen reports: a test states
@@ -519,4 +520,147 @@ func (f *Fake) RemoveMailbox(ctx context.Context, root, handle string) (MailboxR
 		return MailboxRemoval{}, err
 	}
 	return MailboxRemoval{Removed: true}, nil
+}
+
+// CleanupHistory bounds read/sent history under root as `amq cleanup
+// --history-older-than` / `--history-max-size` does, leaving unread mail,
+// dead letters (and their receipts), malformed history messages, extension
+// data, and armed follow-ups untouched. Like the rest of Fake, it does not
+// compute open thread obligations or scan unread bodies for `[image: <path>]`
+// remote-file references (real amq tests cover those upstream contracts).
+func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
+	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
+		return HistoryCleanup{}, err
+	}
+	var maxBytes int64
+	if s := strings.TrimSpace(maxSize); s != "" {
+		var err error
+		maxBytes, err = parseHistorySize(s)
+		if err != nil {
+			return HistoryCleanup{}, err
+		}
+	}
+	if err := f.fail("cleanup history", root, olderThan.String(), maxSize); err != nil {
+		return HistoryCleanup{}, err
+	}
+	fs := f.state()
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	agentsDir := filepath.Join(root, "agents")
+	agents, err := os.ReadDir(agentsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return HistoryCleanup{}, nil
+	}
+	if err != nil {
+		return HistoryCleanup{}, err
+	}
+	now := time.Now().UTC()
+	var res HistoryCleanup
+	type entry struct {
+		path  string
+		stamp time.Time
+		size  int64
+	}
+	for _, ag := range agents {
+		if !ag.IsDir() {
+			continue
+		}
+		boxDir := filepath.Join(agentsDir, ag.Name())
+		var items []entry
+		for _, rel := range []string{"inbox/cur", "outbox/sent", "receipts", "remote-files"} {
+			dir := filepath.Join(boxDir, rel)
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, fe := range files {
+				if !fe.Type().IsRegular() {
+					continue
+				}
+				if rel == "receipts" && strings.HasSuffix(fe.Name(), "__dlq.json") {
+					continue
+				}
+				path := filepath.Join(dir, fe.Name())
+				if (rel == "inbox/cur" || rel == "outbox/sent") && strings.HasSuffix(fe.Name(), ".md") {
+					if _, herr := ReadFileHeader(path); herr != nil {
+						continue
+					}
+				}
+				info, err := fe.Info()
+				if err != nil {
+					continue
+				}
+				items = append(items, entry{
+					path:  path,
+					stamp: historyStamp(fe.Name(), info.ModTime()),
+					size:  info.Size(),
+				})
+			}
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if !items[i].stamp.Equal(items[j].stamp) {
+				return items[i].stamp.Before(items[j].stamp)
+			}
+			return items[i].path < items[j].path
+		})
+		var kept []entry
+		var keptBytes int64
+		for _, it := range items {
+			if olderThan > 0 && now.Sub(it.stamp) >= olderThan {
+				if err := os.Remove(it.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return res, err
+				}
+				res.Removed++
+				res.HistoryBytes += it.size
+				continue
+			}
+			kept = append(kept, it)
+			keptBytes += it.size
+		}
+		if maxBytes > 0 {
+			for len(kept) > 0 && keptBytes > maxBytes {
+				it := kept[0]
+				kept = kept[1:]
+				if err := os.Remove(it.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return res, err
+				}
+				keptBytes -= it.size
+				res.Removed++
+				res.HistoryBytes += it.size
+			}
+		}
+		if olderThan > 0 {
+			fuDir := filepath.Join(boxDir, "follow-ups")
+			if files, err := os.ReadDir(fuDir); err == nil {
+				for _, fe := range files {
+					if !fe.Type().IsRegular() || !strings.HasSuffix(fe.Name(), ".bad") {
+						continue
+					}
+					info, err := fe.Info()
+					if err != nil {
+						continue
+					}
+					if now.Sub(info.ModTime()) >= olderThan {
+						if err := os.Remove(filepath.Join(fuDir, fe.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+							return res, err
+						}
+						res.Removed++
+						res.HistoryBytes += info.Size()
+					}
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+// historyStamp mirrors amq cleanup's ordering: creation stamp in the message
+// ID prefix (YYYY-MM-DDTHH-MM-SS...), falling back to file modification time.
+func historyStamp(name string, modTime time.Time) time.Time {
+	if len(name) >= 19 {
+		if t, err := time.Parse("2006-01-02T15-04-05", name[:19]); err == nil {
+			return t.UTC()
+		}
+	}
+	return modTime.UTC()
 }

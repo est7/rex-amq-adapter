@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/fsutil"
 	"github.com/est7/rex-amq-adapter/internal/store"
@@ -29,7 +30,16 @@ import (
 // it, until collection forgets it; the sweep then takes the mailbox.
 
 // rosterSweepEvery is how often a session watcher sweeps the roster.
-const rosterSweepEvery = 10 * time.Minute
+// historyCleanupEvery is how often the same periodic maintenance pass prunes
+// read/sent AMQ history older than historyOlderThan or above historyMaxSize
+// per mailbox (unread mail, DLQ, extension data, open obligations, and armed
+// follow-ups are preserved by amq itself).
+const (
+	rosterSweepEvery    = 10 * time.Minute
+	historyCleanupEvery = 6 * time.Hour
+	historyOlderThan    = 30 * 24 * time.Hour // 720h
+	historyMaxSize      = "100MB"
+)
 
 // RosterReport is what a roster retirement did.
 type RosterReport struct {
@@ -273,8 +283,18 @@ func (e Env) epicOver(rec agent) bool {
 	return err == nil && ok && lc.State == store.EpicClosed
 }
 
+// CleanupHistory prunes bounded read/sent history across mailboxes under the
+// AMQ root via `amq cleanup --history-older-than --history-max-size`. Unread
+// mail, dead letters, extension data, open obligations, and armed follow-ups
+// are preserved by amq itself.
+func (e Env) CleanupHistory(ctx context.Context) (amq.HistoryCleanup, error) {
+	return e.AMQ.CleanupHistory(ctx, e.Paths.Root(), historyOlderThan, historyMaxSize)
+}
+
 // sweepIfDue sweeps the roster when no sweep ran for rosterSweepEvery and
 // no other process sweeps now; the session watchers call it on each look.
+// When due (at most once per historyCleanupEvery), it also runs bounded AMQ
+// history cleanup under the same roster-sweep lock.
 func (e Env) sweepIfDue(ctx context.Context) {
 	stamp := filepath.Join(e.Paths.Home, "roster-swept")
 	if st, err := os.Stat(stamp); err == nil && e.Now().Sub(st.ModTime()) < rosterSweepEvery {
@@ -293,5 +313,24 @@ func (e Env) sweepIfDue(ctx context.Context) {
 	}
 	if rep, err := e.SweepRoster(ctx); err != nil || len(rep.Pruned) > 0 {
 		fmt.Fprintf(Diagnostics, "swept the roster: pruned %d, forgot %d, kept %d: %v\n", len(rep.Pruned), len(rep.Forgotten), len(rep.Kept), err)
+	}
+	e.cleanupHistoryIfDue(ctx)
+}
+
+func (e Env) cleanupHistoryIfDue(ctx context.Context) {
+	historyStamp := filepath.Join(e.Paths.Home, "history-cleaned")
+	if st, err := os.Stat(historyStamp); err == nil && e.Now().Sub(st.ModTime()) < historyCleanupEvery {
+		return
+	}
+	rep, err := e.CleanupHistory(ctx)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "cleanup amq history: %v\n", err)
+		return
+	}
+	if err := fsutil.WriteAtomic(historyStamp, []byte(e.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
+		fmt.Fprintf(Diagnostics, "record amq history cleanup: %v\n", err)
+	}
+	if rep.Removed > 0 {
+		fmt.Fprintf(Diagnostics, "cleaned amq history: removed %d (%d bytes)\n", rep.Removed, rep.HistoryBytes)
 	}
 }

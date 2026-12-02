@@ -165,6 +165,10 @@ func (m watchedQueue) RemoveMailbox(ctx context.Context, root, handle string) (a
 	m.w.note("amq RemoveMailbox")
 	return m.q.RemoveMailbox(ctx, root, handle)
 }
+func (m watchedQueue) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (amq.HistoryCleanup, error) {
+	m.w.note("amq CleanupHistory")
+	return m.q.CleanupHistory(ctx, root, olderThan, maxSize)
+}
 func (m watchedQueue) Ensure(ctx context.Context, wk amq.Waker, logDir string) (amq.WakeState, amq.WakeDecision, error) {
 	m.w.note("amq Ensure")
 	return m.q.Ensure(ctx, wk, logDir)

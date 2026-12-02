@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // A handle that will never be resumed (its Epic closed, or it was retired as
@@ -57,4 +59,83 @@ func RemoveMailbox(ctx context.Context, amqBin, root, handle string) (MailboxRem
 		return r, fmt.Errorf("amq cleanup --mailbox %s: %w: %s", handle, runErr, strings.TrimSpace(errOut.String()))
 	}
 	return r, nil
+}
+
+// HistoryCleanup is what `amq cleanup --history-older-than` /
+// `--history-max-size` removed from read/sent history under a root.
+type HistoryCleanup struct {
+	Removed      int   `json:"removed"`
+	HistoryBytes int64 `json:"history_bytes,omitempty"`
+}
+
+// CleanupHistory bounds read/sent history across every mailbox under root via
+// `amq cleanup`, preserving unread mail, dead letters, extension data, open
+// obligations, and armed follow-ups. At least one positive bound (olderThan or
+// maxSize) must be given.
+func CleanupHistory(ctx context.Context, amqBin, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
+	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
+		return HistoryCleanup{}, err
+	}
+	args := []string{"--no-update-check", "cleanup", "--root", root}
+	if olderThan > 0 {
+		args = append(args, "--history-older-than", olderThan.String())
+	}
+	if s := strings.TrimSpace(maxSize); s != "" {
+		args = append(args, "--history-max-size", s)
+	}
+	args = append(args, "--yes", "--json")
+	cmd := exec.CommandContext(ctx, amqBin, args...)
+	cmd.Env = amqEnv()
+	cmd.WaitDelay = 2 * time.Second
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return HistoryCleanup{}, fmt.Errorf("amq cleanup history: %w: %s", err, strings.TrimSpace(errOut.String()))
+	}
+	var res HistoryCleanup
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		return HistoryCleanup{}, fmt.Errorf("amq cleanup history: decode %q: %w", out.String(), err)
+	}
+	return res, nil
+}
+
+func validateHistoryBounds(olderThan time.Duration, maxSize string) error {
+	if olderThan < 0 {
+		return fmt.Errorf("history older-than must be positive: %s", olderThan)
+	}
+	s := strings.TrimSpace(maxSize)
+	if olderThan == 0 && s == "" {
+		return errors.New("history cleanup requires older-than or max-size")
+	}
+	if s != "" {
+		if _, err := parseHistorySize(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// parseHistorySize parses positive byte bounds accepted by amq cleanup
+// (--history-max-size): B, KB, MB, GB (case-insensitive).
+func parseHistorySize(raw string) (int64, error) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	var mult int64
+	var num string
+	switch {
+	case strings.HasSuffix(s, "GB"):
+		mult, num = 1024*1024*1024, strings.TrimSuffix(s, "GB")
+	case strings.HasSuffix(s, "MB"):
+		mult, num = 1024*1024, strings.TrimSuffix(s, "MB")
+	case strings.HasSuffix(s, "KB"):
+		mult, num = 1024, strings.TrimSuffix(s, "KB")
+	case strings.HasSuffix(s, "B"):
+		mult, num = 1, strings.TrimSuffix(s, "B")
+	default:
+		return 0, fmt.Errorf("history max-size %q is not a positive size (B, KB, MB, or GB)", raw)
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if err != nil || n <= 0 || n > (1<<62)/mult {
+		return 0, fmt.Errorf("history max-size %q is not a positive size (B, KB, MB, or GB)", raw)
+	}
+	return n * mult, nil
 }

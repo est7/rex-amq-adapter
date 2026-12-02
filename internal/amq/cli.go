@@ -20,6 +20,10 @@ func (c CLI) RemoveMailbox(ctx context.Context, root, handle string) (MailboxRem
 	return RemoveMailbox(ctx, c.Bin, root, handle)
 }
 
+func (c CLI) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
+	return CleanupHistory(ctx, c.Bin, root, olderThan, maxSize)
+}
+
 func (c CLI) Ensure(ctx context.Context, w Waker, logDir string) (WakeState, WakeDecision, error) {
 	return Ensure(ctx, c.Bin, w, logDir)
 }
