@@ -669,7 +669,7 @@ rex-amq-adapter epic show --fields lifecycle,obligations,hand_back   # a session
 rex-amq-adapter stream events       # stream this session's agents and mail as NDJSON (read-only; --tab, --session S, --all: every session, offline handles included)
 rex-amq-adapter stream panel        # (you, not an agent) events of this session plus its panel: label, crew, attention, view, cockpit
 rex-amq-adapter agent await <block> # wait for an agent you started; prints its outcome
-rex-amq-adapter agent collect       # reconcile this session with Rex: park agents whose pane closed or process died, bring back dead wakers; outside Rex, every record, then sweep the amq root of the mailboxes of handles never to be resumed
+rex-amq-adapter agent collect       # reconcile this session with Rex: park agents whose pane closed or process died, bring back dead wakers; outside Rex, every record, roster mailbox sweep, and bounded history cleanup (720h / 100MB per mailbox)
 rex-amq-adapter agent retire <handle>   # close a finished peer's pane without a crash report (not rex block close)
 ```
 
@@ -681,8 +681,9 @@ check that policy first, and record where sender and recipients were, so a
 refusal is immediate and names its reason:
 
 ```bash
-rex-amq-adapter mail send --to codex-01 --subject S --body B   # also mail reply, read, drain, list, thread, trace, dlq
-rex-amq-adapter mail drain --include-body      # take your unread mail, bodies capped at 16 KiB (the rest spills to a 0600 file named in full_path)
+rex-amq-adapter mail send --to codex-01 --subject S --body B [--notify wake|passive] [--follow-up 30m] [--news-within 20m] [--reminder-notify wake|passive]   # also mail reply (same notify/reminder flags), read, drain, list, thread, trace [--follow], dlq
+rex-amq-adapter mail drain --include-body      # take your unread mail, bodies capped at 16 KiB (the rest spills to a 0600 file named in full_path); --for-turn orders urgent -> wake-eligible -> passive digest + remaining counts through the gateway
+rex-amq-adapter mail trace <id> --follow       # follow authorized recipients' delivery, receipt, and scoped replies without leaking other Epics or roots
 rex-amq-adapter epic link <epic-session>       # (a personal agent) exchange mail with that Epic's narrator
 rex-amq-adapter epic unlink <epic-session>     # revoke it
 rex-amq-adapter epic show <epic-session> --fields lifecycle,hand_back   # an Epic's view (its narrator, lead, or a linked personal agent)
