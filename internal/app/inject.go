@@ -118,15 +118,17 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err != nil {
 		return deferredErr("inbox_unreadable", err)
 	}
+	if len(e.wakeEligible(rec, held)) > 0 {
+		// A waking reminder candidate is held unread/unexposed while its
+		// live parent Env.post settles exact notice_id provenance: defer
+		// before ringing or accepting even in a mixed cohort with other
+		// admitted waking mail, so amq wake --retry-until injected retains
+		// the cohort and retries instead of marking the cohort injected and
+		// stranding the reminder once ordinary mail is drained.
+		return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
+	}
 	wake := e.wakeEligible(rec, unread)
 	if len(wake) == 0 {
-		if len(e.wakeEligible(rec, held)) > 0 {
-			// A waking reminder candidate is held unread/unexposed while its
-			// live parent Env.post settles exact notice_id provenance: defer
-			// so amq wake retains the cohort and retries instead of marking
-			// this cohort accepted/injected without a doorbell.
-			return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
-		}
 		note := "the mail was drained before delivery"
 		if len(unread) > 0 {
 			note = "only passive mail unread"

@@ -1979,8 +1979,9 @@ live parent `Env.post` is still in flight (within a bounded grace window),
 `admit` leaves unverified reminder-shaped candidates unread and unexposed
 without prematurely quarantining them — never minting provenance for an
 arbitrary ID (and `Inject` returns retryable `Deferred/reminder_settling`
-rather than `Accepted/nothing_unread` when a held waking reminder is why no
-doorbell was sent, so `amq wake --retry-until injected` retains the cohort);
+before writing or accepting whenever any held waking reminder is settling —
+including in a mixed cohort with other admitted waking mail — so
+`amq wake --retry-until injected` retains the whole cohort until settlement);
 once `Env.post` settles (or exits/expires), only the exact
 AMQ-issued `notice_id` authenticates while any forged self-mail fails closed
 into `unverified_sender` quarantine and moved placements stay fenced. A managed

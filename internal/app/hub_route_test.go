@@ -992,9 +992,12 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 	for _, tc := range []struct {
 		name           string
 		reminderNotify string
+		addOrdinary    bool
 		wantInFlight   core.Progress
 		wantCode       string
 		wantWritesPost int
+		wantDrained    int
+		wantPassive    int
 	}{
 		{
 			name:           "waking",
@@ -1002,6 +1005,18 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 			wantInFlight:   core.Deferred,
 			wantCode:       "reminder_settling",
 			wantWritesPost: 1,
+			wantDrained:    1,
+			wantPassive:    0,
+		},
+		{
+			name:           "mixed_waking_cohort",
+			reminderNotify: "wake",
+			addOrdinary:    true,
+			wantInFlight:   core.Deferred,
+			wantCode:       "reminder_settling",
+			wantWritesPost: 1,
+			wantDrained:    2,
+			wantPassive:    0,
 		},
 		{
 			name:           "passive",
@@ -1009,6 +1024,8 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 			wantInFlight:   core.Accepted,
 			wantCode:       "nothing_unread",
 			wantWritesPost: 0,
+			wantDrained:    0,
+			wantPassive:    1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1071,9 +1088,30 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 			time.Sleep(25 * time.Millisecond)
 			promoteDueFollowUps(t, e, "claude-02", 1)
 
-			// Before settlement: waking reminders return Deferred/reminder_settling
-			// (never Accepted/nothing_unread), passive reminders return
-			// Accepted/nothing_unread; both write zero bytes and stay unread/unexposed.
+			remIDs, _ := amq.Unread(e.Paths.Root(), "claude-02")
+			if len(remIDs) != 1 {
+				close(pq.release)
+				t.Fatalf("%s expected 1 promoted reminder before settlement, got %v", tc.name, remIDs)
+			}
+			remID := remIDs[0]
+
+			if tc.addOrdinary {
+				var oOut, oErr bytes.Buffer
+				code, err := e.ManagedMail(ctx, Location{Block: "block:agy-05"}, "send",
+					[]string{"--to", "claude-02", "--kind", "status", "--subject", "ordinary-waking", "--body", "hi", "--json"},
+					nil, &oOut, &oErr)
+				if err != nil || code != 0 {
+					close(pq.release)
+					t.Fatalf("%s ordinary send failed: code=%d err=%v stderr=%s", tc.name, code, err, oErr.String())
+				}
+			}
+
+			// Before settlement: waking reminders (alone or in a mixed cohort
+			// with other admitted waking mail) return Deferred/reminder_settling
+			// so amq wake --retry-until injected never acknowledges the cohort
+			// and strands the reminder; passive reminders return
+			// Accepted/nothing_unread; all write zero doorbells before settlement
+			// and keep the held reminder unread and unexposed.
 			o1 := e.Inject(ctx, InjectRequest{Handle: "claude-02", Root: e.Paths.Root()})
 			if o1.Progress != tc.wantInFlight || o1.Code != tc.wantCode {
 				close(pq.release)
@@ -1086,15 +1124,19 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 				close(pq.release)
 				t.Fatalf("%s in-flight reminder wrote %d doorbells before settlement", tc.name, writesBefore)
 			}
+			wantUnreadBefore := 1
+			if tc.addOrdinary {
+				wantUnreadBefore = 2
+			}
 			unreadBefore, _ := amq.Unread(e.Paths.Root(), "claude-02")
-			if len(unreadBefore) != 1 {
+			if len(unreadBefore) != wantUnreadBefore {
 				close(pq.release)
-				t.Fatalf("%s expected 1 unread reminder held before settlement, got %v", tc.name, unreadBefore)
+				t.Fatalf("%s expected %d unread before settlement, got %v", tc.name, wantUnreadBefore, unreadBefore)
 			}
 			var rOut, rErr bytes.Buffer
-			if _, rerr := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", unreadBefore[0], "--json"}, nil, &rOut, &rErr); !errors.Is(rerr, ErrRefused) {
+			if _, rerr := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", remID, "--json"}, nil, &rOut, &rErr); !errors.Is(rerr, ErrRefused) {
 				close(pq.release)
-				t.Fatalf("%s held reminder was exposed before settlement: err=%v out=%s", tc.name, rerr, rOut.String())
+				t.Fatalf("%s held reminder %s was exposed before settlement: err=%v out=%s", tc.name, remID, rerr, rOut.String())
 			}
 
 			// Resume Env.post so exact notice_id provenance commits and pending deletes.
@@ -1121,7 +1163,7 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 			if writesAfter != tc.wantWritesPost {
 				t.Fatalf("%s expected %d doorbell writes after settlement, got %d", tc.name, tc.wantWritesPost, writesAfter)
 			}
-			// Draining confirms the reminder is delivered after settlement.
+			// Draining confirms every expected message is delivered after settlement.
 			var dOut, dErr bytes.Buffer
 			if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &dOut, &dErr); err != nil || code != 0 {
 				t.Fatalf("%s post-settlement drain: code=%d err=%v stderr=%s", tc.name, code, err, dErr.String())
@@ -1131,12 +1173,9 @@ func TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell(t *test
 				Passive []map[string]any `json:"passive"`
 				Count   int              `json:"count"`
 			}
-			wantDrained, wantPassive := 1, 0
-			if tc.wantWritesPost == 0 {
-				wantDrained, wantPassive = 0, 1
-			}
-			if err := json.Unmarshal(dOut.Bytes(), &doc); err != nil || doc.Count != 1 || len(doc.Drained) != wantDrained || len(doc.Passive) != wantPassive {
-				t.Fatalf("%s post-settlement drain = %+v (err=%v, raw=%s), want count=1 drained=%d passive=%d", tc.name, doc, err, dOut.String(), wantDrained, wantPassive)
+			wantCount := tc.wantDrained + tc.wantPassive
+			if err := json.Unmarshal(dOut.Bytes(), &doc); err != nil || doc.Count != wantCount || len(doc.Drained) != tc.wantDrained || len(doc.Passive) != tc.wantPassive {
+				t.Fatalf("%s post-settlement drain = %+v (err=%v, raw=%s), want count=%d drained=%d passive=%d", tc.name, doc, err, dOut.String(), wantCount, tc.wantDrained, tc.wantPassive)
 			}
 		})
 	}
