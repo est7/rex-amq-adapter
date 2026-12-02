@@ -524,9 +524,10 @@ func (f *Fake) RemoveMailbox(ctx context.Context, root, handle string) (MailboxR
 
 // CleanupHistory bounds read/sent history under root as `amq cleanup
 // --history-older-than` / `--history-max-size` does, leaving unread mail,
-// dead letters, extension data, and armed follow-ups untouched. Like the rest
-// of Fake, it does not compute open thread obligations (real amq tests cover
-// that contract).
+// dead letters (and their receipts), malformed history messages, extension
+// data, and armed follow-ups untouched. Like the rest of Fake, it does not
+// compute open thread obligations or scan unread bodies for `[image: <path>]`
+// remote-file references (real amq tests cover those upstream contracts).
 func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (HistoryCleanup, error) {
 	if err := validateHistoryBounds(olderThan, maxSize); err != nil {
 		return HistoryCleanup{}, err
@@ -579,12 +580,18 @@ func (f *Fake) CleanupHistory(ctx context.Context, root string, olderThan time.D
 				if rel == "receipts" && strings.HasSuffix(fe.Name(), "__dlq.json") {
 					continue
 				}
+				path := filepath.Join(dir, fe.Name())
+				if (rel == "inbox/cur" || rel == "outbox/sent") && strings.HasSuffix(fe.Name(), ".md") {
+					if _, herr := ReadFileHeader(path); herr != nil {
+						continue
+					}
+				}
 				info, err := fe.Info()
 				if err != nil {
 					continue
 				}
 				items = append(items, entry{
-					path:  filepath.Join(dir, fe.Name()),
+					path:  path,
 					stamp: historyStamp(fe.Name(), info.ModTime()),
 					size:  info.Size(),
 				})

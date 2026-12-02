@@ -482,12 +482,42 @@ func TestHistoryCleanupContract(t *testing.T) {
 			oldUnreadPath := writeMsg("inbox/new", oldUnreadID, "status", "old unread", oldTime)
 			oldDLQPath := writeMsg("dlq/new", oldDLQID, "status", "old dlq", oldTime)
 
-			// For real amq, also seed an old read question with no answer:
-			// amq must preserve open obligations.
-			var oldOpenPath string
+			// Seed malformed old history, extension data, and an armed follow-up
+			// timer: both Fake and real amq preserve all three.
+			malformedPath := filepath.Join(root, "agents", "bob", "inbox", "cur", "2020-01-01T00-00-04.000Z_pid1_66666666.md")
+			if err := writeFile(malformedPath, "not a valid header\n"); err != nil {
+				t.Fatal(err)
+			}
+			extPath := filepath.Join(root, "agents", "bob", "extensions", "ext.json")
+			if err := writeFile(extPath, `{"keep":true}`); err != nil {
+				t.Fatal(err)
+			}
+			armedFollowUpPath := filepath.Join(root, "agents", "bob", "follow-ups", "2099-01-01T00-00-00Z_armed.json")
+			if err := writeFile(armedFollowUpPath, `{"due":"2099-01-01T00:00:00Z"}`); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{malformedPath, extPath, armedFollowUpPath} {
+				if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// For real amq, also seed an old read question with no answer and an
+			// old remote file referenced by an unread message: real amq must
+			// preserve both.
+			var oldOpenPath, oldRefImagePath string
 			if _, isCLI := q.(CLI); isCLI {
 				oldOpenID := "2020-01-01T00-00-03.000Z_pid1_55555555"
 				oldOpenPath = writeMsg("inbox/cur", oldOpenID, "question", "still open question", oldTime)
+				oldRefImagePath = filepath.Join(root, "agents", "bob", "remote-files", "keep.png")
+				if err := writeFile(oldRefImagePath, "png-bytes"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(oldRefImagePath, oldTime, oldTime); err != nil {
+					t.Fatal(err)
+				}
+				refUnreadID := "2020-01-01T00-00-05.000Z_pid1_77777777"
+				writeMsg("inbox/new", refUnreadID, "status", "see [image: "+oldRefImagePath+"]", oldTime)
 			}
 
 			// Age-bounded cleanup removes oldReadPath only.
@@ -499,9 +529,12 @@ func TestHistoryCleanupContract(t *testing.T) {
 				t.Fatalf("old read history was not removed: err=%v", err)
 			}
 			for name, p := range map[string]string{
-				"fresh read": freshReadPath,
-				"old unread": oldUnreadPath,
-				"old dlq":    oldDLQPath,
+				"fresh read":     freshReadPath,
+				"old unread":     oldUnreadPath,
+				"old dlq":        oldDLQPath,
+				"malformed":      malformedPath,
+				"extension data": extPath,
+				"armed followup": armedFollowUpPath,
 			} {
 				if _, err := os.Stat(p); err != nil {
 					t.Errorf("%s was unexpectedly removed: %v", name, err)
@@ -512,9 +545,15 @@ func TestHistoryCleanupContract(t *testing.T) {
 					t.Errorf("open obligation was unexpectedly removed by real amq: %v", err)
 				}
 			}
+			if oldRefImagePath != "" {
+				if _, err := os.Stat(oldRefImagePath); err != nil {
+					t.Errorf("unread-referenced remote file was unexpectedly removed by real amq: %v", err)
+				}
+			}
 
 			// Size-bounded cleanup removes the oversized fresh read message while
-			// still preserving unread, DLQ, and open obligations.
+			// still preserving unread, DLQ, malformed history, extension data,
+			// armed follow-ups, open obligations, and unread-referenced remote files.
 			rep, err = q.CleanupHistory(ctx, root, 0, "1B")
 			if err != nil || rep.Removed != 1 || rep.HistoryBytes <= 0 {
 				t.Fatalf("size cleanup: %+v %v", rep, err)
@@ -523,8 +562,11 @@ func TestHistoryCleanupContract(t *testing.T) {
 				t.Fatalf("oversized fresh read history was not removed: err=%v", err)
 			}
 			for name, p := range map[string]string{
-				"old unread": oldUnreadPath,
-				"old dlq":    oldDLQPath,
+				"old unread":     oldUnreadPath,
+				"old dlq":        oldDLQPath,
+				"malformed":      malformedPath,
+				"extension data": extPath,
+				"armed followup": armedFollowUpPath,
 			} {
 				if _, err := os.Stat(p); err != nil {
 					t.Errorf("%s was unexpectedly removed by size cleanup: %v", name, err)
@@ -533,6 +575,11 @@ func TestHistoryCleanupContract(t *testing.T) {
 			if oldOpenPath != "" {
 				if _, err := os.Stat(oldOpenPath); err != nil {
 					t.Errorf("open obligation was unexpectedly removed by size cleanup: %v", err)
+				}
+			}
+			if oldRefImagePath != "" {
+				if _, err := os.Stat(oldRefImagePath); err != nil {
+					t.Errorf("unread-referenced remote file was unexpectedly removed by size cleanup: %v", err)
 				}
 			}
 		})
