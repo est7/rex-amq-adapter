@@ -22,7 +22,7 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `06c6777491c897b738fa8826cf5a7ed69ed797c1`
+- **Sync commit**: `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`)
@@ -223,7 +223,7 @@ When a check fails, do **not** weaken the property to make it pass:
   - Environmental disturbances (crashes, transient Rex/inbox/state/notification errors, spontaneous user
     typing, normal-OSC flapping, same-sequence heartbeats) are finite per trace (`MaxFaults`).
 - **Explicitly out of scope**:
-  - Passive-only (`--notify passive`, non-urgent) unread mail: `DoorbellConfirm.tla`'s `unread` variable abstracts **wake-eligible** admitted unread mail (`len(e.wakeEligible(rec, unread)) > 0` at `internal/app/inject.go:121-127`). Passive-only unread mail maps to `unread = FALSE` (`InjAdmitEmpty` -> `Accepted/nothing_unread` with no `Pending` or PTY write) and is intentionally excluded from doorbell/watchdog wakeup liveness (covered by Go tests `TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject` and `TestPersonalFailoverPreservesPassiveNotify`).
+  - Passive-only (`--notify passive`, non-urgent) unread mail: `DoorbellConfirm.tla`'s `unread` variable abstracts **wake-eligible** admitted unread mail (`len(e.wakeEligible(rec, unread)) > 0` at `internal/app/inject.go:121-135`). Passive-only unread mail maps to `unread = FALSE` (`InjAdmitEmpty` -> `Accepted/nothing_unread` with no `Pending` or PTY write) and is intentionally excluded from doorbell/watchdog wakeup liveness (covered by Go tests `TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject` and `TestPersonalFailoverPreservesPassiveNotify`). When `admitWithHeld` holds a waking reminder candidate during parent `Env.post` settlement, `Inject` returns `Deferred/reminder_settling` with no `Pending` or PTY write (same transition shape as `InjAdmitFail`, bounded by live `SenderPID` and `pendingReminderGrace`, covered by `TestInFlightWakingReminderDefersInjectUntilSettledThenRingsDoorbell`).
   - Pre-write user typing during the `assessActivity(FullScreen)` -> `admit()` -> `assessActivity(NoScreen)` -> `Rex.Write` window (separate from the `ctrl+u` erase race captured by Finding 2).
   - Residual external Rex IPC race between `eraseIfOurs`'s `CaptureVT` returning and `SendKeys("ctrl+u")` arriving at the Rex server (explicitly tracked in `DoorbellConfirmUnfencedErase.cfg` and `FINDINGS.md`).
   - Multi-block layout recovery (`DetachBlock` -> `ResizeBlock` -> `MoveBlock` overflow placement

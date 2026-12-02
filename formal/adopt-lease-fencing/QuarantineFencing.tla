@@ -5,7 +5,7 @@
 (* concurrent placement moves, departures/replacements, and in-place role  *)
 (* transitions.                                                            *)
 (*                                                                         *)
-(* Sync commit: 58060f2c873ba43e8f25c1cef754d6ee2c36a65a                   *)
+(* Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc                   *)
 (* Covered Go files:                                                       *)
 (*   - internal/app/gateway.go (gatewayEndpoint L46, judge L66, admit L95, *)
 (*     quarantineFenced L154, placedAsRead L216, post L299)                *)

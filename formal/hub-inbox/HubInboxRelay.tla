@@ -4,7 +4,7 @@
  * --op-id crash-recovery protocol for both narrator-to-personal mail and
  * Operator-to-narrator relay.
  *
- * Sync commit: 58060f2c873ba43e8f25c1cef754d6ee2c36a65a
+ * Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc
  *
  * Covered source files and functions:
  *   - internal/store/hubinbox.go:

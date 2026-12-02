@@ -15,7 +15,7 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `58060f2c873ba43e8f25c1cef754d6ee2c36a65a`
+- **Sync commit:** `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 - **Covered files and functions:**
   - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
   - `internal/app/hubinbox.go`: `narratorOpKey`, `keepNarratorMail`, `narratorRetry`, `noteNarratorAttempt`, `clearNarratorAttempt`, `noteNarratorDelivery`, `findDeliveredByToken`, `hubInbox`

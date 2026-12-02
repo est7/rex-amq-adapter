@@ -3,7 +3,7 @@
  * Formal TLA+ model of rex-amq-adapter's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: 06c6777491c897b738fa8826cf5a7ed69ed797c1
+ * Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc
  *
  * Covered Go implementation:
  *   - internal/core/inject.go     (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -421,7 +421,7 @@ InjAdmitEmpty ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:116-119 (admit fails reading inbox -> Deferred/inbox_unreadable with NO Pending and NO PTY write)
+\* internal/app/inject.go:117-129 (admit fails reading inbox -> Deferred/inbox_unreadable, or held waking reminder settling -> Deferred/reminder_settling, with NO Pending and NO PTY write)
 InjAdmitFail ==
     /\ faultsLeft > 0
     /\ injPC = "admit"
