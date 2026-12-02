@@ -2171,9 +2171,10 @@ block to Rex, whose close cannot be conditioned on the foreground: it
 checks the bootstrap's incarnation once more and sends that process
 `SIGHUP`, and Rex removes the tab of a program that exits. A program that
 replaced the consult or a split is therefore never what ends; the tab's
-placement is read once more right before the signal, so only a move in the
-instant between that read and the signal is not excluded (Rex has no
-close conditioned on placement and process). The process counts as ended
+placement is read once more right before the signal. This is best effort
+by decision (est9, review S2-1): Rex has no close conditioned on placement
+and process, so a move, a split, or a pid reuse in the instant between that
+read and the signal is the documented residual. The process counts as ended
 only on proof (no such pid, or one read with another start time); a block
 that stays then is reported `left_open`. Once the process is gone it departs the consultant the
 receipt names (under the lifecycle lock adoption commits under) and stamps

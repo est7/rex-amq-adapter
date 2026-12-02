@@ -110,4 +110,6 @@ rex-amq-adapter consult close <block> [--force]
 - `close` takes the block `open` or `list` names and ends the consultant's own
   process, so only its tab goes. A busy consultant exits 5 unless the user
   says `--force`; a moved block, a split beside it, or another program in it
-  exits 5 even then. Closing the tab or quitting the harness ends it too.
+  exits 5 even then (checked right before; best effort, since Rex cannot make
+  the check and the close one step). Closing the tab or quitting the harness
+  ends it too.
