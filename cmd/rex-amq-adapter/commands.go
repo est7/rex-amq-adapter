@@ -254,10 +254,11 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "trace"), Summary: "amq's delivery evidence for a message you may read",
-			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Args:  []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
+			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --json"},
+			Examples: []string{"rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{

@@ -423,8 +423,12 @@ func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	args := []string{in.Arg("id"), "--json"}
+	if in.Bool("follow") {
+		args = append(args, "--follow")
+	}
 	var doc any
-	if err := m.run("trace", []string{in.Arg("id"), "--json"}, &doc); err != nil {
+	if err := m.run("trace", args, &doc); err != nil {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: map[string]any{"id": in.Arg("id"), "trace": doc}}, nil

@@ -502,6 +502,183 @@ func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
 	}
 }
 
+// mail trace --follow exposes authorized recipients' delivery, receipt, and
+// replies the caller may read, while hiding unauthorized peer/cross-Epic
+// replies (resetting reply.status to "none" when none remain) and refusing an
+// unauthorized --from override.
+func TestManagedMailTraceFollowShowsScopedRecipientsAndHidesUnauthorizedReplies(t *testing.T) {
+	e, ctx := managedWorld(t)
+	needsAmq(t, e, "amq's trace --follow verb")
+	put(t, e, seed{Handle: "pi-03", Role: "reviewer", SessionID: "session:a"})
+	for _, h := range []string{"pi-03", "codex"} {
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	q := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02,pi-03", "--thread", "t/follow", "--subject", "q", "--body", "check", "--kind", "question")
+	// claude-02 drains q and replies to codex-01 (readable by codex-01).
+	if _, code, err := run(t, e, ctx, "claude-02", "drain", "--json"); err != nil || code != 0 {
+		t.Fatalf("claude-02 drain: %d %v", code, err)
+	}
+	mine := sendJSON(t, e, ctx, "claude-02", "--to", "codex-01", "--thread", "t/follow", "--subject", "Re: q", "--body", "ok", "--kind", "answer", "--refs", q)
+	// pi-03 sends an answer referencing q to claude-02 (NOT readable by codex-01).
+	hiddenPeerReply := sendJSON(t, e, ctx, "pi-03", "--to", "claude-02", "--thread", "t/follow", "--subject", "Re: q", "--body", "side-channel", "--kind", "answer", "--refs", q)
+	// Cross-Epic raw reference from claude-09.
+	crossEpicRef, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-09", "--to", "claude-02", "--subject", "x", "--body", "other", "--refs", q)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, code, err := run(t, e, ctx, "codex-01", "trace", q, "--follow", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("trace --follow --json: %d %v %s", code, err, out)
+	}
+	for _, hidden := range []string{hiddenPeerReply, crossEpicRef.ID, "claude-09"} {
+		if strings.Contains(out, hidden) {
+			t.Fatalf("trace --follow leaked %s:\n%s", hidden, out)
+		}
+	}
+	var doc struct {
+		Follow struct {
+			Status     string `json:"status"`
+			Recipients []struct {
+				Handle   string `json:"handle"`
+				Delivery string `json:"delivery"`
+				Receipt  string `json:"receipt"`
+				Reply    struct {
+					Status  string `json:"status"`
+					Replies []struct {
+						ID string `json:"id"`
+					} `json:"replies"`
+				} `json:"reply"`
+			} `json:"recipients"`
+		} `json:"follow"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode trace --follow: %v\n%s", err, out)
+	}
+	if len(doc.Follow.Recipients) != 2 {
+		t.Fatalf("follow recipients count=%d, want 2: %s", len(doc.Follow.Recipients), out)
+	}
+	byHandle := map[string]int{}
+	for i, r := range doc.Follow.Recipients {
+		byHandle[r.Handle] = i
+	}
+	c2 := doc.Follow.Recipients[byHandle["claude-02"]]
+	if c2.Delivery != "cur" || c2.Receipt != "drained" || c2.Reply.Status != "replied" || len(c2.Reply.Replies) != 1 || c2.Reply.Replies[0].ID != mine {
+		t.Fatalf("claude-02 follow entry: %+v", c2)
+	}
+	p3 := doc.Follow.Recipients[byHandle["pi-03"]]
+	if p3.Delivery != "new" || p3.Receipt != "none" || p3.Reply.Status != "none" || len(p3.Reply.Replies) != 0 {
+		t.Fatalf("pi-03 follow entry leaked hidden reply or status: %+v", p3)
+	}
+
+	text, code, err := run(t, e, ctx, "codex-01", "trace", q, "--follow")
+	if err != nil || code != 0 || !strings.Contains(text, "follow       claude-02: delivery cur, receipt drained, replies 1") {
+		t.Fatalf("trace --follow text: %d %v\n%s", code, err, text)
+	}
+	if strings.Contains(text, hiddenPeerReply) || strings.Contains(text, "claude-09") {
+		t.Fatalf("trace --follow text leaked hidden info:\n%s", text)
+	}
+
+	// Unauthorized --from override is refused before running amq trace.
+	if _, _, err := run(t, e, ctx, "claude-02", "trace", q, "--follow", "--from", "claude-09"); !errors.Is(err, ErrRefused) {
+		t.Fatalf("trace --follow --from claude-09: err=%v, want ErrRefused", err)
+	}
+}
+
+// On a raw multicast naming both a same-Epic recipient and a cross-Epic handle,
+// mail trace --follow never leaks the cross-Epic recipient's delivery or receipt.
+func TestManagedMailTraceFollowHidesCrossEpicRecipientOnRawMulticast(t *testing.T) {
+	e, ctx := managedWorld(t)
+	needsAmq(t, e, "amq's trace --follow verb")
+
+	raw, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "codex-01", "--to", "claude-02,claude-09", "--thread", "t/raw", "--subject", "s", "--body", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, code, err := run(t, e, ctx, "claude-02", "trace", raw.ID, "--follow", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("claude-02 trace --follow: %d %v %s", code, err, out)
+	}
+	var doc struct {
+		Legs   map[string]map[string]any `json:"legs"`
+		Follow struct {
+			Recipients []struct {
+				Handle string `json:"handle"`
+			} `json:"recipients"`
+		} `json:"follow"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("decode: %v\n%s", err, out)
+	}
+	if len(doc.Follow.Recipients) != 1 || doc.Follow.Recipients[0].Handle != "claude-02" {
+		t.Fatalf("follow recipients leaked cross-Epic handle: %+v\n%s", doc.Follow.Recipients, out)
+	}
+	for _, legName := range []string{"delivery", "message", "receipts", "dlq"} {
+		b, _ := json.Marshal(doc.Legs[legName])
+		if strings.Contains(string(b), "agents/claude-09/") {
+			t.Errorf("leg %s leaked cross-Epic mailbox path: %s", legName, b)
+		}
+	}
+}
+
+// traceScope.filterFollow drops external-root searched entries, cross-root
+// recipients, foreign destinations, and extra diagnostic keys fail-closed.
+func TestTraceScopeFollowDropsCrossRootEntries(t *testing.T) {
+	e, _ := managedWorld(t)
+	rec, _, _ := e.agentOf("codex-01")
+	m := managed{e: e, rec: rec, root: e.Paths.Root()}
+	scope := traceScope{
+		m: m,
+		traced: located{
+			id: "m-1",
+			header: amq.Header{
+				ID:   "m-1",
+				From: "codex-01",
+				To:   []string{"claude-02"},
+			},
+		},
+	}
+	raw := map[string]any{
+		"message_id": "m-1",
+		"status":     "found",
+		"follow": map[string]any{
+			"message_id": "m-1",
+			"scope":      "project",
+			"status":     "found",
+			"detail":     "secret peer root diagnostic",
+			"searched": []any{
+				map[string]any{"root": e.Paths.Root(), "session": "", "status": "read", "error": "ignore-me"},
+				map[string]any{"root": "/tmp/foreign-project/.agent-mail", "session": "other", "status": "unreadable"},
+			},
+			"recipients": []any{
+				map[string]any{
+					"handle": "claude-02", "root": e.Paths.Root(), "delivery": "cur", "receipt": "drained",
+					"reply": map[string]any{
+						"status":      "replied",
+						"destination": map[string]any{"root": "/tmp/foreign-project/.agent-mail", "handle": "claude-09"},
+						"replies":     []any{map[string]any{"id": "unreadable-reply", "from": "claude-02"}},
+					},
+				},
+				map[string]any{"handle": "claude-02", "root": "/tmp/foreign-project/.agent-mail", "delivery": "new", "receipt": "none"},
+				map[string]any{"handle": "claude-09", "root": e.Paths.Root(), "delivery": "new", "receipt": "none"},
+			},
+		},
+	}
+	got, _ := json.Marshal(scope.filter(raw))
+	s := string(got)
+	for _, hidden := range []string{"foreign-project", "secret peer root", "ignore-me", "claude-09", "unreadable-reply"} {
+		if strings.Contains(s, hidden) {
+			t.Fatalf("filterFollow leaked %q: %s", hidden, s)
+		}
+	}
+	if !strings.Contains(s, `"status":"none"`) || !strings.Contains(s, `"handle":"claude-02"`) {
+		t.Fatalf("filterFollow dropped valid recipient or kept replied status: %s", s)
+	}
+}
+
 // [F2 re-review] amq trace scans the whole root, and its diagnostic text can
 // name another Epic's mail (a parse error for a file in its inbox): a managed
 // trace withholds that text along with the evidence.

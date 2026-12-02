@@ -788,3 +788,104 @@ esac
 		t.Fatalf("passive read pointer: %q", readCmd)
 	}
 }
+
+// mail trace --follow passes --follow through the gateway and returns scoped
+// recipient delivery, receipt, and reply evidence in the CLI envelope.
+func TestMailTraceFollowCLI(t *testing.T) {
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		if os.Getenv("REX_AMQ_REAL") == "1" {
+			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	dir := t.TempDir()
+	clearHarnessSessions(t)
+	rexBin := filepath.Join(dir, "rex")
+	script := `#!/bin/sh
+shift
+if [ "$1" = "-S" ]; then shift 2; fi
+case "$*" in
+  'whoami --json') echo '{"instance_id":"test","endpoint":"unix:///test.sock"}' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_REX", rexBin)
+	t.Setenv("REX_AMQ_AMQ", bin)
+	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("REX_SERVER", "unix:///test.sock")
+	t.Setenv("REX_SESSION", "session:1")
+
+	s := store.Store{P: store.Paths{Home: dir}}
+	for _, a := range []testAgent{
+		{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", Server: "unix:///test.sock", BlockID: "block:codex-01", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:claude-02", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+	} {
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := store.Paths{Home: dir}.Root()
+	for _, h := range []string{"codex-01", "claude-02"} {
+		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "q", "--body", "ready?")
+	if code != 0 {
+		t.Fatalf("send: %d %+v", code, env.Error)
+	}
+	var sent struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(env.Data, &sent); err != nil || sent.ID == "" {
+		t.Fatalf("decode sent: %v (%s)", err, env.Data)
+	}
+
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	if code, env := machine(t, "mail", "drain", "--for-turn"); code != 0 {
+		t.Fatalf("drain: %d %+v", code, env.Error)
+	}
+	if code, env := machine(t, "mail", "reply", "--id", sent.ID, "--body", "yes"); code != 0 {
+		t.Fatalf("reply: %d %+v", code, env.Error)
+	}
+
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	code, env = machine(t, "mail", "trace", sent.ID, "--follow")
+	if code != 0 {
+		t.Fatalf("mail trace --follow: %d %+v", code, env.Error)
+	}
+	var out struct {
+		ID    string `json:"id"`
+		Trace struct {
+			Follow struct {
+				Recipients []struct {
+					Handle   string `json:"handle"`
+					Delivery string `json:"delivery"`
+					Receipt  string `json:"receipt"`
+					Reply    struct {
+						Status  string `json:"status"`
+						Replies []struct {
+							ID string `json:"id"`
+						} `json:"replies"`
+					} `json:"reply"`
+				} `json:"recipients"`
+			} `json:"follow"`
+		} `json:"trace"`
+	}
+	if err := json.Unmarshal(env.Data, &out); err != nil {
+		t.Fatalf("decode trace: %v (%s)", err, env.Data)
+	}
+	if out.ID != sent.ID || len(out.Trace.Follow.Recipients) != 1 {
+		t.Fatalf("unexpected trace follow output: %+v (%s)", out, env.Data)
+	}
+	r := out.Trace.Follow.Recipients[0]
+	if r.Handle != "claude-02" || r.Delivery != "cur" || r.Receipt != "drained" || r.Reply.Status != "replied" || len(r.Reply.Replies) != 1 {
+		t.Fatalf("unexpected follow recipient: %+v", r)
+	}
+}

@@ -978,7 +978,7 @@ func (m managed) trace(ctx context.Context, args []string) (int, error) {
 	}
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	fs.Bool("follow", false, "Follow recipient delivery evidence")
-	fs.String("from", "", "Sender whose outbox to inspect with --follow")
+	from := fs.String("from", "", "Sender whose outbox to inspect with --follow")
 	if help, err := parseMailFlags(fs, args); help || err != nil {
 		if help {
 			return 0, nil
@@ -991,6 +991,9 @@ func (m managed) trace(ctx context.Context, args []string) (int, error) {
 	msg, err := m.readable(ctx, id)
 	if err != nil {
 		return 1, err
+	}
+	if *from != "" && *from != m.me() && *from != msg.header.From {
+		return 1, fmt.Errorf("%w: --from %s is not the traced message's sender", ErrRefused, *from)
 	}
 	var out, errb bytes.Buffer
 	code, err := m.e.AMQ.Run(ctx, nil, &out, &errb, append([]string{"trace", id, "--root", m.root, "--json"}, mailFlagArgs(fs, "follow", "from")...)...)

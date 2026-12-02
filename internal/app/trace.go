@@ -3,11 +3,14 @@ package app
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 // traceScope decides which of amq trace's evidence a managed trace shows.
@@ -38,7 +41,211 @@ const withheld = "withheld: a managed trace shows only evidence scoped to you"
 // withheld.
 var traceLabels = map[string]bool{"schema": true, "message_id": true, "status": true, "state": true, "root": true, "root_identity": true, "scope": true}
 
-func (s traceScope) filter(v any) any { return s.walk(v, false) }
+func (s traceScope) filter(v any) any {
+	doc, ok := v.(map[string]any)
+	if !ok {
+		return s.walk(v, false)
+	}
+	var rawFollow any
+	hasFollow := false
+	if f, exists := doc["follow"]; exists && f != nil {
+		rawFollow, hasFollow = f, true
+		delete(doc, "follow")
+	}
+	filtered, _ := s.walk(doc, false).(map[string]any)
+	if filtered == nil {
+		return v
+	}
+	if hasFollow {
+		if f := s.filterFollow(rawFollow); f != nil {
+			filtered["follow"] = f
+		}
+	}
+	return filtered
+}
+
+// filterFollow scopes amq trace --follow's follow block fail-closed:
+//   - searched keeps only this adapter's root (never peer-project roots);
+//   - recipients keeps only the caller or authorized recipients of the traced
+//     message in this root;
+//   - replies keeps only messages the caller may read, and resets reply.status
+//     to "none" when no visible reply remains so hidden replies never leak.
+func (s traceScope) filterFollow(raw any) map[string]any {
+	f, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	if id, _ := f["message_id"].(string); id != "" && (id == s.traced.id || id == s.traced.header.ID) {
+		out["message_id"] = id
+	}
+	for _, k := range []string{"scope", "status"} {
+		if v, ok := f[k].(string); ok && v != "" {
+			out[k] = v
+		}
+	}
+	searched := []any{}
+	if list, ok := f["searched"].([]any); ok {
+		for _, item := range list {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			rRoot, _ := m["root"].(string)
+			if rRoot == "" || !sameCanonicalPath(rRoot, s.m.root) {
+				continue
+			}
+			entry := map[string]any{"root": rRoot}
+			if sess, ok := m["session"].(string); ok {
+				entry["session"] = sess
+			}
+			if st, ok := m["status"].(string); ok && st != "" {
+				entry["status"] = st
+			}
+			searched = append(searched, entry)
+		}
+	}
+	out["searched"] = searched
+
+	recipients := []any{}
+	if list, ok := f["recipients"].([]any); ok {
+		for _, item := range list {
+			r, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			handle, _ := r["handle"].(string)
+			if handle == "" {
+				continue
+			}
+			if rRoot, _ := r["root"].(string); rRoot != "" && !sameCanonicalPath(rRoot, s.m.root) {
+				continue
+			}
+			if handle != s.m.me() {
+				if !slices.Contains(s.traced.header.To, handle) || !s.maySeeParty(handle, s.traced.header) {
+					continue
+				}
+			}
+			entry := map[string]any{"handle": handle}
+			for _, k := range []string{"root", "session", "delivery", "receipt"} {
+				if v, ok := r[k].(string); ok {
+					entry[k] = v
+				}
+			}
+			if rep, ok := r["reply"].(map[string]any); ok {
+				entry["reply"] = s.filterFollowReply(rep)
+			}
+			recipients = append(recipients, entry)
+		}
+	}
+	out["recipients"] = recipients
+	return out
+}
+
+func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
+	replies := []any{}
+	if list, ok := rep["replies"].([]any); ok {
+		for _, item := range list {
+			rm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := rm["id"].(string)
+			if id == "" {
+				continue
+			}
+			hdr, ok := s.readable(id)
+			if !ok {
+				continue
+			}
+			if from, _ := rm["from"].(string); from != "" && from != hdr.From {
+				continue
+			}
+			clean := map[string]any{"id": id}
+			for _, k := range []string{"from", "kind", "delivery", "receipt"} {
+				if v, ok := rm[k].(string); ok && v != "" {
+					clean[k] = v
+				}
+			}
+			replies = append(replies, clean)
+		}
+	}
+	status := "none"
+	if len(replies) > 0 {
+		status = "replied"
+		if orig, _ := rep["status"].(string); orig != "" && orig != "none" {
+			status = orig
+		}
+	}
+	out := map[string]any{
+		"status":  status,
+		"replies": replies,
+	}
+	if dest, ok := rep["destination"].(map[string]any); ok {
+		dh, _ := dest["handle"].(string)
+		dRoot, _ := dest["root"].(string)
+		rootOK := dRoot == "" || sameCanonicalPath(dRoot, s.m.root)
+		if rootOK && dh != "" && (dh == s.m.me() || dh == s.traced.header.From) {
+			cleanDest := map[string]any{"handle": dh}
+			if dRoot != "" {
+				cleanDest["root"] = dRoot
+			}
+			if sess, ok := dest["session"].(string); ok {
+				cleanDest["session"] = sess
+			}
+			out["destination"] = cleanDest
+		}
+	}
+	return out
+}
+
+// maySeeParty reports whether the caller may inspect delivery/receipt evidence
+// in box's mailbox for message h: always for itself and h's sender (already
+// admitted by readable/exposed), and for a recipient in h.To when adapter
+// provenance vouches for that recipient or current gateway policy allows
+// exchange between the caller and box.
+func (s traceScope) maySeeParty(box string, h amq.Header) bool {
+	if box == "" || box == s.m.me() || box == h.From {
+		return true
+	}
+	if !slices.Contains(h.To, box) {
+		return false
+	}
+	var ac adapterContext
+	h.ContextOf(store.ProvenanceContextKey, &ac)
+	if p, ok, err := s.m.e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To); err == nil && ok {
+		for _, to := range p.To {
+			if string(to.Handle) == box {
+				return true
+			}
+		}
+		return false
+	}
+	links, err := s.m.e.Store.Links()
+	if err != nil {
+		return false
+	}
+	meEP, err := s.m.e.gatewayEndpoint(s.m.rec)
+	if err != nil {
+		return false
+	}
+	otherEP, err := s.m.e.endpointOf(core.Handle(box))
+	if err != nil {
+		return false
+	}
+	op := core.Operation{Kind: core.OpSend}
+	return core.CanExchange(meEP, otherEP, op, links).Allow || core.CanExchange(otherEP, meEP, op, links).Allow
+}
+
+func sameCanonicalPath(a, b string) bool {
+	canon := func(p string) string {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(r)
+		}
+		return filepath.Clean(p)
+	}
+	return canon(a) == canon(b)
+}
 
 // walk scopes v: an evidence item (an object in a list) is kept or dropped
 // whole by shows; structure outside items keeps only its labels.
@@ -82,8 +289,8 @@ func (s traceScope) shows(obj map[string]any) bool {
 		if !ok {
 			return false
 		}
-		if box != "" && box != s.m.me() && box != h.From && !slices.Contains(h.To, box) {
-			return false // in a mailbox that is not one of this message's
+		if box != "" && !s.maySeeParty(box, h) {
+			return false // in a mailbox that is not an authorized party of this message
 		}
 	}
 	return box == "" || box == s.m.me() || len(ids) > 0
@@ -169,7 +376,13 @@ func renderTrace(w io.Writer, doc any) error {
 		rs, _ := f["recipients"].([]any)
 		for _, x := range rs {
 			r, _ := x.(map[string]any)
-			fmt.Fprintf(w, "  follow       %v: delivery %v, receipt %v\n", r["handle"], r["delivery"], r["receipt"])
+			replySummary := ""
+			if rep, ok := r["reply"].(map[string]any); ok {
+				if replies, _ := rep["replies"].([]any); len(replies) > 0 {
+					replySummary = fmt.Sprintf(", replies %d", len(replies))
+				}
+			}
+			fmt.Fprintf(w, "  follow       %v: delivery %v, receipt %v%s\n", r["handle"], r["delivery"], r["receipt"], replySummary)
 		}
 	}
 	return nil
