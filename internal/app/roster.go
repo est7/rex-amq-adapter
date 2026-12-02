@@ -33,10 +33,11 @@ import (
 // historyCleanupEvery is how often the same periodic maintenance pass prunes
 // read/sent AMQ history older than historyOlderThan or above historyMaxSize
 // per mailbox (unread mail, DLQ, extension data, open obligations, and armed
-// follow-ups are preserved by amq itself).
+// follow-ups are preserved by amq itself). It matches ReserveFor (7d) so
+// periodic history pruning runs on an Epic-scale cadence.
 const (
 	rosterSweepEvery    = 10 * time.Minute
-	historyCleanupEvery = 6 * time.Hour
+	historyCleanupEvery = ReserveFor          // 7d (168h)
 	historyOlderThan    = 30 * 24 * time.Hour // 720h
 	historyMaxSize      = "100MB"
 )
