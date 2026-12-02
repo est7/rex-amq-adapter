@@ -124,12 +124,32 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		return 2, err
 	}
 	o := Outgoing{From: m.rec.Handle, Check: true, Op: core.Operation{Kind: core.OpSend}}
+	hasReminder := *followUp > 0 || *newsWithin > 0
 	if verb == "reply" {
 		o.Op.Kind = core.OpReply
 		if replyTo == "" {
 			return 2, fmt.Errorf("%w: reply needs --id", ErrUsage)
 		}
 		o.ReplyTo = replyTo
+		if hasReminder {
+			orig, ok, err := m.e.findMessage(m.rec.Handle, replyTo)
+			if err != nil {
+				return 1, err
+			}
+			if !ok {
+				return 1, fault.New(fault.NotFound, "no message %s in the mailbox of %s", replyTo, m.rec.Handle).With("kind", "message")
+			}
+			if err := m.e.exposed(m.rec.Handle, orig); err != nil {
+				return 1, err
+			}
+			replyTargets := []core.Handle{core.Handle(orig.header.From)}
+			if orig.box == amq.BoxSent {
+				replyTargets = handles(orig.header.To)
+			}
+			if code, err := validateReminderSend(m.rec, replyTargets, true); err != nil {
+				return code, err
+			}
+		}
 	} else {
 		if to == "" {
 			return 2, fmt.Errorf("%w: send needs --to", ErrUsage)
@@ -150,6 +170,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		}
 		if len(o.To) == 0 {
 			return 2, fmt.Errorf("%w: send needs at least one recipient in --to", ErrUsage)
+		}
+		if code, err := validateReminderSend(m.rec, o.To, hasReminder); err != nil {
+			return code, err
 		}
 	}
 	rawTo := slices.Clone(o.To)
@@ -371,6 +394,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		}
 	}
 	if kept != nil {
+		if hasReminder && !attempted {
+			fmt.Fprintf(Diagnostics, "no live personal agent took Hub inbox entry #%d; follow-up/news-within timer was not armed in AMQ\n", kept.Seq)
+		}
 		m.e.noteNarratorDelivery(*kept, sent, attempted, route, receipt)
 		if !delivered {
 			return 0, m.printKept(*asJSON, route, pendingState)
@@ -415,6 +441,22 @@ func validatePostNotifyFlags(fs *flag.FlagSet, notify string, followUp, newsWith
 		return fmt.Errorf("%w: --reminder-notify needs --follow-up or --news-within", ErrUsage)
 	}
 	return nil
+}
+
+// validateReminderSend enforces AMQ's single-recipient constraint and gateway
+// eligibility for --follow-up / --news-within before any Hub inbox append or
+// AMQ send (shared with PreviewPostWithOptions).
+func validateReminderSend(rec agent, to []core.Handle, hasReminder bool) (int, error) {
+	if !hasReminder {
+		return 0, nil
+	}
+	if rec.Role == core.ConsultantRole {
+		return 1, refusal(fault.PermissionDenied, core.ReasonConsultIsolated, "consultant %s cannot arm --follow-up or --news-within (%s)", rec.Handle, core.ReasonConsultIsolated)
+	}
+	if len(to) != 1 {
+		return 2, fmt.Errorf("%w: --follow-up and --news-within require exactly one recipient (got %d)", ErrUsage, len(to))
+	}
+	return 0, nil
 }
 
 // narratorBody is a narrator's message as its Hub's inbox keeps it: the
@@ -1212,11 +1254,25 @@ type RecipientDecision struct {
 	Reason string      `json:"reason"`
 }
 
+// PostPreviewOptions configures PreviewPostWithOptions.
+type PostPreviewOptions struct {
+	To          []core.Handle
+	ReplyTo     string
+	Control     string
+	HasReminder bool
+}
+
 // PreviewPost judges, as a send (to) or a reply (replyTo) by the agent in
 // loc would be judged, every recipient, and sends nothing: `mail send
 // --dry-run` and `mail reply --dry-run`. A refusal is the error the send
 // would return, with the preview.
 func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo, control string) (PostPreview, error) {
+	return e.PreviewPostWithOptions(loc, PostPreviewOptions{To: to, ReplyTo: replyTo, Control: control})
+}
+
+// PreviewPostWithOptions is PreviewPost with additional send options such as
+// whether --follow-up or --news-within reminders are requested.
+func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostPreview, error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {
 		return PostPreview{}, err
@@ -1224,6 +1280,7 @@ func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo, control string
 	if !ok || !rec.Live() {
 		return PostPreview{}, fault.New(fault.NoIdentity, "no AMQ identity for this pane")
 	}
+	to, replyTo, control := opt.To, opt.ReplyTo, opt.Control
 	p := PostPreview{Verb: "send", From: rec.Handle, Recipients: []RecipientDecision{}}
 	op := core.Operation{Kind: core.OpSend}
 	if control != "" {
@@ -1252,6 +1309,9 @@ func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo, control string
 		if orig.box == amq.BoxSent {
 			to = handles(orig.header.To)
 		}
+	}
+	if _, err := validateReminderSend(rec, to, opt.HasReminder); err != nil {
+		return p, err
 	}
 	links, err := e.Store.Links()
 	if err != nil {

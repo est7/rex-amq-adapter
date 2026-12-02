@@ -1958,14 +1958,24 @@ reads by exact id only the mail its own gate admitted, one drain per agent at
 a time (`LockConsume` + `admit`); with `--for-turn`, it sorts that admitted
 batch `urgent` -> other `wake`-eligible (full bodies, capped by
 `--max-body-bytes`) -> `passive` (<=160-char sanitized digest +
-`rex-amq-adapter mail read --id <id>` pointer) before applying `--limit` and
-reports admitted `remaining` counts (`urgent`, `eligible`, `passive`) without
-invoking raw `amq drain --for-turn`. Managed `mail send` and `mail reply`
-forward `--notify`, `--follow-up`, `--news-within`, and `--reminder-notify`
-(included in `narratorMailRequest` `--op-id` hashing when set). A managed
+`rex-amq-adapter mail read --id <id>` pointer) before applying `--limit`,
+reports admitted `remaining` counts (`urgent`, `eligible`, `passive`), and
+preserves any committed partial batch (with `meta.complete=false` and body
+caps) if a later read fails, without invoking raw `amq drain --for-turn`.
+Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
+turn, or trigger doorbell injection, and personal failover preserves `--notify
+passive` on redelivery. Managed `mail send` and `mail reply` forward `--notify`,
+`--follow-up`, `--news-within`, and `--reminder-notify` (included in
+`narratorMailRequest` `--op-id` hashing when set), enforce AMQ's
+single-recipient constraint for reminders before Hub keep and in `--dry-run`,
+refuse reminders for consultants (`consultant_reaches_only_its_hubs_personal_agents`),
+and commit send-time self-addressed provenance for each armed `notice_id` so
+promoted AMQ reminder notices are admitted for the placed sender while raw
+unverified self-mail stays quarantined and moved senders stay fenced. A managed
 `mail trace` (including `--follow`) shows only evidence about messages the
 caller may read, in this root, for authorized parties and readable replies
-(`traceScope.filterFollow` drops cross-root or unauthorized recipients and
+(`traceScope.filterFollow` drops cross-root or unauthorized recipients, derives
+`follow.status` and `follow.scope` strictly from kept local recipients, and
 resets `reply.status` to `"none"` whenever no visible reply remains). All
 adapter `amq` subprocesses strip inherited `AM_ROOT`, `AM_ME`, `AM_SESSION`,
 `AM_BASE_ROOT`, `AM_ROOT_ID`, and `AM_BASE_ROOT_ID` (`amqEnv`), and

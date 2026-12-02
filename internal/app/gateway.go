@@ -365,7 +365,38 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		// Delivered: the pending record still vouches for it.
 		fmt.Fprintf(Diagnostics, "record the provenance of %s: %v\n", sent.ID, cerr)
 	}
+	e.commitReminderProvenance(from, sent)
 	return sent, out, err
+}
+
+// commitReminderProvenance records self-addressed provenance for any
+// deterministic follow-up or news-within notice IDs amq armed for sent.
+// Real AMQ promotes due timers directly into the sender's inbox/new without
+// an adapter context token; committing provenance by notice_id admits those
+// reminders for the same placed sender while keeping unverified raw self-mail
+// quarantined and fencing reminders if the sender moves before they fire.
+func (e Env) commitReminderProvenance(from core.Endpoint, sent amq.Sent) {
+	var ids []string
+	for _, rem := range []*amq.SentReminder{sent.FollowUp, sent.News} {
+		if rem != nil && rem.NoticeID != "" {
+			ids = append(ids, rem.NoticeID)
+		}
+	}
+	if len(ids) == 0 {
+		ids = amq.ReminderNoticeIDs(e.Paths.Root(), string(from.Handle), sent.ID)
+	}
+	for _, nid := range ids {
+		rp := store.Provenance{
+			ID:   nid,
+			Op:   core.OpSend,
+			From: from,
+			To:   []core.Endpoint{from},
+			At:   e.Now().UTC(),
+		}
+		if cerr := e.Store.CommitProvenance(rp); cerr != nil {
+			fmt.Fprintf(Diagnostics, "record the reminder provenance of %s: %v\n", nid, cerr)
+		}
+	}
 }
 
 // sentHeaderWithToken finds the message header in h's outbox that carries token.

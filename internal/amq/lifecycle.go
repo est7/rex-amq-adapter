@@ -390,11 +390,21 @@ func SendKind(ctx context.Context, p Poster, root, from, to, kind, subject, body
 	return err
 }
 
+// SentReminder is a follow-up or news-within timer armed by amq send/reply.
+type SentReminder struct {
+	Due      string `json:"due,omitempty"`
+	After    string `json:"after,omitempty"`
+	NoticeID string `json:"notice_id,omitempty"`
+	Notify   string `json:"notify,omitempty"`
+}
+
 // Sent is what amq send and amq reply report with --json.
 type Sent struct {
-	ID     string   `json:"id"`
-	To     []string `json:"to"`
-	Thread string   `json:"thread"`
+	ID       string        `json:"id"`
+	To       []string      `json:"to"`
+	Thread   string        `json:"thread"`
+	FollowUp *SentReminder `json:"follow_up,omitempty"`
+	News     *SentReminder `json:"news,omitempty"`
 }
 
 // Post runs amq send or amq reply (verb) with args, which name neither the

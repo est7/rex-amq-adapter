@@ -68,8 +68,10 @@ func (s traceScope) filter(v any) any {
 //   - searched keeps only this adapter's root (never peer-project roots);
 //   - recipients keeps only the caller or authorized recipients of the traced
 //     message in this root;
-//   - replies keeps only messages the caller may read, and resets reply.status
-//     to "none" when no visible reply remains so hidden replies never leak.
+//   - status and scope are derived strictly from the kept local recipients so
+//     denied recipients or peer roots never leak through aggregate fields;
+//   - replies keeps only messages the caller may read, and derives reply.status
+//     strictly from the kept replies so hidden replies never leak.
 func (s traceScope) filterFollow(raw any) map[string]any {
 	f, ok := raw.(map[string]any)
 	if !ok {
@@ -79,10 +81,8 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 	if id, _ := f["message_id"].(string); id != "" && (id == s.traced.id || id == s.traced.header.ID) {
 		out["message_id"] = id
 	}
-	for _, k := range []string{"scope", "status"} {
-		if v, ok := f[k].(string); ok && v != "" {
-			out[k] = v
-		}
+	if sc, _ := f["scope"].(string); sc != "" {
+		out["scope"] = "project"
 	}
 	searched := []any{}
 	if list, ok := f["searched"].([]any); ok {
@@ -108,6 +108,7 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 	out["searched"] = searched
 
 	recipients := []any{}
+	foundRecipients := 0
 	if list, ok := f["recipients"].([]any); ok {
 		for _, item := range list {
 			r, ok := item.(map[string]any)
@@ -135,11 +136,32 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 			if rep, ok := r["reply"].(map[string]any); ok {
 				entry["reply"] = s.filterFollowReply(rep)
 			}
+			if followRecipientFound(entry) {
+				foundRecipients++
+			}
 			recipients = append(recipients, entry)
 		}
 	}
 	out["recipients"] = recipients
+	switch {
+	case len(recipients) == 0 || foundRecipients == 0:
+		out["status"] = "not_found"
+	case foundRecipients == len(recipients):
+		out["status"] = "found"
+	default:
+		out["status"] = "partial"
+	}
 	return out
+}
+
+func followRecipientFound(entry map[string]any) bool {
+	if d, _ := entry["delivery"].(string); d != "" && d != "not_found" && d != "unknown" {
+		return true
+	}
+	if r, _ := entry["receipt"].(string); r != "" && r != "none" && r != "unknown" {
+		return true
+	}
+	return false
 }
 
 func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
@@ -173,9 +195,6 @@ func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
 	status := "none"
 	if len(replies) > 0 {
 		status = "replied"
-		if orig, _ := rep["status"].(string); orig != "" && orig != "none" {
-			status = orig
-		}
 	}
 	out := map[string]any{
 		"status":  status,

@@ -668,6 +668,10 @@ func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--news-within", "-5m"}, 2, "invalid_input"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--reminder-notify", "wake"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m", "--dry-run"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-01,claude-02", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m", "--dry-run"}, 2, "usage"},
 		// Valid flag combinations pass pre-IO validation and reach the caller check (exit 5 outside Rex).
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "passive", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive"}, 5, "failed_precondition"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
@@ -887,5 +891,138 @@ esac
 	r := out.Trace.Follow.Recipients[0]
 	if r.Handle != "claude-02" || r.Delivery != "cur" || r.Receipt != "drained" || r.Reply.Status != "replied" || len(r.Reply.Replies) != 1 {
 		t.Fatalf("unexpected follow recipient: %+v", r)
+	}
+}
+
+// When a later message fails amq read during public `mail drain --for-turn` or
+// `mail drain --include-body`, the CLI exits non-zero with meta.complete=false
+// while still emitting the committed prefix (body-capped) and remaining counts.
+func TestMailDrainForTurnCLIPreservesPartialBatchOnReadFailure(t *testing.T) {
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		if os.Getenv("REX_AMQ_REAL") == "1" {
+			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	dir := t.TempDir()
+	clearHarnessSessions(t)
+	rexBin := filepath.Join(dir, "rex")
+	script := `#!/bin/sh
+shift
+if [ "$1" = "-S" ]; then shift 2; fi
+case "$*" in
+  'whoami --json') echo '{"instance_id":"test","endpoint":"unix:///test.sock"}' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_REX", rexBin)
+	t.Setenv("REX_AMQ_AMQ", bin)
+	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("REX_SERVER", "unix:///test.sock")
+	t.Setenv("REX_SESSION", "session:1")
+
+	s := store.Store{P: store.Paths{Home: dir}}
+	for _, a := range []testAgent{
+		{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", Server: "unix:///test.sock", BlockID: "block:codex-01", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:claude-02", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+	} {
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := store.Paths{Home: dir}.Root()
+	for _, h := range []string{"codex-01", "claude-02"} {
+		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Send one long wake message and one passive message, then plant a
+	// gate-readable message with no thread that sorts after the first wake item.
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "first-wake", "--body", strings.Repeat("W", 120))
+	if code != 0 {
+		t.Fatalf("send wake: %d %+v", code, env.Error)
+	}
+	var firstSent struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(env.Data, &firstSent); err != nil || firstSent.ID == "" {
+		t.Fatalf("decode first sent: %v (%s)", err, env.Data)
+	}
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "status", "--notify", "passive", "--subject", "tail-passive", "--body", "passive tail"); code != 0 {
+		t.Fatalf("send passive: %d %+v", code, env.Error)
+	}
+	bad := `---json
+{"schema":1,"id":"zz-no-thread","from":"codex-01","to":["claude-02"],"subject":"bad","created":"2026-11-12T00:00:00Z"}
+---
+body
+`
+	if err := os.WriteFile(filepath.Join(amq.Inbox(root, "claude-02"), "zz-no-thread.md"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	r := invoke(t, "", "mail", "drain", "--for-turn", "--max-body-bytes", "32", "--json")
+	if r.code == 0 {
+		t.Fatalf("expected non-zero exit on mid-batch read failure, got 0: %s", r.stdout)
+	}
+	var envFull struct {
+		OK    bool            `json:"ok"`
+		Data  json.RawMessage `json:"data"`
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Meta struct {
+			Complete *bool `json:"complete"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &envFull); err != nil {
+		t.Fatalf("decode partial envelope: %v\n%s", err, r.stdout)
+	}
+	if envFull.OK || envFull.Error == nil || envFull.Meta.Complete == nil || *envFull.Meta.Complete {
+		t.Fatalf("expected ok=false, error!=nil, meta.complete=false; got %s", r.stdout)
+	}
+	var got struct {
+		Items     []map[string]any `json:"items"`
+		Passive   []map[string]any `json:"passive"`
+		Total     int              `json:"total"`
+		Truncated bool             `json:"truncated"`
+		Remaining struct {
+			Urgent   int `json:"urgent"`
+			Eligible int `json:"eligible"`
+			Passive  int `json:"passive"`
+		} `json:"remaining"`
+	}
+	if err := json.Unmarshal(envFull.Data, &got); err != nil {
+		t.Fatalf("decode partial data: %v (%s)", err, envFull.Data)
+	}
+	if got.Total != 1 || len(got.Items) != 1 || got.Items[0]["id"] != firstSent.ID {
+		t.Fatalf("partial batch lost committed prefix: %+v", got)
+	}
+	if got.Items[0]["truncated"] != true || got.Items[0]["full_path"] == nil {
+		t.Fatalf("committed prefix body was not capped: %+v", got.Items[0])
+	}
+	if !got.Truncated || got.Remaining.Passive != 1 {
+		t.Fatalf("partial batch lost remaining counts: %+v", got)
+	}
+
+	// Non-for-turn text mode also prints the committed prefix on stdout and error on stderr.
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "second-wake", "--body", strings.Repeat("X", 80)); code != 0 {
+		t.Fatalf("send second wake: %d %+v", code, env.Error)
+	}
+	if err := os.WriteFile(filepath.Join(amq.Inbox(root, "claude-02"), "zz-no-thread-2.md"), []byte(strings.ReplaceAll(bad, "zz-no-thread", "zz-no-thread-2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	hr := invoke(t, "", "mail", "drain", "--include-body", "--max-body-bytes", "32", "--text")
+	if hr.code == 0 || !strings.Contains(hr.stdout, "second-wake") || !strings.Contains(hr.stdout, "[truncated:") || hr.stderr == "" {
+		t.Fatalf("human partial drain: code=%d stdout=%q stderr=%q", hr.code, hr.stdout, hr.stderr)
 	}
 }

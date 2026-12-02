@@ -84,9 +84,11 @@ A request kind (`question`, `review_request`, `todo`) sent to several
 recipients opens one obligation per recipient: each one owes you an answer.
 Send an FYI as `status` or `decision`. On `mail send` and `mail reply`, pass
 `--notify passive` for non-waking FYIs (cannot combine with `--priority
-urgent`), `--follow-up <dur>` / `--news-within <dur>` to arm sender reminder
-notices, and `--reminder-notify wake|passive` for those reminders. `--refs
-<id>,...` names related messages and gives no one the right to read them.
+urgent`; passive-only mail does not block Stop or wake an idle turn),
+`--follow-up <dur>` / `--news-within <dur>` to arm single-recipient sender
+reminder notices (not available to consultants), and `--reminder-notify
+wake|passive` for those reminders. `--refs <id>,...` names related messages and
+gives no one the right to read them.
 
 After you send, end your turn: the reply arrives as a notice, so never sleep or
 poll for it. The only waits inside a turn are bounded ones a check itself

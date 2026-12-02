@@ -333,7 +333,7 @@ func (r *Registry) emit(ctx *Ctx, cmd *Command, in Input, res Result, err error)
 	}
 	if err != nil {
 		e := r.classify(err)
-		return p.Emit(out.Response{Data: res.Data, Err: e, Warnings: warnings})
+		return p.Emit(out.Response{Data: res.Data, Err: e, Warnings: warnings, Incomplete: res.Incomplete, Human: res.Human})
 	}
 	if p.Mode == out.Human && res.Markdown != "" {
 		p.Raw(res.Markdown)

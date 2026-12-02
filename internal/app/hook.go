@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -387,7 +388,13 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	if err != nil {
 		return Reply{}, err
 	}
+	allUnread := unread
 	unread = e.holdBack(rec, unread, ledger.IDs)
+	if event == core.TurnEnding || in.Idle {
+		// Passive-only mail must never block Stop to force a continuation or
+		// wake an idle agent to start a new turn.
+		unread = e.wakeEligible(rec, unread)
+	}
 	now := e.Now()
 	in2 := core.AnnounceInput{Event: event, Unread: unread, Announced: ledger.IDs, StopHookActive: in.StopHookActive, Idle: in.Idle}
 	if !ledger.At.IsZero() {
@@ -396,7 +403,7 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	a := core.DecideAnnounce(in2)
 	mail := ""
 	if a.Speak {
-		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, unread, unread), now); err != nil {
+		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, unread, allUnread), now); err != nil {
 			return Reply{}, err
 		}
 		mail = core.HookNotice(a, rec.Handle, e.SelfBin, event)
@@ -407,6 +414,25 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 		return Reply{}, nil
 	}
 	return e.withWindowNotes(rec.Handle, window, identity, mail, budget)
+}
+
+// wakeEligible filters unread down to messages that are eligible to wake an
+// idle agent or continue a turn: every unread message except passive ones
+// (urgent mail is always wake-eligible).
+func (e Env) wakeEligible(rec agent, unread []string) []string {
+	root, h := e.Paths.Root(), string(rec.Handle)
+	var out []string
+	for _, id := range unread {
+		hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err == nil && hdr.Passive() && hdr.Priority != core.PriorityUrgent {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
 }
 
 // holdBack leaves out of unread the messages not yet announced while rec's
@@ -433,6 +459,9 @@ func (e Env) holdBack(rec agent, unread []string, announced map[string]bool) []s
 		hdr, herr := amq.ReadHeader(root, h, amq.BoxUnread, id)
 		info, serr := os.Stat(filepath.Join(amq.Inbox(root, h), id+".md"))
 		if herr == nil && serr == nil {
+			if hdr.Passive() && hdr.Priority != core.PriorityUrgent {
+				continue
+			}
 			w = core.Waiting{Priority: hdr.Priority, Arrived: info.ModTime()}
 		}
 		fresh = append(fresh, w)

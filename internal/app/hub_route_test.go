@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -452,5 +454,296 @@ func TestCollectFailsOverUnreadMailInFinishedDepartedPersonal(t *testing.T) {
 	}
 	if kept, err := e.admit(ctx, recordNamed(t, e, "claude-03")); err != nil || len(kept) != 1 || kept[0] != r.NewID {
 		t.Fatalf("claude-03 admit = %v (%v), want [%s]", kept, err, r.NewID)
+	}
+}
+
+// promoteDueFollowUps retires any background waker repairWakers started for
+// handle, then runs real amq wake briefly in --inject-mode none (via e.AMQ.Run
+// so inherited AMQ session pins are stripped) until handle's inbox/new holds
+// at least want messages.
+func promoteDueFollowUps(t *testing.T, e Env, handle string, want int) {
+	t.Helper()
+	_, _ = e.AMQ.RetireHandle(context.Background(), e.Paths.Root(), handle)
+	wctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	done := make(chan struct{})
+	var wOut, wErr bytes.Buffer
+	go func() {
+		defer close(done)
+		_, _ = e.AMQ.Run(wctx, nil, &wOut, &wErr, "wake", "--root", e.Paths.Root(), "--me", handle, "--inject-mode", "none", "--debounce", "20ms")
+	}()
+	stop := func() {
+		cancel()
+		<-done
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ids, _ := amq.Unread(e.Paths.Root(), handle)
+		if len(ids) >= want {
+			stop()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	stop()
+	ids, _ := amq.Unread(e.Paths.Root(), handle)
+	t.Fatalf("amq wake did not promote %d due follow-ups for %s (got %v; stderr=%q)", want, handle, ids, wErr.String())
+}
+
+// Real AMQ follow-up and news-within notices promoted for personal and narrator
+// senders are admitted by the arrival gate (via send-time reminder provenance)
+// while raw unverified self-mail stays quarantined as unverified_sender and
+// reminders from an earlier placement stay fenced after a session move.
+func TestPersonalAndNarratorFollowUpAndNewsNoticesAdmittedWhileRawQuarantined(t *testing.T) {
+	e := routeWorld(t)
+	needsAmq(t, e, "amq follow-up/news-within promotion")
+	ctx := context.Background()
+
+	// Personal -> linked narrator with both timers (passive notices). Promote
+	// before narrator sends anything back so amq does not treat narrator's
+	// message as an answer that cancels claude-02's timers.
+	if _, err := managedSend(t, e, "block:claude-02", "send", "--to", "agy-05", "--kind", "question",
+		"--subject", "status?", "--body", "checking in", "--follow-up", "1ms", "--news-within", "1ms", "--reminder-notify", "passive"); err != nil {
+		t.Fatalf("personal send with reminders: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	promoteDueFollowUps(t, e, "claude-02", 2)
+
+	// Inject raw unverified self-mail for personal: must still be quarantined.
+	rawPersonal, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-02", "--allow-self", "--subject", "forged", "--body", "spoof")
+	if err != nil {
+		t.Fatalf("raw self personal: %v", err)
+	}
+
+	// Personal drains with --for-turn: both passive reminders admitted as passive digests; raw self quarantined.
+	var pOut, pErr bytes.Buffer
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &pOut, &pErr); err != nil || code != 0 {
+		t.Fatalf("personal drain --for-turn: %d %v %s", code, err, pErr.String())
+	}
+	var pDoc struct {
+		Drained []map[string]any `json:"drained"`
+		Passive []map[string]any `json:"passive"`
+		Count   int              `json:"count"`
+	}
+	if err := json.Unmarshal(pOut.Bytes(), &pDoc); err != nil {
+		t.Fatalf("decode personal drain: %v (%s)", err, pOut.String())
+	}
+	if pDoc.Count != 2 || len(pDoc.Passive) != 2 || len(pDoc.Drained) != 0 {
+		t.Fatalf("personal reminders not admitted as 2 passive digests: %+v", pDoc)
+	}
+	if q := quarantined(t, e, "claude-02"); len(q) != 1 || q[rawPersonal.ID] != core.ReasonUnverified {
+		t.Fatalf("personal quarantine = %v, want only %s:%s", q, rawPersonal.ID, core.ReasonUnverified)
+	}
+
+	// Drain narrator's inbox first, then send narrator -> linked personal with
+	// both timers (wake notices) and promote without personal replying.
+	{
+		var out, errb bytes.Buffer
+		if code, err := e.ManagedMail(ctx, Location{Block: "block:agy-05"}, "drain", []string{"--json"}, nil, &out, &errb); err != nil || code != 0 {
+			t.Fatalf("initial narrator drain: %d %v %s", code, err, errb.String())
+		}
+	}
+	if _, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--kind", "status",
+		"--thread", "t/narrator-reminder", "--subject", "update", "--body", "need reply", "--follow-up", "1ms", "--news-within", "1ms", "--reminder-notify", "wake"); err != nil {
+		t.Fatalf("narrator send with reminders: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	promoteDueFollowUps(t, e, "agy-05", 2)
+
+	rawNarrator, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "agy-05", "--to", "agy-05", "--allow-self", "--subject", "forged", "--body", "spoof")
+	if err != nil {
+		t.Fatalf("raw self narrator: %v", err)
+	}
+
+	// Narrator drains with --for-turn: both wake reminders admitted; raw self quarantined.
+	var nOut, nErr bytes.Buffer
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:agy-05"}, "drain", []string{"--for-turn", "--json"}, nil, &nOut, &nErr); err != nil || code != 0 {
+		t.Fatalf("narrator drain --for-turn: %d %v %s", code, err, nErr.String())
+	}
+	var nDoc struct {
+		Drained []map[string]any `json:"drained"`
+		Passive []map[string]any `json:"passive"`
+		Count   int              `json:"count"`
+	}
+	if err := json.Unmarshal(nOut.Bytes(), &nDoc); err != nil {
+		t.Fatalf("decode narrator drain: %v (%s)", err, nOut.String())
+	}
+	if nDoc.Count != 2 || len(nDoc.Drained) != 2 || len(nDoc.Passive) != 0 {
+		t.Fatalf("narrator reminders not admitted as 2 wake messages: %+v", nDoc)
+	}
+	if q := quarantined(t, e, "agy-05"); len(q) != 1 || q[rawNarrator.ID] != core.ReasonUnverified {
+		t.Fatalf("narrator quarantine = %v, want only %s:%s", q, rawNarrator.ID, core.ReasonUnverified)
+	}
+
+	// Generation fence: a reminder armed before a session move is fenced after the move.
+	{
+		var out, errb bytes.Buffer
+		if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--json"}, nil, &out, &errb); err != nil || code != 0 {
+			t.Fatalf("drain claude-02 before move: %d %v %s", code, err, errb.String())
+		}
+	}
+	if _, err := managedSend(t, e, "block:claude-02", "send", "--to", "agy-05", "--kind", "question",
+		"--thread", "t/before-move", "--subject", "before-move", "--body", "b", "--follow-up", "1ms"); err != nil {
+		t.Fatalf("send before move: %v", err)
+	}
+	moved := moveThrough(t, e, "claude-02", "w", "session:other")
+	time.Sleep(25 * time.Millisecond)
+	promoteDueFollowUps(t, e, "claude-02", 1)
+	kept, err := e.admit(ctx, moved)
+	if err != nil || len(kept) != 0 {
+		t.Fatalf("reminder from prior placement was not fenced: kept=%v err=%v", kept, err)
+	}
+	qAfter := quarantined(t, e, "claude-02")
+	foundFenced := false
+	for _, reason := range qAfter {
+		if reason == core.ReasonFenced {
+			foundFenced = true
+		}
+	}
+	if !foundFenced {
+		t.Fatalf("expected fenced reminder in quarantine, got %v", qAfter)
+	}
+}
+
+// Consultants cannot receive self-mail under core.CanExchange, so arming
+// --follow-up or --news-within is refused up front on both send and preview.
+func TestConsultantRefusedFollowUpAndNewsWithin(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	key := core.NewHubKey(fakeServer, "/hub")
+	put(t, e, seed{Handle: "codex-09", Kind: core.Codex, Role: core.ConsultantRole, SessionID: "session:claude-02"})
+	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "codex-09"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutConsult(store.ConsultReceipt{
+		ID: "consult-1", State: store.ConsultBound, Name: "arch", Server: fakeServer, Hub: key,
+		SessionID: "session:claude-02", Harness: core.Codex, Opener: "claude-02", OpenedAt: e.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutConsultHandle("consult-1", "codex-09"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, flag := range []string{"--follow-up", "--news-within"} {
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:codex-09"}, "send",
+			[]string{"--to", "claude-02", "--subject", "s", "--body", "b", flag, "30m"}, nil, &out, &errb)
+		if code == 0 || !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonConsultIsolated) {
+			t.Fatalf("consultant send %s: code=%d err=%v, want ErrRefused (%s)", flag, code, err, core.ReasonConsultIsolated)
+		}
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:codex-09"}, PostPreviewOptions{
+		To: []core.Handle{"claude-02"}, HasReminder: true,
+	}); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonConsultIsolated) {
+		t.Fatalf("consultant preview with reminder: err=%v, want ErrRefused (%s)", err, core.ReasonConsultIsolated)
+	}
+	if unread, _ := amq.Unread(e.Paths.Root(), "claude-02"); len(unread) != 0 {
+		t.Fatalf("refused consultant send delivered mail: %v", unread)
+	}
+}
+
+// Personal failover preserves --notify passive on the redelivered message so a
+// passive status stays passive after departure instead of becoming wake-eligible.
+func TestPersonalFailoverPreservesPassiveNotify(t *testing.T) {
+	e := routeWorld(t)
+	needsAmq(t, e, "amq redelivery and drain --for-turn")
+	ctx := context.Background()
+
+	sent, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--kind", "status",
+		"--notify", "passive", "--subject", "quiet fyi", "--body", "passive body")
+	if err != nil || sent["routed_to"] != "claude-02" {
+		t.Fatalf("narrator passive send: %v %v", sent, err)
+	}
+	origID := sent["id"].(string)
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, origID)
+	if err != nil || !hdr.Passive() {
+		t.Fatalf("original header not passive: %+v %v", hdr, err)
+	}
+
+	leave(t, e, "claude-02")
+	e.touchActivity(recordNamed(t, e, "claude-03"))
+	if err := e.redeliverFrom(ctx, recordNamed(t, e, "claude-02")); err != nil {
+		t.Fatalf("redeliverFrom: %v", err)
+	}
+	r, ok, err := e.Store.Redelivered(origID)
+	if err != nil || !ok || r.To != "claude-03" {
+		t.Fatalf("redelivery record: %+v ok=%v err=%v", r, ok, err)
+	}
+	redelivHdr, err := amq.ReadHeader(e.Paths.Root(), "claude-03", amq.BoxUnread, r.NewID)
+	if err != nil || redelivHdr.Notify != "passive" || !redelivHdr.Passive() {
+		t.Fatalf("redelivered header lost notify=passive: %+v %v", redelivHdr, err)
+	}
+
+	// Stop hook on claude-03 must NOT block for the redelivered passive mail.
+	if rep, err := e.Hook(ctx, EventStop, core.Claude, Location{Block: "block:claude-03"}, HookInput{}); err != nil || rep.Notice != "" {
+		t.Fatalf("Stop blocked on redelivered passive mail: %+v %v", rep, err)
+	}
+	// --for-turn classifies the redelivered mail as passive digest, not wake-eligible.
+	var out, errb bytes.Buffer
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-03"}, "drain", []string{"--for-turn", "--json"}, nil, &out, &errb); err != nil || code != 0 {
+		t.Fatalf("claude-03 drain --for-turn: %d %v %s", code, err, errb.String())
+	}
+	var doc struct {
+		Drained []map[string]any `json:"drained"`
+		Passive []map[string]any `json:"passive"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("decode drain: %v (%s)", err, out.String())
+	}
+	if len(doc.Drained) != 0 || len(doc.Passive) != 1 || doc.Passive[0]["id"] != r.NewID {
+		t.Fatalf("redelivered passive mail misclassified: %+v", doc)
+	}
+}
+
+// A multicast with --follow-up or --news-within fails with ErrUsage before
+// keepNarratorMail (writing zero Hub inbox entries) and in PreviewPostWithOptions.
+func TestNarratorMulticastWithReminderRejectedBeforeHubKeepAndInPreview(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	key := core.NewHubKey(fakeServer, "/hub")
+
+	for _, tc := range []struct {
+		flag string
+		opID string
+	}{
+		{"--follow-up", "op-multi-fu"},
+		{"--news-within", "op-multi-nw"},
+	} {
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:agy-05"}, "send",
+			[]string{"--to", "claude-01,claude-02", "--thread", "t/multi", "--subject", "s", "--body", "b", tc.flag, "30m", "--op-id", tc.opID, "--json"},
+			nil, &out, &errb)
+		if code != 2 || !errors.Is(err, ErrUsage) {
+			t.Fatalf("multicast narrator %s: code=%d err=%v out=%s, want 2 ErrUsage", tc.flag, code, err, out.String())
+		}
+	}
+	entries, err := e.Store.HubInbox(key.Dir())
+	if err != nil {
+		t.Fatalf("HubInbox: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("invalid multicast reminder wrote %d Hub inbox entries: %+v", len(entries), entries)
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:agy-05"}, PostPreviewOptions{
+		To: []core.Handle{"claude-01", "claude-02"}, HasReminder: true,
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview multicast with reminder: err=%v, want ErrUsage", err)
+	}
+
+	// Reply to own sent multicast with --follow-up is also rejected with ErrUsage.
+	multiSent, err := managedSend(t, e, "block:claude-01", "send", "--to", "claude-02,claude-03", "--thread", "t/peers", "--subject", "s", "--body", "b")
+	if err != nil {
+		t.Fatalf("peer multicast send: %v", err)
+	}
+	multiID := multiSent["id"].(string)
+	var out, errb bytes.Buffer
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-01"}, "reply",
+		[]string{"--id", multiID, "--body", "follow up", "--follow-up", "15m"}, nil, &out, &errb); code != 2 || !errors.Is(err, ErrUsage) {
+		t.Fatalf("reply to own multicast with --follow-up: code=%d err=%v, want 2 ErrUsage", code, err)
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-01"}, PostPreviewOptions{
+		ReplyTo: multiID, HasReminder: true,
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview reply to own multicast with reminder: err=%v, want ErrUsage", err)
 	}
 }

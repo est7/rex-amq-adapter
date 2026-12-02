@@ -203,6 +203,12 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	default:
 		return Sent{}, nil, fmt.Errorf("amq.Fake.Post: unknown verb %q", verb)
 	}
+	if followUp > 0 && len(h.To) != 1 {
+		return Sent{}, nil, fmt.Errorf("--follow-up requires exactly one recipient (got %d)", len(h.To))
+	}
+	if newsWithin > 0 && len(h.To) != 1 {
+		return Sent{}, nil, fmt.Errorf("--news-within requires exactly one recipient (got %d)", len(h.To))
+	}
 	if r := fl["refs"]; r != "" {
 		refs = append(refs, strings.Split(r, ",")...)
 	}
@@ -241,14 +247,20 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	s := Sent{ID: h.ID, To: h.To, Thread: h.Thread}
 	resp := map[string]any{"id": s.ID, "to": s.To, "thread": s.Thread, "subject": h.Subject, "root": root}
 	if h.ReplyBy != nil {
-		fu := map[string]any{"due": h.ReplyBy.Format(time.RFC3339), "after": followUp.String()}
+		fs.seq++
+		nid := fmt.Sprintf("%s.%03dZ_pid%d_%08x", now.Format("2006-01-02T15-04-05"), now.Nanosecond()/1e6, os.Getpid(), fs.seq)
+		s.FollowUp = &SentReminder{Due: h.ReplyBy.Format(time.RFC3339), After: followUp.String(), NoticeID: nid, Notify: remNotify}
+		fu := map[string]any{"due": s.FollowUp.Due, "after": s.FollowUp.After, "notice_id": nid}
 		if remNotify != "" {
 			fu["notify"] = remNotify
 		}
 		resp["follow_up"] = fu
 	}
 	if h.NewsBy != nil {
-		nw := map[string]any{"due": h.NewsBy.Format(time.RFC3339), "after": newsWithin.String()}
+		fs.seq++
+		nid := fmt.Sprintf("%s.%03dZ_pid%d_%08x", now.Format("2006-01-02T15-04-05"), now.Nanosecond()/1e6, os.Getpid(), fs.seq)
+		s.News = &SentReminder{Due: h.NewsBy.Format(time.RFC3339), After: newsWithin.String(), NoticeID: nid, Notify: remNotify}
+		nw := map[string]any{"due": s.News.Due, "after": s.News.After, "notice_id": nid}
 		if remNotify != "" {
 			nw["notify"] = remNotify
 		}

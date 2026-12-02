@@ -248,3 +248,26 @@ func ReadDLQHeader(root, handle string, box Box, dlqID string) (Header, error) {
 	}
 	return h, err
 }
+
+// ReminderNoticeIDs returns any deterministic follow-up or news-within notice
+// IDs armed on disk for request reqID in handle's follow-ups directory.
+func ReminderNoticeIDs(root, handle, reqID string) []string {
+	if reqID == "" {
+		return nil
+	}
+	dir := filepath.Join(root, "agents", handle, "follow-ups")
+	var ids []string
+	for _, ext := range []string{".json", ".news"} {
+		b, err := os.ReadFile(filepath.Join(dir, reqID+ext))
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			NoticeID string `json:"notice_id"`
+		}
+		if json.Unmarshal(b, &doc) == nil && doc.NoticeID != "" && !slices.Contains(ids, doc.NoticeID) {
+			ids = append(ids, doc.NoticeID)
+		}
+	}
+	return ids
+}

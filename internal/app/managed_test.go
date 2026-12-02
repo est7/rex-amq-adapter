@@ -382,3 +382,77 @@ func TestPassivePreviewForTurnBoundsAndSanitizes(t *testing.T) {
 		t.Fatalf("sanitized: got=%q trunc=%v", got, trunc)
 	}
 }
+
+// Passive-only mail never blocks Stop/Settle, never wakes an idle Pi turn, and
+// never types a doorbell in Inject, while still announcing in-band on an active
+// prompt; adding a wake-eligible message restores Stop blocking, idle wakeup,
+// and doorbell injection.
+func TestPassiveMailDoesNotBlockStopOrWakeIdleOrInject(t *testing.T) {
+	term := &fakeTerm{
+		fgPID:   os.Getpid(),
+		windows: map[string]string{"block:claude-02": "window:1"},
+		screens: map[string]string{"block:claude-02": claudeScreen(t, "")},
+	}
+	e := realAmqEnv(t, term)
+	ctx := context.Background()
+	put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", SessionID: "session:a"})
+	put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: "implementer", SessionID: "session:a", AgentPID: term.fgPID})
+	put(t, e, seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", SessionID: "session:a"})
+	for _, h := range []string{"codex-01", "claude-02", "pi-03"} {
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, to := range []string{"claude-02", "pi-03"} {
+		var out, errb bytes.Buffer
+		if code, err := e.ManagedMail(ctx, Location{Block: "block:codex-01"}, "send",
+			[]string{"--to", to, "--kind", "status", "--notify", "passive", "--subject", "fyi", "--body", "quiet"},
+			nil, &out, &errb); err != nil || code != 0 {
+			t.Fatalf("send passive to %s: %d %v %s", to, code, err, errb.String())
+		}
+	}
+
+	// Stop / Settle must NOT block on passive-only mail.
+	if rep, err := e.Hook(ctx, EventStop, core.Claude, Location{Block: "block:claude-02"}, HookInput{}); err != nil || rep.Notice != "" {
+		t.Fatalf("Claude Stop blocked on passive-only mail: %+v %v", rep, err)
+	}
+	if rep, err := e.Hook(ctx, EventSettle, core.Pi, Location{Block: "block:pi-03"}, HookInput{}); err != nil || rep.Notice != "" {
+		t.Fatalf("Pi Settle blocked on passive-only mail: %+v %v", rep, err)
+	}
+	// Idle Pi watcher must NOT start a turn for passive-only mail.
+	if rep, err := e.Hook(ctx, EventMail, core.Pi, Location{Block: "block:pi-03"}, HookInput{Idle: true}); err != nil || rep.Notice != "" {
+		t.Fatalf("idle Pi woken on passive-only mail: %+v %v", rep, err)
+	}
+	// Doorbell Inject must NOT type into an idle agent for passive-only mail.
+	inj := e.Inject(ctx, InjectRequest{Handle: "claude-02", Root: e.Paths.Root()})
+	if inj.Progress != core.Accepted || inj.Code != "nothing_unread" {
+		t.Fatalf("Inject on passive-only mail = %+v, want Accepted/nothing_unread", inj)
+	}
+	if len(term.writes) != 0 {
+		t.Fatalf("Inject wrote doorbell for passive-only mail: %+v", term.writes)
+	}
+	// Active turn prompt still sees passive mail in-band, and a subsequent Stop still does not block.
+	if rep, err := e.Hook(ctx, EventPrompt, core.Claude, Location{Block: "block:claude-02"}, HookInput{}); err != nil || !strings.Contains(rep.Notice, "1 unread") {
+		t.Fatalf("active prompt did not announce passive mail in-band: %+v %v", rep, err)
+	}
+	if rep, err := e.Hook(ctx, EventStop, core.Claude, Location{Block: "block:claude-02"}, HookInput{}); err != nil || rep.Notice != "" {
+		t.Fatalf("Stop after prompt blocked on passive-only mail: %+v %v", rep, err)
+	}
+
+	// Adding one wake-eligible message restores Stop blocking and idle Pi wakeup.
+	for _, to := range []string{"claude-02", "pi-03"} {
+		var out, errb bytes.Buffer
+		if code, err := e.ManagedMail(ctx, Location{Block: "block:codex-01"}, "send",
+			[]string{"--to", to, "--kind", "question", "--notify", "wake", "--subject", "wake", "--body", "action needed"},
+			nil, &out, &errb); err != nil || code != 0 {
+			t.Fatalf("send wake to %s: %d %v %s", to, code, err, errb.String())
+		}
+	}
+	if rep, err := e.Hook(ctx, EventStop, core.Claude, Location{Block: "block:claude-02"}, HookInput{}); err != nil || !strings.Contains(rep.Notice, "1 unread") {
+		t.Fatalf("Stop did not block when wake mail arrived: %+v %v", rep, err)
+	}
+	if rep, err := e.Hook(ctx, EventMail, core.Pi, Location{Block: "block:pi-03"}, HookInput{Idle: true}); err != nil || !strings.Contains(rep.Notice, "1 unread") {
+		t.Fatalf("idle Pi did not wake when wake mail arrived: %+v %v", rep, err)
+	}
+}

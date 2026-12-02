@@ -589,7 +589,8 @@ func TestManagedMailTraceFollowShowsScopedRecipientsAndHidesUnauthorizedReplies(
 }
 
 // On a raw multicast naming both a same-Epic recipient and a cross-Epic handle,
-// mail trace --follow never leaks the cross-Epic recipient's delivery or receipt.
+// mail trace --follow never leaks the cross-Epic recipient's delivery, receipt,
+// or aggregate follow.status when the cross-Epic copy changes or disappears.
 func TestManagedMailTraceFollowHidesCrossEpicRecipientOnRawMulticast(t *testing.T) {
 	e, ctx := managedWorld(t)
 	needsAmq(t, e, "amq's trace --follow verb")
@@ -598,34 +599,56 @@ func TestManagedMailTraceFollowHidesCrossEpicRecipientOnRawMulticast(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, code, err := run(t, e, ctx, "claude-02", "trace", raw.ID, "--follow", "--json")
-	if err != nil || code != 0 {
-		t.Fatalf("claude-02 trace --follow: %d %v %s", code, err, out)
-	}
-	var doc struct {
-		Legs   map[string]map[string]any `json:"legs"`
-		Follow struct {
-			Recipients []struct {
-				Handle string `json:"handle"`
-			} `json:"recipients"`
-		} `json:"follow"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("decode: %v\n%s", err, out)
-	}
-	if len(doc.Follow.Recipients) != 1 || doc.Follow.Recipients[0].Handle != "claude-02" {
-		t.Fatalf("follow recipients leaked cross-Epic handle: %+v\n%s", doc.Follow.Recipients, out)
-	}
-	for _, legName := range []string{"delivery", "message", "receipts", "dlq"} {
-		b, _ := json.Marshal(doc.Legs[legName])
-		if strings.Contains(string(b), "agents/claude-09/") {
-			t.Errorf("leg %s leaked cross-Epic mailbox path: %s", legName, b)
+	traceFollow := func() (map[string]any, string) {
+		t.Helper()
+		out, code, err := run(t, e, ctx, "claude-02", "trace", raw.ID, "--follow", "--json")
+		if err != nil || code != 0 {
+			t.Fatalf("claude-02 trace --follow: %d %v %s", code, err, out)
 		}
+		var doc struct {
+			Legs   map[string]map[string]any `json:"legs"`
+			Follow map[string]any            `json:"follow"`
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		for _, legName := range []string{"delivery", "message", "receipts", "dlq"} {
+			b, _ := json.Marshal(doc.Legs[legName])
+			if strings.Contains(string(b), "agents/claude-09/") {
+				t.Errorf("leg %s leaked cross-Epic mailbox path: %s", legName, b)
+			}
+		}
+		fb, _ := json.Marshal(doc.Follow)
+		return doc.Follow, string(fb)
+	}
+
+	beforeFollow, beforeJSON := traceFollow()
+	if beforeFollow["status"] != "found" {
+		t.Fatalf("before deleting cross-Epic copy: follow.status = %v, want found (%s)", beforeFollow["status"], beforeJSON)
+	}
+	rs, _ := beforeFollow["recipients"].([]any)
+	if len(rs) != 1 || rs[0].(map[string]any)["handle"] != "claude-02" {
+		t.Fatalf("follow recipients leaked cross-Epic handle: %+v", rs)
+	}
+
+	// Mutating only the unauthorized cross-Epic recipient's mailbox changes raw
+	// amq's aggregate follow.status from "found" to "partial"; the managed
+	// filtered follow block must remain identical ("found").
+	if err := os.Remove(filepath.Join(amq.Inbox(e.Paths.Root(), "claude-09"), raw.ID+".md")); err != nil {
+		t.Fatalf("remove cross-Epic copy: %v", err)
+	}
+	afterFollow, afterJSON := traceFollow()
+	if afterFollow["status"] != "found" {
+		t.Fatalf("after deleting cross-Epic copy: follow.status = %v, want found (%s)", afterFollow["status"], afterJSON)
+	}
+	if beforeJSON != afterJSON {
+		t.Fatalf("deleting cross-Epic copy changed claude-02's follow output:\nbefore: %s\nafter:  %s", beforeJSON, afterJSON)
 	}
 }
 
 // traceScope.filterFollow drops external-root searched entries, cross-root
-// recipients, foreign destinations, and extra diagnostic keys fail-closed.
+// recipients, foreign destinations, and extra diagnostic keys fail-closed,
+// and derives follow.status and follow.scope solely from kept local evidence.
 func TestTraceScopeFollowDropsCrossRootEntries(t *testing.T) {
 	e, _ := managedWorld(t)
 	rec, _, _ := e.agentOf("codex-01")
@@ -646,8 +669,8 @@ func TestTraceScopeFollowDropsCrossRootEntries(t *testing.T) {
 		"status":     "found",
 		"follow": map[string]any{
 			"message_id": "m-1",
-			"scope":      "project",
-			"status":     "found",
+			"scope":      "peers",
+			"status":     "partial",
 			"detail":     "secret peer root diagnostic",
 			"searched": []any{
 				map[string]any{"root": e.Paths.Root(), "session": "", "status": "read", "error": "ignore-me"},
@@ -662,20 +685,42 @@ func TestTraceScopeFollowDropsCrossRootEntries(t *testing.T) {
 						"replies":     []any{map[string]any{"id": "unreadable-reply", "from": "claude-02"}},
 					},
 				},
-				map[string]any{"handle": "claude-02", "root": "/tmp/foreign-project/.agent-mail", "delivery": "new", "receipt": "none"},
-				map[string]any{"handle": "claude-09", "root": e.Paths.Root(), "delivery": "new", "receipt": "none"},
+				map[string]any{"handle": "claude-02", "root": "/tmp/foreign-project/.agent-mail", "delivery": "not_found", "receipt": "none"},
+				map[string]any{"handle": "claude-09", "root": e.Paths.Root(), "delivery": "not_found", "receipt": "none"},
 			},
 		},
 	}
-	got, _ := json.Marshal(scope.filter(raw))
+	filtered := scope.filter(raw).(map[string]any)
+	got, _ := json.Marshal(filtered)
 	s := string(got)
-	for _, hidden := range []string{"foreign-project", "secret peer root", "ignore-me", "claude-09", "unreadable-reply"} {
+	for _, hidden := range []string{"foreign-project", "secret peer root", "ignore-me", "claude-09", "unreadable-reply", `"peers"`} {
 		if strings.Contains(s, hidden) {
 			t.Fatalf("filterFollow leaked %q: %s", hidden, s)
 		}
 	}
+	follow := filtered["follow"].(map[string]any)
+	if follow["scope"] != "project" || follow["status"] != "found" {
+		t.Fatalf("follow scope/status not derived from kept local recipients: %+v", follow)
+	}
 	if !strings.Contains(s, `"status":"none"`) || !strings.Contains(s, `"handle":"claude-02"`) {
 		t.Fatalf("filterFollow dropped valid recipient or kept replied status: %s", s)
+	}
+
+	// Zero visible recipients => follow.status = "not_found" even when raw says "found".
+	emptyRaw := map[string]any{
+		"message_id": "m-1",
+		"follow": map[string]any{
+			"message_id": "m-1",
+			"scope":      "project",
+			"status":     "found",
+			"recipients": []any{
+				map[string]any{"handle": "claude-09", "root": e.Paths.Root(), "delivery": "new", "receipt": "none"},
+			},
+		},
+	}
+	emptyFollow := scope.filter(emptyRaw).(map[string]any)["follow"].(map[string]any)
+	if emptyFollow["status"] != "not_found" {
+		t.Fatalf("zero visible recipients follow.status = %v, want not_found", emptyFollow["status"])
 	}
 }
 

@@ -595,7 +595,7 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			root := filepath.Join(t.TempDir(), "root")
-			for _, h := range []string{"alice", "bob"} {
+			for _, h := range []string{"alice", "bob", "carol"} {
 				if err := tc.q.EnsureMailbox(ctx, root, h); err != nil {
 					t.Fatal(err)
 				}
@@ -607,6 +607,8 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--notify", "bogus"},
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
 				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--follow-up", "-5m"},
+				{"--me", "alice", "--to", "bob,carol", "--thread", "t/m", "--subject", "s", "--body", "b", "--follow-up", "30m"},
+				{"--me", "alice", "--to", "bob,carol", "--thread", "t/m", "--subject", "s", "--body", "b", "--news-within", "20m"},
 			} {
 				if _, _, err := tc.q.Post(ctx, root, "send", bad...); err == nil {
 					t.Fatalf("expected failure for %v", bad)
@@ -629,7 +631,7 @@ func TestQueueContractNotifyAndFollowUp(t *testing.T) {
 			// Wake send with follow-up, news-within, and passive reminder-notify.
 			wake, raw, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "question", "--notify", "wake",
 				"--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive", "--subject", "q", "--body", "?")
-			if err != nil || wake.ID == "" {
+			if err != nil || wake.ID == "" || wake.FollowUp == nil || wake.FollowUp.NoticeID == "" || wake.News == nil || wake.News.NoticeID == "" {
 				t.Fatalf("wake follow-up send: %+v %v (%s)", wake, err, raw)
 			}
 			wh, err := ReadHeader(root, "bob", BoxUnread, wake.ID)

@@ -118,11 +118,16 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err != nil {
 		return deferredErr("inbox_unreadable", err)
 	}
-	if len(unread) == 0 {
-		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: "the mail was drained before delivery"}
+	wake := e.wakeEligible(rec, unread)
+	if len(wake) == 0 {
+		note := "the mail was drained before delivery"
+		if len(unread) > 0 {
+			note = "only passive mail unread"
+		}
+		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
 	}
 
-	doorbell := core.Doorbell(len(unread), r.Handle, e.SelfBin)
+	doorbell := core.Doorbell(len(wake), r.Handle, e.SelfBin)
 	// Recorded before the write: if this process dies after writing, the
 	// next attempt still knows which text in the box is ours.
 	if err := e.Store.SetPending(rec.BlockID, doorbell); err != nil {
@@ -158,7 +163,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
-		e.markAnnounced(cctx, r.Root, r.Handle, unread)
+		e.markAnnounced(cctx, r.Root, r.Handle, wake)
 	}
 	return o
 }

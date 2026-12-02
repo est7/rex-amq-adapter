@@ -76,6 +76,44 @@ func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
 	return nil
 }
 
+// runPartial runs a managed verb whose stdout may already hold a committed
+// JSON prefix when an error happens part way through (such as mail drain).
+// It decodes stdout into v even on error, reporting whether stdout decoded.
+func (m mailbox) runPartial(verb string, args []string, v any) (bool, error) {
+	ctx, cancel := within(m.c, 2*time.Minute)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	code, runErr := m.env.ManagedMail(ctx, m.loc, verb, args, strings.NewReader(""), &stdout, &stderr)
+	var callErr error
+	if runErr != nil {
+		callErr = runErr
+	} else if code != 0 {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if code == 3 {
+			callErr = fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message")
+		} else {
+			callErr = fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg)
+		}
+	}
+	if v == nil {
+		return false, callErr
+	}
+	raw := bytes.TrimSpace(stdout.Bytes())
+	if len(raw) == 0 {
+		return false, callErr
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		if callErr != nil {
+			return false, callErr
+		}
+		return false, fault.New(fault.Internal, "decode amq %s: %v", verb, err)
+	}
+	return true, callErr
+}
+
 // capBody bounds obj[key] to max bytes, spilling the whole body to the
 // blob cache, and records truncated, full_path, and total_bytes beside it.
 func (m mailbox) capBody(obj map[string]any, key string, max int) error {
@@ -130,6 +168,10 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if len(to) > 1 && in.Str("thread") == "" {
 		return cli.Result{}, fault.New(fault.Usage, "--to names %d recipients, and a send to several needs --thread <name> (one thread they all share)", len(to))
 	}
+	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
+	if hasReminder && len(to) != 1 {
+		return cli.Result{}, fault.New(fault.Usage, "--follow-up and --news-within require exactly one recipient (got %d)", len(to))
+	}
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -139,7 +181,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPost(m.loc, to, "", in.Str("control"))
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{To: to, Control: in.Str("control"), HasReminder: hasReminder})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "subject": in.Str("subject"), "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
@@ -160,6 +202,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err := validatePostFlags(in); err != nil {
 		return cli.Result{}, err
 	}
+	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -169,7 +212,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPost(m.loc, nil, in.Str("id"), "")
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{ReplyTo: in.Str("id"), HasReminder: hasReminder})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
@@ -235,14 +278,18 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		Count     int                `json:"count"`
 		Remaining app.DrainRemaining `json:"remaining"`
 	}
-	if err := m.run("drain", args, &res); err != nil {
-		return cli.Result{}, err
+	hasData, callErr := m.runPartial("drain", args, &res)
+	if callErr != nil && (!hasData || (len(res.Drained) == 0 && len(res.Passive) == 0)) {
+		return cli.Result{}, callErr
 	}
 	if res.Drained == nil {
 		res.Drained = []map[string]any{}
 	}
 	for _, it := range res.Drained {
 		if err := m.capBody(it, "body", in.Int("max-body-bytes")); err != nil {
+			if callErr != nil {
+				return cli.Result{}, callErr
+			}
 			return cli.Result{}, err
 		}
 	}
@@ -258,10 +305,10 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			"truncated": remTotal > 0,
 			"remaining": res.Remaining,
 		}
-		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining)}, nil
+		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining), Incomplete: callErr != nil}, callErr
 	}
 	data := cli.List[map[string]any]{Items: res.Drained, Total: len(res.Drained), Truncated: len(res.Drained) >= in.Int("limit")}
-	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body"))}, nil
+	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body")), Incomplete: callErr != nil}, callErr
 }
 
 func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemaining) func(io.Writer) error {
