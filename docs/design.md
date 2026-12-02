@@ -1972,12 +1972,15 @@ passive` on redelivery. Managed `mail send` and `mail reply` forward `--notify`,
 single-recipient constraint for reminders before Hub keep and in `--dry-run`,
 refuse reminders for consultants (`consultant_reaches_only_its_hubs_personal_agents`)
 and wakerless in-process harnesses such as Pi (`failed_precondition` /
-`wakerless_harness`), record armed timer intent in `provenance/pending/<token>.json`
-before `AMQ.Post` so a notice promoted while `Env.post` is still in flight
-reconciles against active pending provenance (linearized by committing
-`provenance/<notice_id>.json` before deleting `pending/<token>.json`), and keep
-raw unverified self-mail (including post-settle replays referencing old requests)
-quarantined and moved placements fenced. A managed
+`wakerless_harness`), record armed timer intent and `sender_pid` in
+`provenance/pending/<token>.json` before `AMQ.Post`, and commit authoritative
+`provenance/<notice_id>.json` before deleting `pending/<token>.json`. While a
+live parent `Env.post` is still in flight (within a bounded grace window),
+`admit` leaves unverified reminder-shaped candidates unread and unexposed
+without prematurely quarantining them — never minting provenance for an
+arbitrary ID; once `Env.post` settles (or exits/expires), only the exact
+AMQ-issued `notice_id` authenticates while any forged self-mail fails closed
+into `unverified_sender` quarantine and moved placements stay fenced. A managed
 `mail trace` (including `--follow`) shows only evidence about messages the
 caller may read, in this root, for authorized parties and readable replies
 (`traceScope.filterFollow` builds recipient rows strictly from local-root hits

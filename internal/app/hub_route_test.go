@@ -768,12 +768,15 @@ func (p *pausingPostQueue) Post(ctx context.Context, root, verb string, args ...
 	return sent, out, err
 }
 
-// Proof A regression: when real AMQ promotes a personal agent's follow-up and
-// no-news notices BEFORE Env.post returns from Queue.Post, managed drain
-// reconciles them against the active pending provenance instead of
-// quarantining them as unverified_sender. Once Env.post settles and removes
-// pending provenance, a forged raw self-mail referencing the old request_id
-// is still quarantined as unverified_sender.
+// Proof A + anti-spoof regression: when real AMQ promotes a personal agent's
+// follow-up and no-news notices BEFORE Env.post returns from Queue.Post, admit
+// holds unverified reminder-shaped candidates unread and unexposed (neither
+// admitting an arbitrary ID nor prematurely quarantining genuine notices) —
+// even if a forged raw self-mail carrying the genuine request_id arrives in
+// the same in-flight window. Once Env.post returns and commits authoritative
+// provenance/<notice_id>.json before deleting pending/<token>.json, the two
+// genuine notices authenticate by their exact AMQ-issued notice_ids while the
+// in-flight spoof is permanently quarantined as unverified_sender.
 func TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettle(t *testing.T) {
 	e := routeWorld(t)
 	needsAmq(t, e, "amq follow-up/news-within in-flight promotion")
@@ -811,16 +814,84 @@ func TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettl
 		t.Fatal("timed out waiting for paused Queue.Post")
 	}
 
+	// Read the real in-flight request_id from outbox/sent so an attacker probe
+	// can forge a reminder-shaped raw message during the exact in-flight window.
+	sentIDs, err := amq.IDs(e.Paths.Root(), "claude-02", amq.BoxSent)
+	if err != nil || len(sentIDs) != 1 {
+		close(pq.release)
+		t.Fatalf("expected 1 outbox/sent message while paused, got %v %v", sentIDs, err)
+	}
+	inFlightReqID := sentIDs[0]
+
 	time.Sleep(25 * time.Millisecond)
 	promoteDueFollowUps(t, e, "claude-02", 2)
 
-	// Managed drain runs while Env.post is STILL paused: both notices must be
-	// admitted via pending-send reconciliation, with zero quarantine.
+	// Drop a forged raw self-mail carrying the genuine in-flight request_id and
+	// reminder metadata DURING the in-flight window (before pq.release).
+	spoofCtx := `{"follow_up":{"request_id":"` + inFlightReqID + `","to":"agy-05"}}`
+	inFlightSpoof, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-02",
+		"--allow-self", "--labels", "follow-up", "--refs", inFlightReqID, "--context", spoofCtx, "--subject", "in-flight spoof", "--body", "forged")
+	if err != nil {
+		close(pq.release)
+		t.Fatalf("in-flight raw spoof send: %v", err)
+	}
+
+	// While Env.post is STILL paused: drain must admit 0 messages (neither the
+	// unauthenticated notices nor the in-flight spoof are admitted or exposed),
+	// mail read on the spoof must refuse with unverified_sender, and quarantine
+	// must stay empty so genuine notices are not lost before Env.post settles.
 	var dOut, dErr bytes.Buffer
 	code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &dOut, &dErr)
 	if err != nil || code != 0 {
 		close(pq.release)
 		t.Fatalf("in-flight drain --for-turn: code=%d err=%v stderr=%s", code, err, dErr.String())
+	}
+	var heldDoc struct {
+		Drained []map[string]any `json:"drained"`
+		Passive []map[string]any `json:"passive"`
+		Count   int              `json:"count"`
+	}
+	if err := json.Unmarshal(dOut.Bytes(), &heldDoc); err != nil {
+		close(pq.release)
+		t.Fatalf("decode in-flight drain: %v (%s)", err, dOut.String())
+	}
+	if heldDoc.Count != 0 || len(heldDoc.Drained) != 0 || len(heldDoc.Passive) != 0 {
+		close(pq.release)
+		t.Fatalf("unauthenticated in-flight messages were exposed before commit: %+v", heldDoc)
+	}
+	var rOut, rErr bytes.Buffer
+	if _, readErr := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", inFlightSpoof.ID, "--json"}, nil, &rOut, &rErr); !errors.Is(readErr, ErrRefused) {
+		close(pq.release)
+		t.Fatalf("in-flight spoof was readable before settle: err=%v out=%s", readErr, rOut.String())
+	}
+	if q := quarantined(t, e, "claude-02"); len(q) != 0 {
+		close(pq.release)
+		t.Fatalf("in-flight notices were prematurely quarantined: %v", q)
+	}
+
+	// Resume Env.post: commits authoritative provenance/<notice_id>.json for
+	// the two AMQ-issued notice IDs, then deletes pending/<token>.json.
+	close(pq.release)
+	res := <-done
+	if res.err != nil || res.code != 0 {
+		t.Fatalf("paused send failed on resume: code=%d err=%v out=%s", res.code, res.err, res.out)
+	}
+	var sentDoc struct {
+		ID       string            `json:"id"`
+		FollowUp *amq.SentReminder `json:"follow_up"`
+		News     *amq.SentReminder `json:"news"`
+	}
+	if err := json.Unmarshal([]byte(res.out), &sentDoc); err != nil || sentDoc.ID != inFlightReqID || sentDoc.FollowUp == nil || sentDoc.News == nil {
+		t.Fatalf("decode send result: %v (%s)", err, res.out)
+	}
+
+	// Next managed drain after settle: the two genuine AMQ-issued notice IDs
+	// are admitted as passive digests, while the in-flight spoof is permanently
+	// quarantined as unverified_sender.
+	dOut.Reset()
+	dErr.Reset()
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &dOut, &dErr); err != nil || code != 0 {
+		t.Fatalf("post-settle drain --for-turn: code=%d err=%v stderr=%s", code, err, dErr.String())
 	}
 	var doc struct {
 		Drained []map[string]any `json:"drained"`
@@ -828,54 +899,84 @@ func TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettl
 		Count   int              `json:"count"`
 	}
 	if err := json.Unmarshal(dOut.Bytes(), &doc); err != nil {
-		close(pq.release)
-		t.Fatalf("decode in-flight drain: %v (%s)", err, dOut.String())
+		t.Fatalf("decode post-settle drain: %v (%s)", err, dOut.String())
 	}
 	if doc.Count != 2 || len(doc.Passive) != 2 || len(doc.Drained) != 0 {
-		close(pq.release)
-		t.Fatalf("in-flight reminders were not admitted: %+v (quarantined=%v)", doc, quarantined(t, e, "claude-02"))
+		t.Fatalf("post-settle reminders not admitted: %+v (quarantined=%v)", doc, quarantined(t, e, "claude-02"))
 	}
-	if q := quarantined(t, e, "claude-02"); len(q) != 0 {
-		close(pq.release)
-		t.Fatalf("in-flight reminders were quarantined: %v", q)
-	}
-
-	// Resume Env.post and verify it settles cleanly.
-	close(pq.release)
-	res := <-done
-	if res.err != nil || res.code != 0 {
-		t.Fatalf("paused send failed on resume: code=%d err=%v out=%s", res.code, res.err, res.out)
-	}
-	var sentDoc struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal([]byte(res.out), &sentDoc); err != nil || sentDoc.ID == "" {
-		t.Fatalf("decode send result: %v (%s)", err, res.out)
-	}
-
-	// Both drained notices remain readable after Env.post settles and removes pending provenance.
+	gotIDs := map[string]bool{}
 	for _, it := range doc.Passive {
-		nid := it["id"].(string)
-		var rOut, rErr bytes.Buffer
-		if rCode, rErr2 := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", nid, "--json"}, nil, &rOut, &rErr); rErr2 != nil || rCode != 0 {
-			t.Fatalf("read settled notice %s: code=%d err=%v stderr=%s", nid, rCode, rErr2, rErr.String())
-		}
+		gotIDs[it["id"].(string)] = true
 	}
+	if !gotIDs[sentDoc.FollowUp.NoticeID] || !gotIDs[sentDoc.News.NoticeID] {
+		t.Fatalf("admitted IDs %v do not match AMQ-issued notice IDs (%s, %s)", gotIDs, sentDoc.FollowUp.NoticeID, sentDoc.News.NoticeID)
+	}
+	if q := quarantined(t, e, "claude-02"); len(q) != 1 || q[inFlightSpoof.ID] != core.ReasonUnverified {
+		t.Fatalf("expected in-flight spoof %s quarantined as %s, got %v", inFlightSpoof.ID, core.ReasonUnverified, q)
+	}
+}
 
-	// Anti-replay: once settled (pending provenance deleted), a forged raw
-	// self-mail pointing at sentDoc.ID must still be quarantined as unverified_sender.
-	spoofCtx := `{"follow_up":{"request_id":"` + sentDoc.ID + `","to":"agy-05"}}`
-	spoof, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-02",
-		"--allow-self", "--labels", "follow-up", "--refs", sentDoc.ID, "--context", spoofCtx, "--subject", "spoof", "--body", "forged")
-	if err != nil {
-		t.Fatalf("raw spoof send: %v", err)
-	}
-	kept, err := e.admit(ctx, recordNamed(t, e, "claude-02"))
-	if err != nil || len(kept) != 0 {
-		t.Fatalf("forged replay after settle was not quarantined: kept=%v err=%v", kept, err)
-	}
-	if q := quarantined(t, e, "claude-02"); len(q) != 1 || q[spoof.ID] != core.ReasonUnverified {
-		t.Fatalf("expected spoof %s quarantined as %s, got %v", spoof.ID, core.ReasonUnverified, q)
+// Fail-closed regression: an orphaned pending provenance record left behind by
+// a crashed sender (dead SenderPID) or an expired grace window never holds an
+// unverified reminder candidate indefinitely; admit fails closed and quarantines it.
+func TestPendingReminderFailsClosedWhenSenderExitsOrGraceExpires(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		senderPID int
+		age       time.Duration
+	}{
+		{name: "dead_pid", senderPID: 999999, age: time.Second},
+		{name: "expired_grace", senderPID: os.Getpid(), age: pendingReminderGrace + time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := routeWorld(t)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			e.Now = func() time.Time { return now }
+
+			p2 := recordNamed(t, e, "claude-02")
+			fromEP, err := e.gatewayEndpoint(p2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nEP, err := e.endpointOf("agy-05")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok := "orphaned-token-" + tc.name
+			if err := e.Store.PendProvenance(store.Provenance{
+				Token:       tok,
+				Op:          core.OpSend,
+				HasFollowUp: true,
+				SenderPID:   tc.senderPID,
+				From:        fromEP,
+				To:          []core.Endpoint{nEP},
+				At:          now.Add(-tc.age),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Plant matching parent in outbox/sent and candidate in inbox/new.
+			ctxJSON, _ := withToken(nil, tok)
+			sent, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "agy-05",
+				"--subject", "orphaned", "--body", "b", "--follow-up", "1ms", "--context", string(ctxJSON))
+			if err != nil {
+				t.Fatal(err)
+			}
+			candCtx := `{"follow_up":{"request_id":"` + sent.ID + `","to":"agy-05"}}`
+			cand, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-02",
+				"--allow-self", "--labels", "follow-up", "--refs", sent.ID, "--context", candCtx, "--subject", "cand", "--body", "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			kept, err := e.admit(ctx, p2)
+			if err != nil || len(kept) != 0 {
+				t.Fatalf("%s: expected fail-closed empty kept, got kept=%v err=%v", tc.name, kept, err)
+			}
+			if q := quarantined(t, e, "claude-02"); len(q) != 1 || q[cand.ID] != core.ReasonUnverified {
+				t.Fatalf("%s: expected candidate %s quarantined as %s, got %v", tc.name, cand.ID, core.ReasonUnverified, q)
+			}
+		})
 	}
 }
 

@@ -127,6 +127,7 @@ type Provenance struct {
 	Hub              core.HubKey     `json:"hub,omitempty"`
 	HasFollowUp      bool            `json:"has_follow_up,omitempty"`
 	HasNewsWithin    bool            `json:"has_news_within,omitempty"`
+	SenderPID        int             `json:"sender_pid,omitempty"`
 	From             core.Endpoint   `json:"from"`
 	To               []core.Endpoint `json:"to"`
 	At               time.Time       `json:"at"`

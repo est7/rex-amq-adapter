@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -74,23 +76,6 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 	if err != nil {
 		return core.Decision{}, core.Endpoint{}, err
 	}
-	if !ok {
-		if rp, rok, rerr := e.reconcilePendingReminder(reader, h); rerr != nil {
-			return core.Decision{}, core.Endpoint{}, rerr
-		} else if rok {
-			p, ok = rp, true
-		} else {
-			// Linearize with Env.post committing provenance/<notice_id>.json
-			// before deleting provenance/pending/<token>.json: if the pending
-			// send finished between our two reads, the committed notice
-			// provenance is already on disk now.
-			if p2, ok2, err2 := e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To); err2 != nil {
-				return core.Decision{}, core.Endpoint{}, err2
-			} else if ok2 {
-				p, ok = p2, true
-			}
-		}
-	}
 	from, op := p.From, p.Operation(reader.Handle)
 	if !ok {
 		if from, err = e.endpointOf(core.Handle(h.From)); err != nil {
@@ -105,64 +90,76 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 	return core.CanExchange(from, reader, op, links), from, nil
 }
 
+// pendingReminderGrace bounds how long admit defers quarantining an unverified
+// reminder-shaped candidate while its live parent Env.post call has not yet
+// returned to commit authoritative notice_id provenance. Once the sender PID
+// exits or the grace window elapses, admit fails closed and quarantines it.
+const pendingReminderGrace = 3 * time.Minute
+
 type followUpNoticeContext struct {
 	RequestID string `json:"request_id"`
 	To        string `json:"to"`
 }
 
-// reconcilePendingReminder vouches for a native AMQ follow-up or no-news
-// reminder notice promoted while its parent Env.post call is still in flight
-// (or crashed before CommitProvenance removed provenance/pending/<token>.json).
-// It verifies that the parent request on disk carries an active pending
-// adapter token whose armed timer type matches the notice, returning the
-// parent send's placed sender endpoint so role and generation fences still hold.
-func (e Env) reconcilePendingReminder(reader core.Endpoint, h amq.Header) (store.Provenance, bool, error) {
+// pendingReminderInFlight reports whether h matches an actively in-flight
+// parent send (live SenderPID within pendingReminderGrace, same placement,
+// matching pending token and armed timer type) whose authoritative notice_id
+// provenance has not been committed yet. It NEVER grants provenance or exposes
+// h: admit uses it only to avoid prematurely quarantining a notice promoted
+// before Queue.Post returned. Once Env.post commits provenance/<notice_id>.json
+// and removes pending/<token>.json, the genuine notice authenticates by its
+// exact AMQ-issued notice_id while any forged candidate fails closed.
+func (e Env) pendingReminderInFlight(reader core.Endpoint, h amq.Header) bool {
 	if h.From == "" || h.From != string(reader.Handle) || !slices.Equal(h.To, []string{h.From}) {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	if !slices.Contains(h.Labels, "follow-up") {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	var fu followUpNoticeContext
 	if !h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	reqHdr, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
 	if !found || reqHdr.ID != fu.RequestID || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{fu.To}) {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	isNoNews := slices.Contains(h.Labels, "no-news")
 	if isNoNews {
 		if reqHdr.NewsBy == nil {
-			return store.Provenance{}, false, nil
+			return false
 		}
 	} else if reqHdr.ReplyBy == nil {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	var reqAC adapterContext
 	if !reqHdr.ContextOf(store.ProvenanceContextKey, &reqAC) || reqAC.Token == "" {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	reqProv, ok, err := e.Store.PendingProvenanceOf(reqAC.Token, core.Handle(reqHdr.From), reqHdr.To)
 	if err != nil || !ok {
-		return store.Provenance{}, false, err
+		return false
 	}
-	if reqProv.From.Handle != reader.Handle {
-		return store.Provenance{}, false, nil
+	if reqProv.From.Handle != reader.Handle ||
+		reqProv.From.Server != reader.Server ||
+		reqProv.From.SessionID != reader.SessionID ||
+		reqProv.From.Generation != reader.Generation {
+		return false
 	}
 	if isNoNews && !reqProv.HasNewsWithin {
-		return store.Provenance{}, false, nil
+		return false
 	}
 	if !isNoNews && !reqProv.HasFollowUp {
-		return store.Provenance{}, false, nil
+		return false
 	}
-	return store.Provenance{
-		ID:   h.ID,
-		Op:   core.OpSend,
-		From: reqProv.From,
-		To:   []core.Endpoint{reqProv.From},
-		At:   reqProv.At,
-	}, true, nil
+	if reqProv.SenderPID <= 0 || processGone(reqProv.SenderPID) {
+		return false
+	}
+	now := e.Now().UTC()
+	if now.Sub(reqProv.At) >= pendingReminderGrace || reqProv.At.After(now.Add(time.Minute)) {
+		return false
+	}
+	return true
 }
 
 func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID string) (amq.Header, bool) {
@@ -222,6 +219,12 @@ func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
 		}
 		if d.Allow {
 			kept = append(kept, id)
+			continue
+		}
+		if d.Reason == core.ReasonUnverified && e.pendingReminderInFlight(reader, hdr) {
+			// Parent Env.post is still live and has not yet committed
+			// authoritative notice_id provenance: leave unread and unexposed
+			// instead of admitting an unauthenticated ID or quarantining early.
 			continue
 		}
 		quarantined, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
@@ -435,7 +438,8 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID,
 		System: o.Op.System, Hub: o.Op.Hub,
 		HasFollowUp: o.HasFollowUp, HasNewsWithin: o.HasNewsWithin,
-		From: from, At: e.Now().UTC(),
+		SenderPID: os.Getpid(),
+		From:      from, At: e.Now().UTC(),
 	}
 	if p.To, err = e.checkedRecipients(from, to, o, links); err != nil {
 		return amq.Sent{}, nil, err
