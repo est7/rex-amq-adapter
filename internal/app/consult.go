@@ -616,10 +616,13 @@ var signalProcess = func(pid int, sig syscall.Signal) error { return syscall.Kil
 // start time that cannot be read is no proof. A process that does not exit,
 // or whose end cannot be proven, is reported and nothing is departed.
 //
-// Rex has no call that ends a block's program conditioned on both its
-// placement and its process, so a move in the instant between the last
-// placement read and the signal cannot be excluded; it is that one window,
-// with no Rex round trip in it.
+// Best effort, by decision (est9, req-owl29-impl-1, review S2-1): Rex has
+// no call that ends a block's program conditioned on both its placement and
+// its process, so these checks are the strongest available. What remains is
+// the instant between the last placement read and kill(2), with no Rex round
+// trip in it: a move or a split landing there still ends the consult (only
+// its own process, so in its new tab, and a split beside it survives), and a
+// pid reused in that instant cannot be excluded (darwin has no pidfd).
 func (e Env) endConsultProcess(ctx context.Context, rcpt store.ConsultReceipt) (pane, note string, err error) {
 	if signalChecksHook != nil {
 		signalChecksHook()

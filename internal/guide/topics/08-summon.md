@@ -107,6 +107,9 @@ rex-amq-adapter consult close <block> [--force]
   several, 5 with their ids (`--session` picks one).
 - The consultant mails only personal agents of its Hub: its summary goes to
   the one that opened it, and any of them can ask it by handle.
-- `close` takes the block `open` or `list` names. A busy consultant exits 5
-  unless the user says `--force`; a moved block or another program in it
-  exits 5 even then. Closing the tab or quitting the harness ends it too.
+- `close` takes the block `open` or `list` names and ends the consultant's own
+  process, so only its tab goes. A busy consultant exits 5 unless the user
+  says `--force`; a moved block, a split beside it, or another program in it
+  exits 5 even then (checked right before; best effort, since Rex cannot make
+  the check and the close one step). Closing the tab or quitting the harness
+  ends it too.
