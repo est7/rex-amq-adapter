@@ -21,10 +21,10 @@ implementation.
 
 ## Coverage and sync commit
 
-- **Sync commit**: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+- **Sync commit**: `7892076d0a50b84f85256fce0d2239b8d5d355ce`
 - **Check drift since last sync**:
   ```bash
-  git diff 6fd93284d3c8cb9ad16b073f4aa72487fea4eaea..HEAD -- \
+  git diff 7892076d0a50b84f85256fce0d2239b8d5d355ce..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -107,9 +107,9 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
 
-## Status at sync commit `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+## Status at sync commit `7892076d0a50b84f85256fce0d2239b8d5d355ce`
 
-All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` modified only `Env.link` at `internal/app/gateway.go:529-564` outside the quarantine/adopt/summon surface (leaving all `gateway.go:46-299` line anchors unchanged). See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `7892076d0a50b84f85256fce0d2239b8d5d355ce` added reminder-notice provenance persistence in `Env.post` (`commitReminderProvenance`, leaving `gatewayEndpoint`/`judge`/`admit`/`quarantineFenced`/`placedAsRead` and `core.CanExchange` unchanged). See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
 ## Bounds, assumptions, and out of scope
 

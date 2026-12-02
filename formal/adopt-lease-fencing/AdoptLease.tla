@@ -3,7 +3,7 @@
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
 (* (Probe / Commit / Reconcile) in rex-amq-adapter.                        *)
 (*                                                                         *)
-(* Sync commit: 6fd93284d3c8cb9ad16b073f4aa72487fea4eaea                   *)
+(* Sync commit: 7892076d0a50b84f85256fce0d2239b8d5d355ce                   *)
 (* Covered Go files:                                                       *)
 (*   - internal/store/identity.go (PutIdentity, AcquireLease,              *)
 (*     FinishAdoption, ReleaseLease, Moved, ForgetIdentity, Fence.moved)   *)

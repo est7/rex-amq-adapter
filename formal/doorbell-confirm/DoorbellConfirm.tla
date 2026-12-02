@@ -3,7 +3,7 @@
  * Formal TLA+ model of rex-amq-adapter's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: f431e7bf9eb7ffc067b0c5c254eeb621385ccf79
+ * Sync commit: 7892076d0a50b84f85256fce0d2239b8d5d355ce
  *
  * Covered Go implementation:
  *   - internal/core/inject.go     (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)

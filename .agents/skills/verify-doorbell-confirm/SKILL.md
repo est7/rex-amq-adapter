@@ -22,7 +22,7 @@ This project-local verification skill pairs two complementary checks:
 
 ## Coverage & Sync Metadata
 
-- **Sync commit**: `f431e7bf9eb7ffc067b0c5c254eeb621385ccf79`
+- **Sync commit**: `7892076d0a50b84f85256fce0d2239b8d5d355ce`
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`)
@@ -50,7 +50,7 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only f431e7bf9eb7ffc067b0c5c254eeb621385ccf79..HEAD -- \
+git diff --name-only 7892076d0a50b84f85256fce0d2239b8d5d355ce..HEAD -- \
   internal/core/inject.go \
   internal/app/inject.go \
   internal/store/turn.go \

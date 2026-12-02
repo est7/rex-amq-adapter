@@ -15,7 +15,7 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `57a333636113fb916676e5f9f9ed4dd848afae41`
+- **Sync commit:** `7892076d0a50b84f85256fce0d2239b8d5d355ce`
 - **Covered files and functions:**
   - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
   - `internal/app/hubinbox.go`: `narratorOpKey`, `keepNarratorMail`, `narratorRetry`, `noteNarratorAttempt`, `clearNarratorAttempt`, `noteNarratorDelivery`, `findDeliveredByToken`, `hubInbox`
@@ -26,7 +26,7 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat 57a333636113fb916676e5f9f9ed4dd848afae41..HEAD -- \
+git diff --stat 7892076d0a50b84f85256fce0d2239b8d5d355ce..HEAD -- \
   internal/store/hubinbox.go internal/app/hubinbox.go internal/app/hubsend.go \
   internal/app/route.go internal/app/managed.go internal/app/gateway.go \
   internal/app/lifecycle.go internal/app/adopt.go internal/core/hub.go
@@ -68,9 +68,9 @@ Use the `/statechart` skill to read every TLC result and render plain-English di
 - On a failure, load `/statechart` on the failing spec with its `.cfg` and `.view.mjs` (`formal/hub-inbox/HubInboxRelay.view.mjs` or `formal/hub-inbox/PersonalFailover.view.mjs`) into a scratch directory outside the repo to get the shortest counterexample path in plain words.
 - On a pass, load `/statechart` on `HubInboxRelay.tla` (`HubInboxRelay.cfg`, `HubInboxRelayOperator.cfg`, or `HubInboxRelayOperatorSidecarFault.cfg`) with `HubInboxRelay.view.mjs` to inspect the full statechart.
 
-## Verification Status at Sync Commit `57a33363`
+## Verification Status at Sync Commit `7892076d`
 
-All five configurations pass cleanly at `57a333636113fb916676e5f9f9ed4dd848afae41`. Historical findings **F1**, **F2a**, and **F2b** (discovered on `f7382c15`) are resolved in Go with `-race` regression tests and recorded in `formal/hub-inbox/FINDINGS.md`.
+All five configurations pass cleanly at `7892076d0a50b84f85256fce0d2239b8d5d355ce`. Historical findings **F1**, **F2a**, and **F2b** (discovered on `f7382c15`) are resolved in Go with `-race` regression tests and recorded in `formal/hub-inbox/FINDINGS.md`.
 
 Do not weaken any property or model to make `./formal/hub-inbox/check.sh` pass. Fix the underlying Go code if a property breaks, update the matching model action to reflect the fixed Go step, confirm `./formal/hub-inbox/check.sh` passes, and advance the sync commit.
 

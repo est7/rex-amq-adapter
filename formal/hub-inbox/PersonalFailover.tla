@@ -4,7 +4,7 @@
  * post-append gateway checks, and personal-agent departure / adoption failover
  * in rex-amq-adapter.
  *
- * Sync commit: 7f1a99d94224f9fbe102ed1ece5491334226d271
+ * Sync commit: 7892076d0a50b84f85256fce0d2239b8d5d355ce
  *
  * Covered source files and functions:
  *   - internal/app/route.go:
