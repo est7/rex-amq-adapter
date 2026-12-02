@@ -14,6 +14,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/crew"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
@@ -1067,5 +1068,23 @@ func TestConsultCloseNeedsProofOfExit(t *testing.T) {
 	}
 	if recordNamed(t, e, c1.Handle).Live() {
 		t.Fatal("the consultant outlived its process")
+	}
+}
+
+// A consultant's start notice carries its role prompt (roles/consultant.md):
+// read-only, no mail on intermediate turns, the summary to its opener.
+func TestConsultantIsBriefedByItsRolePrompt(t *testing.T) {
+	e, term, _, personal := consultWorld(t)
+	e.Crews = func(string) crew.Library { return crew.Load("") }
+	res := openConsult(t, e, personal, "brief")
+	c, _ := startConsult(t, &e, term, res, "cb")
+	b := e.briefingIn(context.Background(), c, c.Role, e.sessionCrew(c.SessionID, c.Role))
+	for _, want := range []string{"You are a consultant", "Never mail on an intermediate turn", "mail send --to <opener> --kind status", "mail reply --id"} {
+		if !strings.Contains(b.RolePrompt, want) {
+			t.Errorf("the consultant's role prompt lacks %q:\n%s", want, b.RolePrompt)
+		}
+	}
+	if b.Crew != "" {
+		t.Errorf("a consultant was briefed with crew %q", b.Crew)
 	}
 }

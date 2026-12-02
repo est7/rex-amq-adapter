@@ -240,7 +240,7 @@ conventions, shared by every agent of the session, in any tab:
 | roles `implementer`, `reviewer`, `qa`, `architect`, `writer`, `editor` | work in any session |
 | role `orchestrator` | owns a goal and coordinates the agents that work on it (below) |
 | role `personal` | in a Hub's Rex session, starts the user's Epics (an orchestrator and a narrator each) and consults, talks to Epics through the narrator it links, and hands work to its Hub's other personal agents (below) |
-| role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; it mails only its Hub's personal agents (below) |
+| role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; its prompt (`roles/consultant.md`) keeps it in the pane until the user concludes, then it mails one summary to its opener; it mails only its Hub's personal agents (below) |
 | crew `pair` | implementer builds, reviewer critiques the working-tree diff (or a Slice branch the brief names), until clean, in the review tiers below |
 | crew `ship` | `pair`, then QA runs the reviewed candidate and reports a verdict with evidence |
 | crew `dev` | an architect decomposes the goal into tasks for an implementer and reviewer |

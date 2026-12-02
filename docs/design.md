@@ -2153,7 +2153,10 @@ ancestry, against a receipt that is open, bound to the hook's very block,
 window, session, and server, and of its harness; a `consultant` label, a join,
 or a forged `REX_AMQ_CONSULT` is refused (`personal_session_pure`), and a
 consult's hook never becomes personal. The receipt then names its handle,
-once.
+once. Its briefing is `roles/consultant.md`: read-only and interactive, no
+mail on intermediate turns, one actionable summary to its opener on a
+confirmed conclusion, replies by `mail reply`, a pending or failed send
+reported as such; its launch brief names the opener.
 
 In the gateway the consultant rule comes before every generic allow: only a
 verified ordinary send or reply between a placed consultant and a placed

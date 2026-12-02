@@ -238,7 +238,7 @@ func TestCrewListListsCrewsAndRolesWithTheirPurpose(t *testing.T) {
 	for _, r := range got.Roles {
 		roles[r.Name] = r.Purpose
 	}
-	if !strings.HasPrefix(roles["orchestrator"], "You are the orchestrator") || roles["personal"] == "" || len(got.Roles) != 9 {
+	if !strings.HasPrefix(roles["orchestrator"], "You are the orchestrator") || roles["personal"] == "" || !strings.HasPrefix(roles["consultant"], "You are a consultant") || len(got.Roles) != 10 {
 		t.Errorf("roles: %+v", got.Roles)
 	}
 	r := invoke(t, "", "crew", "list", "--text")
