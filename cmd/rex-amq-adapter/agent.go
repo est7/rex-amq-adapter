@@ -396,6 +396,12 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		if err != nil {
 			res.Warnings, res.Incomplete = append(res.Warnings, "roster: "+err.Error()), true
 		}
+		// Bound read/sent history without touching unread mail or open obligations.
+		hrep, err := env.CleanupHistory(ctx)
+		data["history"] = hrep
+		if err != nil {
+			res.Warnings, res.Incomplete = append(res.Warnings, "history: "+err.Error()), true
+		}
 		return res, nil
 	}
 	if err != nil {

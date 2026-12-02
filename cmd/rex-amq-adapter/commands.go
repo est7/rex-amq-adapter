@@ -165,9 +165,9 @@ func commands() []*cli.Command {
 			Run:        agentRetire,
 		},
 		{
-			Path: path("agent", "collect"), Summary: "reconcile records with Rex and bring back dead wakers (this session in Rex, every record outside)",
+			Path: path("agent", "collect"), Summary: "reconcile records with Rex and bring back dead wakers (this session in Rex; every record, roster sweep, and bounded history cleanup outside)",
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:   "{scope, session_id}; a record that failed is a warning (meta.complete=false)",
+			Result:   "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false)",
 			Examples: []string{"rex-amq-adapter agent collect", "rex-amq-adapter agent collect --dry-run"},
 			Run:      agentCollect,
 		},

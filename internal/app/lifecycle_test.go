@@ -67,11 +67,12 @@ func unwrapQueue(q Queue) Queue {
 // both the default fake and REX_AMQ_REAL=1.
 type hookQueue struct {
 	Queue
-	beforeEnsureMailbox func(root, handle string) error
-	beforeRemoveMailbox func(root, handle string) error
-	beforeRetireHandle  func(root, handle string) error
-	afterRetireHandle   func(root, handle string) error
-	beforePost          func(verb string, args []string) error
+	beforeEnsureMailbox  func(root, handle string) error
+	beforeRemoveMailbox  func(root, handle string) error
+	beforeCleanupHistory func(root string, olderThan time.Duration, maxSize string) error
+	beforeRetireHandle   func(root, handle string) error
+	afterRetireHandle    func(root, handle string) error
+	beforePost           func(verb string, args []string) error
 }
 
 func (h hookQueue) unwrapQueue() Queue { return h.Queue }
@@ -92,6 +93,15 @@ func (h hookQueue) RemoveMailbox(ctx context.Context, root, handle string) (amq.
 		}
 	}
 	return h.Queue.RemoveMailbox(ctx, root, handle)
+}
+
+func (h hookQueue) CleanupHistory(ctx context.Context, root string, olderThan time.Duration, maxSize string) (amq.HistoryCleanup, error) {
+	if h.beforeCleanupHistory != nil {
+		if err := h.beforeCleanupHistory(root, olderThan, maxSize); err != nil {
+			return amq.HistoryCleanup{}, err
+		}
+	}
+	return h.Queue.CleanupHistory(ctx, root, olderThan, maxSize)
 }
 
 func (h hookQueue) RetireHandle(ctx context.Context, root, handle string) (bool, error) {

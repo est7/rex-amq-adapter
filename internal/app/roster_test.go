@@ -301,3 +301,118 @@ func TestMailboxesOutsideTheRosterAreSeenAndKept(t *testing.T) {
 		t.Errorf("the sweep did not find and keep the unlisted mailbox holding mail: %+v", rep)
 	}
 }
+
+// CleanupHistory runs outside the lifecycle lock.
+func TestCleanupHistoryCallsNoAmqUnderTheLifecycleLock(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
+	w := watchLocks(&e)
+	if _, err := e.CleanupHistory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertNoCallsUnderLock(t, w, "history cleanup")
+}
+
+// CleanupHistory removes old read history while leaving unread mail untouched,
+// under both amq.Fake and REX_AMQ_REAL=1.
+func TestCleanupHistoryPreservesUnreadAndRemovesOldHistory(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
+	ctx := context.Background()
+	for _, h := range []string{"codex-01", "codex-02"} {
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldReadID := "2020-01-01T00-00-00.000Z_pid1_aaaa0001"
+	oldUnreadID := "2020-01-01T00-00-01.000Z_pid1_aaaa0002"
+	msg := func(id, body string) []byte {
+		return []byte("---json\n{\"schema\":1,\"id\":\"" + id + "\",\"from\":\"codex-01\",\"to\":[\"codex-02\"],\"thread\":\"p2p/codex-01__codex-02\",\"subject\":\"s\",\"created\":\"2020-01-01T00:00:00Z\",\"kind\":\"status\"}\n---\n" + body + "\n")
+	}
+	oldReadPath := filepath.Join(e.Paths.Root(), "agents", "codex-02", "inbox", "cur", oldReadID+".md")
+	oldUnreadPath := filepath.Join(e.Paths.Root(), "agents", "codex-02", "inbox", "new", oldUnreadID+".md")
+	if err := os.WriteFile(oldReadPath, msg(oldReadID, "old read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldUnreadPath, msg(oldUnreadID, "old unread"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{oldReadPath, oldUnreadPath} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := e.CleanupHistory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Removed != 1 {
+		t.Fatalf("CleanupHistory removed %d, want 1 (%+v)", rep.Removed, rep)
+	}
+	if _, err := os.Stat(oldReadPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("old read message survived CleanupHistory: err=%v", err)
+	}
+	if _, err := os.Stat(oldUnreadPath); err != nil {
+		t.Fatalf("old unread message was removed by CleanupHistory: %v", err)
+	}
+}
+
+// sweepIfDue throttles history cleanup to at most once per historyCleanupEvery,
+// and retries on the next roster sweep tick when a cleanup attempt fails.
+func TestSweepIfDueHistoryCleanupCadenceAndRetry(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
+	var calls int
+	var failNext bool
+	plain := e.AMQ
+	e.AMQ = hookQueue{
+		Queue: plain,
+		beforeCleanupHistory: func(_ string, olderThan time.Duration, maxSize string) error {
+			calls++
+			if olderThan != historyOlderThan || maxSize != historyMaxSize {
+				t.Errorf("unexpected bounds: olderThan=%s maxSize=%q", olderThan, maxSize)
+			}
+			if failNext {
+				failNext = false
+				return errors.New("transient cleanup failure")
+			}
+			return nil
+		},
+	}
+
+	// First sweep fails history cleanup -> stamp must not be written.
+	failNext = true
+	e.sweepIfDue(context.Background())
+	if calls != 1 {
+		t.Fatalf("first sweep calls=%d, want 1", calls)
+	}
+
+	// Within rosterSweepEvery: neither roster nor history runs.
+	e.sweepIfDue(context.Background())
+	if calls != 1 {
+		t.Fatalf("within roster interval calls=%d, want 1", calls)
+	}
+
+	// Next roster tick (past rosterSweepEvery, still within historyCleanupEvery):
+	// retries history cleanup because the first attempt failed, and succeeds.
+	nextRoster := e
+	nextRoster.Now = func() time.Time { return time.Now().Add(rosterSweepEvery + time.Minute) }
+	nextRoster.sweepIfDue(context.Background())
+	if calls != 2 {
+		t.Fatalf("retry on next roster tick calls=%d, want 2", calls)
+	}
+
+	// Another roster tick still within historyCleanupEvery: history cleanup is skipped.
+	midTick := e
+	midTick.Now = func() time.Time { return time.Now().Add(2*rosterSweepEvery + time.Minute) }
+	midTick.sweepIfDue(context.Background())
+	if calls != 2 {
+		t.Fatalf("within historyCleanupEvery calls=%d, want 2", calls)
+	}
+
+	// Past historyCleanupEvery: history cleanup runs again.
+	later := e
+	later.Now = func() time.Time { return time.Now().Add(historyCleanupEvery + time.Minute) }
+	later.sweepIfDue(context.Background())
+	if calls != 3 {
+		t.Fatalf("after historyCleanupEvery calls=%d, want 3", calls)
+	}
+}

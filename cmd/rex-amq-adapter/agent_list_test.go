@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -546,5 +547,75 @@ func TestAgentCollectReportsAnUnusableLifecycleLock(t *testing.T) {
 	got := strings.Fields(out)
 	if code != 0 || !slices.Contains(got, "pi-mate") || !slices.Contains(got, "pi-other") || slices.Contains(got, "pi-other-server") {
 		t.Fatalf("listing is not this session's: %d %s\n%s", code, errout, out)
+	}
+}
+
+func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		if os.Getenv("REX_AMQ_REAL") == "1" {
+			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	dir := t.TempDir()
+	clearHarnessSessions(t)
+	rexBin := filepath.Join(dir, "rex")
+	if err := os.WriteFile(rexBin, []byte("#!/bin/sh\necho '{}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_REX", rexBin)
+	t.Setenv("REX_AMQ_AMQ", bin)
+	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("REX_SERVER", "")
+	t.Setenv("REX_SESSION", "")
+	t.Setenv("REX_BLOCK", "")
+
+	root := store.Paths{Home: dir}.Root()
+	if err := amq.EnsureMailbox(t.Context(), bin, root, "codex-01"); err != nil {
+		t.Fatal(err)
+	}
+	if err := amq.EnsureMailbox(t.Context(), bin, root, "claude-02"); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldReadID := "2020-01-01T00-00-00.000Z_pid1_cccc0001"
+	oldUnreadID := "2020-01-01T00-00-01.000Z_pid1_cccc0002"
+	msg := func(id, body string) []byte {
+		return []byte("---json\n{\"schema\":1,\"id\":\"" + id + "\",\"from\":\"codex-01\",\"to\":[\"claude-02\"],\"thread\":\"p2p/claude-02__codex-01\",\"subject\":\"s\",\"created\":\"2020-01-01T00:00:00Z\",\"kind\":\"status\"}\n---\n" + body + "\n")
+	}
+	oldReadPath := filepath.Join(root, "agents", "claude-02", "inbox", "cur", oldReadID+".md")
+	oldUnreadPath := filepath.Join(root, "agents", "claude-02", "inbox", "new", oldUnreadID+".md")
+	if err := os.WriteFile(oldReadPath, msg(oldReadID, "old read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldUnreadPath, msg(oldUnreadID, "old unread"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{oldReadPath, oldUnreadPath} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, env := machine(t, "agent", "collect")
+	if code != 0 || len(env.Warnings) != 0 {
+		t.Fatalf("agent collect outside Rex: code=%d warnings=%v err=%+v", code, env.Warnings, env.Error)
+	}
+	var data struct {
+		Scope   string             `json:"scope"`
+		History amq.HistoryCleanup `json:"history"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("decode collect data: %v (%s)", err, env.Data)
+	}
+	if data.Scope != "all" || data.History.Removed != 1 {
+		t.Fatalf("collect history result: %+v", data)
+	}
+	if _, err := os.Stat(oldReadPath); !os.IsNotExist(err) {
+		t.Fatalf("old read history survived collect: %v", err)
+	}
+	if _, err := os.Stat(oldUnreadPath); err != nil {
+		t.Fatalf("old unread mail was removed by collect: %v", err)
 	}
 }
