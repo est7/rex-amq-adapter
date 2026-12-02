@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,11 +11,14 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/store"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -605,6 +609,7 @@ func (m managed) drain(ctx context.Context, args []string) (int, error) {
 	fs := newMailFlags("drain", m.stdout)
 	limit := fs.Int("limit", 20, "Max messages; 0 means no limit")
 	withBody := fs.Bool("include-body", false, "Include message bodies")
+	forTurn := fs.Bool("for-turn", false, "Receive for an agent turn: urgent, then other wake-eligible (full body), then passive digest, plus remaining counts")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if help, err := parseMailFlags(fs, args); help || err != nil {
 		if help {
@@ -625,6 +630,14 @@ func (m managed) drain(ctx context.Context, args []string) (int, error) {
 		return 1, err
 	}
 	afterAdmit()
+	if *forTurn {
+		ordered := m.orderForTurn(kept)
+		drained, passive, rem, code, err := m.consumeForTurn(ctx, ordered, *limit)
+		if perr := m.printDrainedForTurn(drained, passive, rem, *asJSON); err == nil {
+			err = perr
+		}
+		return code, err
+	}
 	// A read that fails part way leaves the messages before it drained
 	// (moved to inbox/cur, receipted): they are reported before the error,
 	// as amq drain reports a batch it committed.
@@ -633,6 +646,246 @@ func (m managed) drain(ctx context.Context, args []string) (int, error) {
 		err = perr
 	}
 	return code, err
+}
+
+// DrainRemaining counts admitted messages still unread after a --for-turn drain.
+type DrainRemaining struct {
+	Urgent   int `json:"urgent"`
+	Eligible int `json:"eligible"`
+	Passive  int `json:"passive"`
+}
+
+type turnTier int
+
+const (
+	tierUrgent turnTier = iota
+	tierWake
+	tierPassive
+)
+
+type queuedMail struct {
+	id   string
+	tier turnTier
+}
+
+const passivePreviewMaxRunes = 160
+
+// orderForTurn classifies the admitted ids into urgent -> other wake-eligible
+// -> passive, preserving chronological (message-id) order within each tier.
+func (m managed) orderForTurn(kept []string) []queuedMail {
+	ordered := make([]queuedMail, 0, len(kept))
+	for _, id := range kept {
+		h, err := amq.ReadHeader(m.root, m.me(), amq.BoxUnread, id)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		tier := tierWake
+		if err == nil {
+			switch {
+			case h.Priority == "urgent":
+				tier = tierUrgent
+			case h.Passive():
+				tier = tierPassive
+			}
+		}
+		ordered = append(ordered, queuedMail{id: id, tier: tier})
+	}
+	slices.SortStableFunc(ordered, func(a, b queuedMail) int {
+		return cmp.Compare(a.tier, b.tier)
+	})
+	return ordered
+}
+
+// consumeForTurn reads up to limit messages (0 = no limit) from ordered in
+// tier order via amq read (moving each to inbox/cur and emitting its drained
+// receipt), splitting wake-eligible full bodies from compact <=160-char
+// passive digests and counting admitted messages left unread.
+func (m managed) consumeForTurn(ctx context.Context, ordered []queuedMail, limit int) (drained, passive []map[string]any, rem DrainRemaining, code int, err error) {
+	drained = []map[string]any{}
+	passive = []map[string]any{}
+	claimed := 0
+	nextIdx := 0
+	for i, q := range ordered {
+		if limit > 0 && claimed >= limit {
+			break
+		}
+		nextIdx = i + 1
+		if _, statErr := os.Stat(filepath.Join(amq.Inbox(m.root, m.me()), q.id+".md")); statErr != nil {
+			continue
+		}
+		var out, errb bytes.Buffer
+		c, runErr := m.e.AMQ.Run(ctx, nil, &out, &errb, "read", "--root", m.root, "--me", m.me(), "--id", q.id, "--json")
+		if runErr != nil {
+			return drained, passive, m.countRemaining(ordered[i:]), 1, runErr
+		}
+		if c == 3 {
+			continue // gone since
+		}
+		if c != 0 {
+			_, _ = m.stderr.Write(errb.Bytes())
+			return drained, passive, m.countRemaining(ordered[i:]), c, fmt.Errorf("read %s", q.id)
+		}
+		var msg struct {
+			Body   string         `json:"body"`
+			Header map[string]any `json:"header"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &msg); err != nil || msg.Header == nil {
+			return drained, passive, m.countRemaining(ordered[i+1:]), 1, fmt.Errorf("decode amq read of %s: %q", q.id, out.Bytes())
+		}
+		claimed++
+		notify, _ := msg.Header["notify"].(string)
+		prio, _ := msg.Header["priority"].(string)
+		if notify == "passive" && prio != "urgent" {
+			passive = append(passive, passiveDigest(msg.Header, msg.Body))
+			continue
+		}
+		item := msg.Header
+		delete(item, "schema")
+		item["body"] = msg.Body
+		item["moved_to_cur"] = true
+		drained = append(drained, item)
+	}
+	return drained, passive, m.countRemaining(ordered[nextIdx:]), 0, nil
+}
+
+func (m managed) countRemaining(rest []queuedMail) DrainRemaining {
+	var rem DrainRemaining
+	inbox := amq.Inbox(m.root, m.me())
+	for _, q := range rest {
+		if _, err := os.Stat(filepath.Join(inbox, q.id+".md")); err != nil {
+			continue
+		}
+		switch q.tier {
+		case tierUrgent:
+			rem.Urgent++
+		case tierPassive:
+			rem.Passive++
+		default:
+			rem.Eligible++
+		}
+	}
+	return rem
+}
+
+func passiveDigest(header map[string]any, body string) map[string]any {
+	str := func(k string) string {
+		s, _ := header[k].(string)
+		return s
+	}
+	id := str("id")
+	preview, truncated := passivePreview(body, passivePreviewMaxRunes)
+	digest := map[string]any{
+		"id":        id,
+		"from":      str("from"),
+		"thread":    str("thread"),
+		"subject":   str("subject"),
+		"preview":   preview,
+		"truncated": truncated,
+		"read":      "rex-amq-adapter mail read --id " + id,
+	}
+	if k := str("kind"); k != "" {
+		digest["kind"] = k
+	}
+	if p := str("priority"); p != "" {
+		digest["priority"] = p
+	}
+	return digest
+}
+
+var passiveAnsiRe = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])`)
+
+// passivePreview collapses body to a single clean line of at most maxRunes
+// runes (including a trailing ellipsis when truncated), stripping ANSI escapes,
+// control characters, bidi overrides, and zero-width characters.
+func passivePreview(s string, maxRunes int) (string, bool) {
+	if maxRunes <= 0 {
+		return "", false
+	}
+	s = strings.ToValidUTF8(s, "")
+	s = passiveAnsiRe.ReplaceAllString(s, "")
+	clean := make([]rune, 0, min(len(s), maxRunes+1))
+	space := false
+	for _, r := range s {
+		if isStripRune(r) || unicode.IsSpace(r) {
+			if unicode.IsSpace(r) && len(clean) > 0 {
+				space = true
+			}
+			continue
+		}
+		if space {
+			clean = append(clean, ' ')
+			space = false
+			if len(clean) > maxRunes {
+				break
+			}
+		}
+		clean = append(clean, r)
+		if len(clean) > maxRunes {
+			break
+		}
+	}
+	if len(clean) <= maxRunes {
+		return string(clean), false
+	}
+	if maxRunes == 1 {
+		return "…", true
+	}
+	return string(clean[:maxRunes-1]) + "…", true
+}
+
+func isStripRune(r rune) bool {
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		return true
+	}
+	if (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c {
+		return true
+	}
+	return r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfeff
+}
+
+func (m managed) printDrainedForTurn(drained, passive []map[string]any, rem DrainRemaining, asJSON bool) error {
+	total := len(drained) + len(passive)
+	if asJSON {
+		b, err := json.MarshalIndent(map[string]any{
+			"drained":   drained,
+			"passive":   passive,
+			"count":     total,
+			"remaining": rem,
+		}, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(m.stdout, "%s\n", b)
+		return err
+	}
+	remTotal := rem.Urgent + rem.Eligible + rem.Passive
+	if total == 0 && remTotal == 0 {
+		return nil
+	}
+	field := func(item map[string]any, k string) string {
+		if v, ok := item[k].(string); ok && v != "" {
+			return v
+		}
+		return "-"
+	}
+	if total > 0 {
+		fmt.Fprintf(m.stdout, "[AMQ] %d new message(s) for %s:\n\n", total, m.me())
+	}
+	for _, it := range drained {
+		fmt.Fprintf(m.stdout, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Created: %s\n  Body:\n%s\n\n---\n",
+			field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"), field(it, "created"),
+			strings.TrimRight(field(it, "body"), "\n"))
+	}
+	if len(passive) > 0 {
+		fmt.Fprintf(m.stdout, "[AMQ] %d passive message(s), as a digest:\n\n", len(passive))
+		for _, it := range passive {
+			fmt.Fprintf(m.stdout, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Preview: %s\n  Read: %s\n---\n",
+				field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"),
+				field(it, "preview"), field(it, "read"))
+		}
+	}
+	fmt.Fprintf(m.stdout, "[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.\n", rem.Urgent, rem.Eligible, rem.Passive)
+	return nil
 }
 
 // afterAdmit runs between a managed drain's gate and its consumption; tests

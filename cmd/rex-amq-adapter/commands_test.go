@@ -16,6 +16,7 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/app"
 	"github.com/est7/rex-amq-adapter/internal/cli"
+	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -671,4 +672,119 @@ func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
 		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "passive", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive"}, 5, "failed_precondition"},
 		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
 	})
+}
+
+// mail drain --for-turn caps wake-eligible bodies via --max-body-bytes, keeps
+// passive mail as <=160-char digests with rex-amq-adapter mail read pointers,
+// and reports exact remaining counts through the CLI envelope.
+func TestMailDrainForTurnCLICapsBodiesAndReportsRemaining(t *testing.T) {
+	bin, err := amq.ResolveBin()
+	if err != nil {
+		if os.Getenv("REX_AMQ_REAL") == "1" {
+			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	dir := t.TempDir()
+	clearHarnessSessions(t)
+	rexBin := filepath.Join(dir, "rex")
+	script := `#!/bin/sh
+shift
+if [ "$1" = "-S" ]; then shift 2; fi
+case "$*" in
+  'whoami --json') echo '{"instance_id":"test","endpoint":"unix:///test.sock"}' ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_REX", rexBin)
+	t.Setenv("REX_AMQ_AMQ", bin)
+	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("REX_SERVER", "unix:///test.sock")
+	t.Setenv("REX_SESSION", "session:1")
+	t.Setenv("REX_BLOCK", "block:claude-02")
+
+	s := store.Store{P: store.Paths{Home: dir}}
+	for _, a := range []testAgent{
+		{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", Server: "unix:///test.sock", BlockID: "block:codex-01", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:claude-02", SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getpid()},
+	} {
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := store.Paths{Home: dir}.Root()
+	for _, h := range []string{"codex-01", "claude-02"} {
+		if err := amq.EnsureMailbox(t.Context(), bin, root, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Send 1 passive, 1 long wake, and 1 urgent message as codex-01 via the CLI.
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "status", "--notify", "passive", "--subject", "p1", "--body", "passive fyi"); code != 0 {
+		t.Fatalf("send passive: %d %+v", code, env.Error)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--notify", "wake", "--subject", "w1", "--body", strings.Repeat("W", 120)); code != 0 {
+		t.Fatalf("send wake: %d %+v", code, env.Error)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "todo", "--priority", "urgent", "--subject", "u1", "--body", strings.Repeat("U", 120)); code != 0 {
+		t.Fatalf("send urgent: %d %+v", code, env.Error)
+	}
+
+	// Drain as claude-02 with --for-turn --limit 2 --max-body-bytes 32.
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	code, env := machine(t, "mail", "drain", "--for-turn", "--limit", "2", "--max-body-bytes", "32")
+	if code != 0 {
+		t.Fatalf("mail drain --for-turn: %d %+v", code, env.Error)
+	}
+	var got struct {
+		Items     []map[string]any `json:"items"`
+		Passive   []map[string]any `json:"passive"`
+		Total     int              `json:"total"`
+		Truncated bool             `json:"truncated"`
+		Remaining struct {
+			Urgent   int `json:"urgent"`
+			Eligible int `json:"eligible"`
+			Passive  int `json:"passive"`
+		} `json:"remaining"`
+	}
+	if err := json.Unmarshal(env.Data, &got); err != nil {
+		t.Fatalf("decode drain data: %v (%s)", err, env.Data)
+	}
+	if got.Total != 2 || !got.Truncated || len(got.Items) != 2 || len(got.Passive) != 0 {
+		t.Fatalf("unexpected drain batch: %+v", got)
+	}
+	if got.Items[0]["subject"] != "u1" || got.Items[1]["subject"] != "w1" {
+		t.Fatalf("unexpected order: %v, %v", got.Items[0]["subject"], got.Items[1]["subject"])
+	}
+	for i, it := range got.Items {
+		if it["truncated"] != true || it["full_path"] == nil {
+			t.Errorf("item %d body was not capped by --max-body-bytes: %+v", i, it)
+		}
+	}
+	if got.Remaining.Urgent != 0 || got.Remaining.Eligible != 0 || got.Remaining.Passive != 1 {
+		t.Fatalf("unexpected remaining: %+v", got.Remaining)
+	}
+
+	// Second drain takes the passive digest.
+	code, env = machine(t, "mail", "drain", "--for-turn")
+	if code != 0 {
+		t.Fatalf("second mail drain --for-turn: %d %+v", code, env.Error)
+	}
+	got.Items, got.Passive = nil, nil
+	if err := json.Unmarshal(env.Data, &got); err != nil {
+		t.Fatalf("decode second drain data: %v (%s)", err, env.Data)
+	}
+	if got.Total != 1 || got.Truncated || len(got.Items) != 0 || len(got.Passive) != 1 {
+		t.Fatalf("unexpected second drain batch: %+v", got)
+	}
+	readCmd, _ := got.Passive[0]["read"].(string)
+	if !strings.HasPrefix(readCmd, "rex-amq-adapter mail read --id ") {
+		t.Fatalf("passive read pointer: %q", readCmd)
+	}
 }

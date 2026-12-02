@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -363,5 +364,21 @@ func TestNarratorOpIDHashesNotifyFollowUpNewsWithin(t *testing.T) {
 			t.Errorf("%s collided with %s (hash %s)", name, prev, h)
 		}
 		seen[h] = name
+	}
+}
+
+func TestPassivePreviewForTurnBoundsAndSanitizes(t *testing.T) {
+	exact160 := strings.Repeat("a", 160)
+	if got, trunc := passivePreview(exact160, 160); got != exact160 || trunc {
+		t.Fatalf("exact 160: got len=%d trunc=%v", utf8.RuneCountInString(got), trunc)
+	}
+	over160 := strings.Repeat("中", 165)
+	got, trunc := passivePreview(over160, 160)
+	if !trunc || utf8.RuneCountInString(got) != 160 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("over 160 multibyte: trunc=%v runes=%d got=%q", trunc, utf8.RuneCountInString(got), got)
+	}
+	dirty := "  \x1b[32mhello\x1b[0m\u202e\n\tworld\u200b  "
+	if got, trunc := passivePreview(dirty, 160); got != "hello world" || trunc {
+		t.Fatalf("sanitized: got=%q trunc=%v", got, trunc)
 	}
 }

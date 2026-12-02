@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -379,6 +380,125 @@ body
 	}
 	if dlq, _ := amq.IDs(e.Paths.Root(), "claude-02", amq.BoxDLQNew); len(dlq) != 1 {
 		t.Fatalf("the failing message is neither unread nor dead-lettered: %v", dlq)
+	}
+}
+
+// mail drain --for-turn runs LockConsume + admit first (never bypassing the
+// gateway), orders urgent -> other wake-eligible -> passive before --limit,
+// returns full bodies for wake-eligible mail and <=160-char digests with
+// `rex-amq-adapter mail read --id <id>` pointers for passive mail, writes
+// drained receipts for both, and reports exact admitted remaining counts.
+func TestManagedMailDrainForTurnOrdersAndDigestsThroughGateway(t *testing.T) {
+	e, ctx := managedWorld(t)
+	needsAmq(t, e, "amq's read verb")
+
+	longPassiveBody := "\x1b[31mPassive\x1b[0m line one\nline two " + strings.Repeat("abcdefghij", 20)
+	p1 := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "p1", "--body", longPassiveBody, "--kind", "status", "--notify", "passive")
+	time.Sleep(5 * time.Millisecond)
+	w1 := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "w1", "--body", "wake body", "--kind", "question", "--notify", "wake")
+	time.Sleep(5 * time.Millisecond)
+	u1 := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "u1", "--body", "urgent body", "--kind", "todo", "--priority", "urgent")
+	time.Sleep(5 * time.Millisecond)
+	p2 := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "p2", "--body", "short passive", "--kind", "status", "--notify", "passive")
+
+	// Cross-Epic raw mail must be quarantined before ordering and never counted
+	// in drained, passive, or remaining.
+	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "other-epic", "secret"); err != nil {
+		t.Fatal(err)
+	}
+	// Late cross-Epic mail arriving after admit must stay untouched until the next admit.
+	afterAdmit = func() {
+		if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-09", "claude-02", "late-other-epic", "late"); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterAdmit = func() {} })
+
+	out, code, err := run(t, e, ctx, "claude-02", "drain", "--for-turn", "--limit", "2", "--json")
+	afterAdmit = func() {}
+	if err != nil || code != 0 {
+		t.Fatalf("first for-turn drain: %d %v %s", code, err, out)
+	}
+	var batch1 struct {
+		Drained   []map[string]any `json:"drained"`
+		Passive   []map[string]any `json:"passive"`
+		Count     int              `json:"count"`
+		Remaining DrainRemaining   `json:"remaining"`
+	}
+	if err := json.Unmarshal([]byte(out), &batch1); err != nil {
+		t.Fatalf("decode batch1: %v (%s)", err, out)
+	}
+	if batch1.Count != 2 || len(batch1.Drained) != 2 || len(batch1.Passive) != 0 {
+		t.Fatalf("batch1 counts: %+v", batch1)
+	}
+	if batch1.Drained[0]["id"] != u1 || batch1.Drained[0]["body"] != "urgent body\n" {
+		t.Fatalf("batch1[0] want urgent %s with full body, got %+v", u1, batch1.Drained[0])
+	}
+	if batch1.Drained[1]["id"] != w1 || batch1.Drained[1]["body"] != "wake body\n" {
+		t.Fatalf("batch1[1] want wake %s with full body, got %+v", w1, batch1.Drained[1])
+	}
+	if batch1.Remaining != (DrainRemaining{Urgent: 0, Eligible: 0, Passive: 2}) {
+		t.Fatalf("batch1 remaining: %+v, want {0 0 2}", batch1.Remaining)
+	}
+	if got := quarantined(t, e, "claude-02"); len(got) != 1 {
+		t.Fatalf("first cross-Epic message not quarantined: %v", got)
+	}
+
+	// Second call: late cross-Epic mail is quarantined by admit, and p1 is
+	// drained as a <=160-char passive digest with a gateway-safe read pointer.
+	out, code, err = run(t, e, ctx, "claude-02", "drain", "--for-turn", "--limit", "1", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("second for-turn drain: %d %v %s", code, err, out)
+	}
+	var batch2 struct {
+		Drained   []map[string]any `json:"drained"`
+		Passive   []map[string]any `json:"passive"`
+		Count     int              `json:"count"`
+		Remaining DrainRemaining   `json:"remaining"`
+	}
+	if err := json.Unmarshal([]byte(out), &batch2); err != nil {
+		t.Fatalf("decode batch2: %v (%s)", err, out)
+	}
+	if batch2.Count != 1 || len(batch2.Drained) != 0 || len(batch2.Passive) != 1 {
+		t.Fatalf("batch2 counts: %+v", batch2)
+	}
+	d := batch2.Passive[0]
+	preview, _ := d["preview"].(string)
+	if d["id"] != p1 || d["truncated"] != true || d["read"] != "rex-amq-adapter mail read --id "+p1 {
+		t.Fatalf("passive digest fields: %+v", d)
+	}
+	if utf8.RuneCountInString(preview) > 160 || !strings.HasSuffix(preview, "…") || strings.Contains(preview, "\x1b") || strings.Contains(preview, "\n") {
+		t.Fatalf("passive preview invalid (%d runes): %q", utf8.RuneCountInString(preview), preview)
+	}
+	if batch2.Remaining != (DrainRemaining{Urgent: 0, Eligible: 0, Passive: 1}) {
+		t.Fatalf("batch2 remaining: %+v, want {0 0 1}", batch2.Remaining)
+	}
+	if got := quarantined(t, e, "claude-02"); len(got) != 2 {
+		t.Fatalf("late cross-Epic message not quarantined: %v", got)
+	}
+
+	// Receipt emitted for passive message as well as wake/urgent ones.
+	receipts, _ := amq.Receipts(e.Paths.Root(), "claude-02")
+	for _, wantID := range []string{u1, w1, p1} {
+		if !slices.ContainsFunc(receipts, func(r string) bool { return strings.HasPrefix(r, wantID+"__") }) {
+			t.Errorf("missing drained receipt for %s in %v", wantID, receipts)
+		}
+	}
+
+	// Third call in text mode drains p2 and prints digest + zero remaining counts.
+	text, code, err := run(t, e, ctx, "claude-02", "drain", "--for-turn")
+	if err != nil || code != 0 {
+		t.Fatalf("third for-turn drain text: %d %v %q", code, err, text)
+	}
+	for _, want := range []string{"1 passive message(s)", "Preview: short passive", "Read: rex-amq-adapter mail read --id " + p2, "[AMQ] Unread: 0 urgent, 0 other wake-eligible, 0 passive."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text output missing %q:\n%s", want, text)
+		}
+	}
+
+	// Empty --for-turn text drain stays quiet.
+	if empty, code, err := run(t, e, ctx, "claude-02", "drain", "--for-turn"); err != nil || code != 0 || empty != "" {
+		t.Fatalf("empty for-turn text drain: code=%d err=%v out=%q", code, err, empty)
 	}
 }
 

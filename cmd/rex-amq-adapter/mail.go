@@ -221,13 +221,19 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	forTurn := in.Bool("for-turn")
 	args := []string{"--limit", strconv.Itoa(in.Int("limit")), "--json"}
 	if in.Bool("include-body") {
 		args = append(args, "--include-body")
 	}
+	if forTurn {
+		args = append(args, "--for-turn")
+	}
 	var res struct {
-		Drained []map[string]any `json:"drained"`
-		Count   int              `json:"count"`
+		Drained   []map[string]any   `json:"drained"`
+		Passive   []map[string]any   `json:"passive"`
+		Count     int                `json:"count"`
+		Remaining app.DrainRemaining `json:"remaining"`
 	}
 	if err := m.run("drain", args, &res); err != nil {
 		return cli.Result{}, err
@@ -240,8 +246,60 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
+	if forTurn {
+		if res.Passive == nil {
+			res.Passive = []map[string]any{}
+		}
+		remTotal := res.Remaining.Urgent + res.Remaining.Eligible + res.Remaining.Passive
+		data := map[string]any{
+			"items":     res.Drained,
+			"passive":   res.Passive,
+			"total":     len(res.Drained) + len(res.Passive),
+			"truncated": remTotal > 0,
+			"remaining": res.Remaining,
+		}
+		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining)}, nil
+	}
 	data := cli.List[map[string]any]{Items: res.Drained, Total: len(res.Drained), Truncated: len(res.Drained) >= in.Int("limit")}
 	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body"))}, nil
+}
+
+func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemaining) func(io.Writer) error {
+	return func(w io.Writer) error {
+		total := len(drained) + len(passive)
+		remTotal := rem.Urgent + rem.Eligible + rem.Passive
+		if total == 0 && remTotal == 0 {
+			return nil
+		}
+		field := func(it map[string]any, k string) string {
+			if v, ok := it[k].(string); ok && v != "" {
+				return out.Visible(v)
+			}
+			return "-"
+		}
+		if total > 0 {
+			fmt.Fprintf(w, "[AMQ] %d new message(s):\n\n", total)
+		}
+		for _, it := range drained {
+			fmt.Fprintf(w, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Created: %s\n",
+				field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"), field(it, "created"))
+			fmt.Fprintf(w, "  Body:\n%s\n", strings.TrimRight(field(it, "body"), "\n"))
+			if it["truncated"] == true {
+				fmt.Fprintf(w, "  [truncated: the whole body is in %v]\n", it["full_path"])
+			}
+			fmt.Fprint(w, "\n---\n")
+		}
+		if len(passive) > 0 {
+			fmt.Fprintf(w, "[AMQ] %d passive message(s), as a digest:\n\n", len(passive))
+			for _, it := range passive {
+				fmt.Fprintf(w, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Preview: %s\n  Read: %s\n---\n",
+					field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"),
+					field(it, "preview"), field(it, "read"))
+			}
+		}
+		fmt.Fprintf(w, "[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.\n", rem.Urgent, rem.Eligible, rem.Passive)
+		return nil
+	}
 }
 
 // drainedText renders drained mail as the doorbell's reader expects it.

@@ -223,11 +223,15 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "drain"), Summary: "take your unread mail the gateway admits: each is moved to read and receipted",
-			Flags: []cli.Flag{b("include-body", "include each body (capped by --max-body-bytes)"), num("limit", "20", 1, 100, "at most this many messages"),
-				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file")},
+			Flags: []cli.Flag{
+				b("include-body", "include each body (capped by --max-body-bytes)"),
+				b("for-turn", "order urgent -> other wake-eligible (full body) -> passive (<=160-char digest + read pointer) before --limit, and report remaining unread counts"),
+				num("limit", "20", 1, 100, "at most this many messages"),
+				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file"),
+			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
-			Result:   "{items, total, truncated}: truncated says more unread mail may wait",
-			Examples: []string{"rex-amq-adapter mail drain --include-body", "rex-amq-adapter mail drain --limit 5"},
+			Result:   "{items, total, truncated} (with --for-turn, adds passive digests and remaining {urgent, eligible, passive} counts)",
+			Examples: []string{"rex-amq-adapter mail drain --include-body", "rex-amq-adapter mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
