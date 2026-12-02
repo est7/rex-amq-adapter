@@ -538,3 +538,68 @@ func TestHistoryCleanupContract(t *testing.T) {
 		})
 	}
 }
+
+// Send and reply carry amq 0.202.0 notification intent and follow-up/news
+// deadlines consistently across Fake and real amq, and reject invalid
+// combinations before delivering.
+func TestQueueContractNotifyAndFollowUp(t *testing.T) {
+	for _, tc := range targets(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			root := filepath.Join(t.TempDir(), "root")
+			for _, h := range []string{"alice", "bob"} {
+				if err := tc.q.EnsureMailbox(ctx, root, h); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Invalid combinations fail closed without delivering.
+			for _, bad := range [][]string{
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--notify", "bogus"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
+				{"--me", "alice", "--to", "bob", "--subject", "s", "--body", "b", "--follow-up", "-5m"},
+			} {
+				if _, _, err := tc.q.Post(ctx, root, "send", bad...); err == nil {
+					t.Fatalf("expected failure for %v", bad)
+				}
+			}
+			if ids, _ := Unread(root, "bob"); len(ids) != 0 {
+				t.Fatalf("refused sends delivered: %v", ids)
+			}
+
+			// Passive status send.
+			passive, _, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "status", "--notify", "passive", "--subject", "fyi", "--body", "quiet")
+			if err != nil || passive.ID == "" {
+				t.Fatalf("passive send: %+v %v", passive, err)
+			}
+			ph, err := ReadHeader(root, "bob", BoxUnread, passive.ID)
+			if err != nil || ph.Notify != "passive" || !ph.Passive() {
+				t.Fatalf("passive header: %+v %v", ph, err)
+			}
+
+			// Wake send with follow-up, news-within, and passive reminder-notify.
+			wake, raw, err := tc.q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--kind", "question", "--notify", "wake",
+				"--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive", "--subject", "q", "--body", "?")
+			if err != nil || wake.ID == "" {
+				t.Fatalf("wake follow-up send: %+v %v (%s)", wake, err, raw)
+			}
+			wh, err := ReadHeader(root, "bob", BoxUnread, wake.ID)
+			if err != nil || wh.Notify != "wake" || wh.Passive() || wh.ReplyBy == nil || wh.NewsBy == nil {
+				t.Fatalf("wake follow-up header: %+v %v", wh, err)
+			}
+
+			// Reply with passive notify + follow-up + news-within + reminder-notify.
+			rep, _, err := tc.q.Post(ctx, root, "reply", "--me", "bob", "--id", wake.ID, "--notify", "passive",
+				"--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake", "--body", "pong")
+			if err != nil || rep.ID == "" {
+				t.Fatalf("passive reply: %+v %v", rep, err)
+			}
+			rh, err := ReadHeader(root, "alice", BoxUnread, rep.ID)
+			if err != nil || rh.Notify != "passive" || !rh.Passive() || rh.ReplyBy == nil || rh.NewsBy == nil {
+				t.Fatalf("reply header: %+v %v", rh, err)
+			}
+		})
+	}
+}

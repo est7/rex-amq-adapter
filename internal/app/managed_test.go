@@ -282,3 +282,86 @@ func TestManagedMailNarratorControlReachesOnlyTheOrchestrator(t *testing.T) {
 		t.Fatalf("the orchestrator's gate kept %v (%v), want %s", kept, err, sent.ID)
 	}
 }
+
+// Managed send and reply pass --notify, --follow-up, --news-within, and
+// --reminder-notify through the gateway and reject invalid combinations before
+// sending.
+func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
+	e, ctx := managedWorld(t)
+
+	for _, bad := range [][]string{
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--notify", "loud"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--reminder-notify", "passive"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--follow-up", "-1m"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--news-within", "-1m"},
+		{"send", "--to", "codex-01", "--subject", "s", "--body", "b", "--follow-up", "10m", "--reminder-notify", "loud"},
+	} {
+		if _, code, err := run(t, e, ctx, "claude-02", bad[0], bad[1:]...); !errors.Is(err, ErrUsage) || code != 2 {
+			t.Fatalf("%v: code=%d err=%v, want exit 2 ErrUsage", bad, code, err)
+		}
+	}
+	if ids, _ := amq.Unread(e.Paths.Root(), "codex-01"); len(ids) != 0 {
+		t.Fatalf("refused sends delivered: %v", ids)
+	}
+
+	out, code, err := run(t, e, ctx, "claude-02", "send", "--to", "codex-01", "--kind", "question", "--subject", "q", "--body", "check?",
+		"--notify", "wake", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("send with follow-up: %d %v %s", code, err, out)
+	}
+	var sent amq.Sent
+	if err := json.Unmarshal([]byte(out), &sent); err != nil || sent.ID == "" {
+		t.Fatalf("send output: %q", out)
+	}
+	h, err := amq.ReadHeader(e.Paths.Root(), "codex-01", amq.BoxUnread, sent.ID)
+	if err != nil || h.Notify != "wake" || h.ReplyBy == nil || h.NewsBy == nil {
+		t.Fatalf("sent header: %+v %v", h, err)
+	}
+
+	repOut, code, err := run(t, e, ctx, "codex-01", "reply", "--id", sent.ID, "--body", "ack",
+		"--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake", "--json")
+	if err != nil || code != 0 {
+		t.Fatalf("reply with notify/follow-up: %d %v %s", code, err, repOut)
+	}
+	var rep amq.Sent
+	if err := json.Unmarshal([]byte(repOut), &rep); err != nil || rep.ID == "" {
+		t.Fatalf("reply output: %q", repOut)
+	}
+	rh, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, rep.ID)
+	if err != nil || rh.Notify != "passive" || !rh.Passive() || rh.ReplyBy == nil || rh.NewsBy == nil {
+		t.Fatalf("reply header: %+v %v", rh, err)
+	}
+}
+
+// narratorMailRequest hashing accounts for --notify, --follow-up, --news-within,
+// and --reminder-notify under --op-id while keeping omitted fields backwards-compatible.
+func TestNarratorOpIDHashesNotifyFollowUpNewsWithin(t *testing.T) {
+	base := narratorMailRequest{
+		To:      []core.Handle{"claude-01"},
+		Subject: "progress",
+		Body:    "S1 done",
+	}
+	withNotify := base
+	withNotify.Notify = "passive"
+	withFollowUp := base
+	withFollowUp.FollowUp = "30m0s"
+	withNews := base
+	withNews.NewsWithin = "20m0s"
+	withRem := withFollowUp
+	withRem.ReminderNotify = "passive"
+
+	seen := map[string]string{base.hash(): "base"}
+	for name, r := range map[string]narratorMailRequest{
+		"notify":          withNotify,
+		"follow_up":       withFollowUp,
+		"news_within":     withNews,
+		"reminder_notify": withRem,
+	} {
+		h := r.hash()
+		if prev, dup := seen[h]; dup {
+			t.Errorf("%s collided with %s (hash %s)", name, prev, h)
+		}
+		seen[h] = name
+	}
+}

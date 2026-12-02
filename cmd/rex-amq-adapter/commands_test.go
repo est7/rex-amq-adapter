@@ -651,3 +651,24 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 		t.Errorf("the dry remove removed the root: %s", env.Data)
 	}
 }
+
+// mail send and mail reply validate --notify, --follow-up, --news-within, and
+// --reminder-notify before touching Rex or amq, in both normal and --dry-run
+// invocations.
+func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
+	isolate(t)
+	stubTools(t)
+	check(t, []want{
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "bogus"}, 2, "invalid_input"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--priority", "urgent", "--notify", "passive", "--dry-run"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--reminder-notify", "passive"}, 2, "usage"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--follow-up", "0s"}, 2, "invalid_input"},
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--news-within", "-5m"}, 2, "invalid_input"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--priority", "urgent", "--notify", "passive"}, 2, "usage"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--reminder-notify", "wake"}, 2, "usage"},
+		// Valid flag combinations pass pre-IO validation and reach the caller check (exit 5 outside Rex).
+		{[]string{"mail", "send", "--to", "claude-02", "--subject", "s", "--body", "b", "--notify", "passive", "--follow-up", "30m", "--news-within", "20m", "--reminder-notify", "passive"}, 5, "failed_precondition"},
+		{[]string{"mail", "reply", "--id", "m-1", "--body", "b", "--notify", "passive", "--follow-up", "15m", "--news-within", "10m", "--reminder-notify", "wake"}, 5, "failed_precondition"},
+	})
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/store"
@@ -100,6 +101,10 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	fs.String("subject", "", "Message subject")
 	fs.String("kind", "", "Message kind")
 	fs.String("priority", "", "Message priority")
+	notify := fs.String("notify", "", "Notification intent: wake or passive")
+	followUp := fs.Duration("follow-up", 0, "Notify me if unanswered after this duration")
+	newsWithin := fs.Duration("news-within", 0, "Notify me if no news within this duration")
+	reminderNotify := fs.String("reminder-notify", "", "Notification intent for follow-up/news-within notices: wake or passive")
 	fs.String("labels", "", "Labels, comma-separated")
 	allowEmpty := fs.Bool("allow-empty", false, "Allow a blank body")
 	fs.Bool("strict", false, "Error on unknown handles")
@@ -109,6 +114,9 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		if help {
 			return 0, nil
 		}
+		return 2, err
+	}
+	if err := validatePostNotifyFlags(fs, *notify, *followUp, *newsWithin, *reminderNotify); err != nil {
 		return 2, err
 	}
 	o := Outgoing{From: m.rec.Handle, Check: true, Op: core.Operation{Kind: core.OpSend}}
@@ -178,7 +186,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	if m.rec.Role == core.NarratorRole && len(*body) > maxNarratorBody {
 		return 2, fmt.Errorf("%w: the body is more than %d bytes", ErrUsage, maxNarratorBody)
 	}
-	o.Args = append(mailFlagArgs(fs, "subject", "kind", "priority", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout"), "--body="+*body)
+	o.Args = append(mailFlagArgs(fs, "subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout"), "--body="+*body)
 	// A narrator's mail to its Hub's personal agent goes to whichever is
 	// with the user (C26).
 	var route *MailRoute
@@ -217,17 +225,28 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		priority, _ := flagValue(fs, "priority")
 		labels, _ := flagValue(fs, "labels")
 		refs, _ := flagValue(fs, "refs")
+		var followUpStr, newsWithinStr string
+		if *followUp > 0 {
+			followUpStr = followUp.String()
+		}
+		if *newsWithin > 0 {
+			newsWithinStr = newsWithin.String()
+		}
 		req := narratorMailRequest{
-			To:         rawTo,
-			Subject:    subject,
-			Thread:     thread,
-			Kind:       kind,
-			Priority:   priority,
-			Labels:     splitCSV(labels),
-			Refs:       splitCSV(refs),
-			Context:    canonCtx,
-			Body:       text,
-			AllowEmpty: *allowEmpty,
+			To:             rawTo,
+			Subject:        subject,
+			Thread:         thread,
+			Kind:           kind,
+			Priority:       priority,
+			Notify:         *notify,
+			FollowUp:       followUpStr,
+			NewsWithin:     newsWithinStr,
+			ReminderNotify: *reminderNotify,
+			Labels:         splitCSV(labels),
+			Refs:           splitCSV(refs),
+			Context:        canonCtx,
+			Body:           text,
+			AllowEmpty:     *allowEmpty,
 		}
 		if opID != "" {
 			// Serialise lookup, inbox append, AMQ delivery, and delivery
@@ -370,6 +389,28 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	}
 	_, err := fmt.Fprintf(m.stdout, "%s %s to %s\n", past, sent.ID, strings.Join(sent.To, ","))
 	return 0, err
+}
+
+func validatePostNotifyFlags(fs *flag.FlagSet, notify string, followUp, newsWithin time.Duration, reminderNotify string) error {
+	if notify != "" && notify != "wake" && notify != "passive" {
+		return fmt.Errorf("%w: --notify must be one of: wake, passive", ErrUsage)
+	}
+	if reminderNotify != "" && reminderNotify != "wake" && reminderNotify != "passive" {
+		return fmt.Errorf("%w: --reminder-notify must be one of: wake, passive", ErrUsage)
+	}
+	if prio, _ := flagValue(fs, "priority"); prio == "urgent" && notify == "passive" {
+		return fmt.Errorf("%w: --priority urgent cannot be combined with --notify passive", ErrUsage)
+	}
+	if followUp < 0 {
+		return fmt.Errorf("%w: --follow-up must be >= 0", ErrUsage)
+	}
+	if newsWithin < 0 {
+		return fmt.Errorf("%w: --news-within must be >= 0", ErrUsage)
+	}
+	if reminderNotify != "" && followUp <= 0 && newsWithin <= 0 {
+		return fmt.Errorf("%w: --reminder-notify needs --follow-up or --news-within", ErrUsage)
+	}
+	return nil
 }
 
 // narratorBody is a narrator's message as its Hub's inbox keeps it: the

@@ -138,7 +138,37 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	fs := f.state()
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	h := Header{Schema: MailboxSchema, From: fl["me"], Subject: fl["subject"], Priority: fl["priority"], Kind: fl["kind"]}
+	h := Header{Schema: MailboxSchema, From: fl["me"], Subject: fl["subject"], Priority: fl["priority"], Kind: fl["kind"], Notify: fl["notify"]}
+	if h.Notify != "" && h.Notify != "wake" && h.Notify != "passive" {
+		return Sent{}, nil, fmt.Errorf("--notify must be one of: wake, passive")
+	}
+	if h.Priority == "urgent" && h.Notify == "passive" {
+		return Sent{}, nil, errors.New("--priority urgent cannot be combined with --notify passive")
+	}
+	var followUp, newsWithin time.Duration
+	if v := fl["follow-up"]; v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return Sent{}, nil, fmt.Errorf("--follow-up must be a non-negative duration: %q", v)
+		}
+		followUp = d
+	}
+	if v := fl["news-within"]; v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return Sent{}, nil, fmt.Errorf("--news-within must be a non-negative duration: %q", v)
+		}
+		newsWithin = d
+	}
+	remNotify := fl["reminder-notify"]
+	if remNotify != "" {
+		if remNotify != "wake" && remNotify != "passive" {
+			return Sent{}, nil, fmt.Errorf("--reminder-notify must be one of: wake, passive")
+		}
+		if followUp <= 0 && newsWithin <= 0 {
+			return Sent{}, nil, errors.New("--reminder-notify needs --follow-up or --news-within")
+		}
+	}
 	var refs []string
 	switch verb {
 	case "send":
@@ -191,6 +221,14 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 	fs.seq++
 	h.ID = fmt.Sprintf("%s.%03dZ_pid%d_%08x", now.Format("2006-01-02T15-04-05"), now.Nanosecond()/1e6, os.Getpid(), fs.seq)
 	h.Created = now
+	if followUp > 0 {
+		due := now.Add(followUp).Truncate(time.Second)
+		h.ReplyBy = &due
+	}
+	if newsWithin > 0 {
+		due := now.Add(newsWithin).Truncate(time.Second)
+		h.NewsBy = &due
+	}
 	file := messageFile(h, refs, body)
 	for _, to := range h.To {
 		if err := writeFile(filepath.Join(root, "agents", to, "inbox", "new", h.ID+".md"), file); err != nil {
@@ -201,7 +239,22 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 		return Sent{}, nil, err
 	}
 	s := Sent{ID: h.ID, To: h.To, Thread: h.Thread}
-	out, _ := json.Marshal(map[string]any{"id": s.ID, "to": s.To, "thread": s.Thread, "subject": h.Subject, "root": root})
+	resp := map[string]any{"id": s.ID, "to": s.To, "thread": s.Thread, "subject": h.Subject, "root": root}
+	if h.ReplyBy != nil {
+		fu := map[string]any{"due": h.ReplyBy.Format(time.RFC3339), "after": followUp.String()}
+		if remNotify != "" {
+			fu["notify"] = remNotify
+		}
+		resp["follow_up"] = fu
+	}
+	if h.NewsBy != nil {
+		nw := map[string]any{"due": h.NewsBy.Format(time.RFC3339), "after": newsWithin.String()}
+		if remNotify != "" {
+			nw["notify"] = remNotify
+		}
+		resp["news"] = nw
+	}
+	out, _ := json.Marshal(resp)
 	if w := fl["wait-for"]; w != "" {
 		// Nothing drains while the fake waits, so a wait always times out,
 		// after delivering, as amq's does when no one drains in time.
@@ -212,7 +265,11 @@ func (f *Fake) Post(ctx context.Context, root, verb string, args ...string) (Sen
 
 // postFlags parses the flags of amq send and reply that the adapter passes.
 func postFlags(verb string, args []string) (map[string]string, error) {
-	known := map[string]bool{"me": true, "subject": true, "body": true, "kind": true, "priority": true, "labels": true, "context": true, "refs": true, "wait-for": true, "wait-timeout": true}
+	known := map[string]bool{
+		"me": true, "subject": true, "body": true, "kind": true, "priority": true,
+		"notify": true, "follow-up": true, "news-within": true, "reminder-notify": true,
+		"labels": true, "context": true, "refs": true, "wait-for": true, "wait-timeout": true,
+	}
 	switch verb {
 	case "send":
 		known["to"], known["thread"], known["allow-self"] = true, true, true
@@ -266,6 +323,15 @@ func messageFile(h Header, refs []string, body string) string {
 	}
 	if h.Kind != "" {
 		head["kind"] = h.Kind
+	}
+	if h.Notify != "" {
+		head["notify"] = h.Notify
+	}
+	if h.ReplyBy != nil {
+		head["reply_by"] = h.ReplyBy.UTC().Format(time.RFC3339)
+	}
+	if h.NewsBy != nil {
+		head["news_by"] = h.NewsBy.UTC().Format(time.RFC3339)
 	}
 	if len(h.Labels) > 0 {
 		head["labels"] = h.Labels

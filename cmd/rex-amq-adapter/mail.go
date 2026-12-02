@@ -97,7 +97,7 @@ func (m mailbox) capBody(obj map[string]any, key string, max int) error {
 // postArgs are a send's or reply's flags; the body goes on stdin (runIn).
 func postArgs(in cli.Input) []string {
 	var args []string
-	for _, k := range []string{"subject", "kind", "priority", "thread", "refs", "control", "op-id"} {
+	for _, k := range []string{"subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "thread", "refs", "control", "op-id"} {
 		if v := in.Str(k); v != "" {
 			args = append(args, "--"+k, v)
 		}
@@ -105,7 +105,20 @@ func postArgs(in cli.Input) []string {
 	return append(args, "--body=-", "--json")
 }
 
+func validatePostFlags(in cli.Input) error {
+	if in.Str("priority") == "urgent" && in.Str("notify") == "passive" {
+		return fault.New(fault.Usage, "--priority urgent cannot be combined with --notify passive")
+	}
+	if in.Str("reminder-notify") != "" && in.Str("follow-up") == "" && in.Str("news-within") == "" {
+		return fault.New(fault.Usage, "--reminder-notify needs --follow-up or --news-within")
+	}
+	return nil
+}
+
 func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if err := validatePostFlags(in); err != nil {
+		return cli.Result{}, err
+	}
 	var to []core.Handle
 	for _, h := range strings.Split(in.Str("to"), ",") {
 		if !slices.Contains(to, core.Handle(h)) {
@@ -144,6 +157,9 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if err := validatePostFlags(in); err != nil {
+		return cli.Result{}, err
+	}
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
