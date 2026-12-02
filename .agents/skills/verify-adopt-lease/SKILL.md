@@ -21,10 +21,10 @@ implementation.
 
 ## Coverage and sync commit
 
-- **Sync commit**: `7892076d0a50b84f85256fce0d2239b8d5d355ce`
+- **Sync commit**: `06c6777491c897b738fa8826cf5a7ed69ed797c1`
 - **Check drift since last sync**:
   ```bash
-  git diff 7892076d0a50b84f85256fce0d2239b8d5d355ce..HEAD -- \
+  git diff 06c6777491c897b738fa8826cf5a7ed69ed797c1..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -107,9 +107,9 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
 
-## Status at sync commit `7892076d0a50b84f85256fce0d2239b8d5d355ce`
+## Status at sync commit `06c6777491c897b738fa8826cf5a7ed69ed797c1`
 
-All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `7892076d0a50b84f85256fce0d2239b8d5d355ce` added reminder-notice provenance persistence in `Env.post` (`commitReminderProvenance`, leaving `gatewayEndpoint`/`judge`/`admit`/`quarantineFenced`/`placedAsRead` and `core.CanExchange` unchanged). See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `06c6777491c897b738fa8826cf5a7ed69ed797c1` added send-time reminder provenance and in-flight pending-reminder reconciliation (covered by Go `-race` tests; see Out of scope below) while leaving `admit`/`quarantineFenced`/`placedAsRead` lock fencing and `core.CanExchange` unchanged. See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
 ## Bounds, assumptions, and out of scope
 
@@ -122,6 +122,7 @@ All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `
   - Atomic single-file writes (`fsutil.WriteAtomic`) and mutual exclusion under `LockLifecycle`, `LockHandle`, and `LockPane`.
   - Non-expired summon reservations inside `LeadSingleSeat.tla` (expiration after `store.PendingSummonFor = 2m` is an explicit design escape hatch, not a race violation).
 - **Out of scope**:
+  - Native AMQ reminder-notice publish vs. pending/committed provenance reconciliation ordering (`Env.post` committing `provenance/<notice_id>.json` before deleting `provenance/pending/<token>.json` and `Env.judge` calling `reconcilePendingReminder` + double-checking `ProvenanceOf`): `QuarantineFencing.tla` covers the arrival-gate `admit`/`quarantineFenced` locking protocol only; reminder publish/provenance linearization is verified by Go `-race` tests `TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettle` and `TestPersonalAndNarratorFollowUpAndNewsNoticesAdmittedWhileRawQuarantined`.
   - Process crash mid-write between `PutIdentity` and `os.Remove(leasePath)` or between `PutIdentity` and `AcquireLease`.
   - `flock` deadlock freedom across locks (covered separately by lock-order verification).
   - External OS filesystem tampering by other processes of the same UNIX user (gateway is not a sandbox).

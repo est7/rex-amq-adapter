@@ -1,7 +1,7 @@
 --------------------------- MODULE EpicLifecycle ---------------------------
 (***************************************************************************)
 (* Formal model of rex-amq-adapter's Epic lifecycle protocol at            *)
-(* sync commit 7892076d0a50b84f85256fce0d2239b8d5d355ce.                   *)
+(* sync commit 06c6777491c897b738fa8826cf5a7ed69ed797c1.                   *)
 (*                                                                         *)
 (* Covered Go sources:                                                     *)
 (*   - internal/store/epic_lifecycle.go (EpicLifecycle, Advance,           *)
