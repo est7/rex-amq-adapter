@@ -104,7 +104,7 @@ type WakeState struct {
 	Target       WakeTarget
 	HasTarget    bool
 	// ImageOutdated: the waker runs an older AMQ binary than the one now
-	// installed (`image.status` = "different").
+	// installed (`image.status` = "outdated" or "different").
 	ImageOutdated bool
 }
 
@@ -129,7 +129,11 @@ func ParseWakeCheck(js []byte) (WakeState, error) {
 	if doc.Schema != 2 {
 		return WakeState{}, fmt.Errorf("wake check schema %d, want 2", doc.Schema)
 	}
-	st := WakeState{Status: doc.Wake.Status, Live: doc.Wake.Live, ImageOutdated: doc.Image.Status == "different"}
+	st := WakeState{
+		Status:        doc.Wake.Status,
+		Live:          doc.Wake.Live,
+		ImageOutdated: doc.Image.Status == "outdated" || doc.Image.Status == "different",
+	}
 	if doc.Wake.PID != nil {
 		st.PID = *doc.Wake.PID
 	}
@@ -339,18 +343,36 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 }
 
 // amqEnv is the environment amq runs in: this process's, without the
-// identity an agent loaded with `rex-amq-adapter agent env --sh`. Every call names its
-// root and agent on the command line, and amq refuses a send to a root other
-// than $AM_ROOT, so an inherited identity (an agent running the tests, a hook
-// of an agent whose shell exported it) must not stand for the adapter's.
+// identity or session-pin variables an agent loaded with `rex-amq-adapter
+// agent env --sh` or `amq env` (AM_ROOT, AM_ME, AM_SESSION, AM_BASE_ROOT,
+// AM_ROOT_ID, AM_BASE_ROOT_ID). Every adapter call names its root and agent
+// explicitly on the command line, and amq refuses or exits 5 (context
+// mismatch) when inherited pins conflict with --root.
 func amqEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "AM_ROOT=") && !strings.HasPrefix(kv, "AM_ME=") {
-			out = append(out, kv)
+		if isAmqPinEnv(kv) {
+			continue
 		}
+		out = append(out, kv)
 	}
 	return out
+}
+
+func isAmqPinEnv(kv string) bool {
+	for _, prefix := range [...]string{
+		"AM_ROOT=",
+		"AM_ME=",
+		"AM_SESSION=",
+		"AM_BASE_ROOT=",
+		"AM_ROOT_ID=",
+		"AM_BASE_ROOT_ID=",
+	} {
+		if strings.HasPrefix(kv, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseStatusReason(out []byte) (status, reason string) {

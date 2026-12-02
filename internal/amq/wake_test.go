@@ -2,7 +2,11 @@ package amq
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 const checkValid = `{"schema":2,"agent":"claude-2","wake":{"status":"valid","live":true,"pid":88168,"mode":"inject-via","owner_bound":false,"generation":"565a19d9fb55b5fef7564769ebc161d7","target_digest":"sha256:b0b8"}}`
@@ -10,6 +14,8 @@ const checkStale = `{"schema":2,"agent":"bob","wake":{"status":"stale","live":fa
 
 // A live waker still running the AMQ image it started with, after an upgrade.
 const checkValidOldImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.80.1/bin/amq","version":"0.80.1"},"current":{"path":"/opt/homebrew/Cellar/amq/0.81.1/bin/amq","version":"0.81.1"},"status":"different"}}`
+const checkValidOutdatedImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.184.0/bin/amq","version":"0.184.0"},"current":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"status":"outdated"}}`
+const checkValidSameImage = `{"schema":2,"agent":"claude","wake":{"status":"valid","live":true,"pid":40453,"mode":"inject-via","owner_bound":false,"generation":"25a9b211849c2ccc64382bd406bf8e40","target_digest":"sha256:30f1"},"image":{"running":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"current":{"path":"/opt/homebrew/Cellar/amq/0.202.0/bin/amq","version":"0.202.0"},"status":"same"}}`
 const checkMissing = `{"schema":2,"agent":"bob","wake":{"status":"missing","live":false,"pid":null,"mode":null,"owner_bound":false,"generation":null,"target_digest":null}}`
 
 func TestParseWakeCheck(t *testing.T) {
@@ -26,7 +32,15 @@ func TestParseWakeCheck(t *testing.T) {
 	}
 	st, err = ParseWakeCheck([]byte(checkValidOldImage))
 	if err != nil || !st.ImageOutdated {
-		t.Fatalf("old image: %+v err=%v", st, err)
+		t.Fatalf("old image (different): %+v err=%v", st, err)
+	}
+	st, err = ParseWakeCheck([]byte(checkValidOutdatedImage))
+	if err != nil || !st.ImageOutdated {
+		t.Fatalf("old image (outdated): %+v err=%v", st, err)
+	}
+	st, err = ParseWakeCheck([]byte(checkValidSameImage))
+	if err != nil || st.ImageOutdated {
+		t.Fatalf("same image must not be outdated: %+v err=%v", st, err)
 	}
 	if _, err := ParseWakeCheck([]byte(`{"schema":1,"wake":{}}`)); err == nil {
 		t.Error("schema 1 must be rejected")
@@ -50,9 +64,11 @@ func TestDecideWake(t *testing.T) {
 		want WakeDecision
 	}{
 		{"live same", checkValid, want, true, DecisionKeep},
+		{"live same, matching amq image", checkValidSameImage, want, true, DecisionKeep},
 		// `--no-self-upgrade` keeps a waker on the AMQ it started with; the
 		// adapter is its supervisor and replaces it after an upgrade.
-		{"live same, old amq image", checkValidOldImage, want, true, DecisionReplace},
+		{"live same, old amq image (different)", checkValidOldImage, want, true, DecisionReplace},
+		{"live same, old amq image (outdated)", checkValidOutdatedImage, want, true, DecisionReplace},
 		{"live old binary", checkValid, other, true, DecisionReplace},
 		{"live but for another root", checkValid, foreign, true, DecisionReplace},
 		{"live no target file", checkValid, WakeTarget{}, false, DecisionReplace},
@@ -128,5 +144,69 @@ func TestWakeRetireFailsClosedWithoutFence(t *testing.T) {
 	}
 	if err := WakeRetire(ctx, "/nonexistent/amq", "/r", "bob", WakeState{Status: "stale", Generation: "abc"}); err == nil {
 		t.Error("lock without saved target must be refused before calling amq")
+	}
+}
+
+func TestAmqEnvStripsSessionPins(t *testing.T) {
+	for _, k := range []string{"AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(k, "pin-"+k)
+	}
+	t.Setenv("AM_UNRELATED_KEEP", "keep-me")
+
+	env := amqEnv()
+	seenKeep := false
+	for _, kv := range env {
+		key, val, _ := strings.Cut(kv, "=")
+		switch key {
+		case "AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID":
+			t.Errorf("amqEnv leaked %s=%q", key, val)
+		case "AM_UNRELATED_KEEP":
+			if val == "keep-me" {
+				seenKeep = true
+			}
+		}
+	}
+	if !seenKeep {
+		t.Error("amqEnv dropped unrelated environment variable AM_UNRELATED_KEEP")
+	}
+}
+
+// Inherited session-pin env vars from an agent's shell (amq 0.202.0 exits 5 or
+// refuses cross-root sends on them) must never break the adapter's explicit
+// --root calls against real amq.
+func TestAmqEnvAllowsRealCommandsUnderConflictingPins(t *testing.T) {
+	bin, err := ResolveBin()
+	if err != nil {
+		if os.Getenv("REX_AMQ_REAL") == "1" {
+			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		}
+		t.Skipf("amq not installed: %v", err)
+	}
+	t.Setenv("AM_ROOT", filepath.Join(t.TempDir(), "other-root"))
+	t.Setenv("AM_ME", "stranger")
+	t.Setenv("AM_SESSION", "foreign-session")
+	t.Setenv("AM_BASE_ROOT", filepath.Join(t.TempDir(), "other-base"))
+	t.Setenv("AM_ROOT_ID", "v1:darwin:0:deadbeef")
+	t.Setenv("AM_BASE_ROOT_ID", "v1:darwin:0:cafebabe")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	root := filepath.Join(t.TempDir(), "root")
+	q := CLI{Bin: bin}
+	for _, h := range []string{"alice", "bob"} {
+		if err := q.EnsureMailbox(ctx, root, h); err != nil {
+			t.Fatalf("EnsureMailbox(%s) under conflicting pins: %v", h, err)
+		}
+	}
+	sent, _, err := q.Post(ctx, root, "send", "--me", "alice", "--to", "bob", "--subject", "pin-test", "--body", "ok")
+	if err != nil || sent.ID == "" {
+		t.Fatalf("Post under conflicting pins: %+v %v", sent, err)
+	}
+	st, err := WakeCheck(ctx, bin, root, "bob")
+	if err != nil || st.Status != "missing" {
+		t.Fatalf("WakeCheck under conflicting pins: %+v %v", st, err)
+	}
+	if r, err := q.RemoveMailbox(ctx, root, "alice"); err != nil || !r.Removed {
+		t.Fatalf("RemoveMailbox under conflicting pins: %+v %v", r, err)
 	}
 }
