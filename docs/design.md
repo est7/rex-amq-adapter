@@ -2572,12 +2572,15 @@ An agent closes a finished peer of its own Rex session with
 `rex block close` reads as a crash: collection finds the block gone, parks
 the record as `block_gone`, mails the orchestrator that the peer "quit,
 crashed, or its pane closed", and the narrator's pulse raises an urgent
-"left". A retire departs the record first, so nothing reads it as a crash:
+"left". A retire departs the record quietly, so nothing reads it as a crash,
+and it checks the block before anything changes, so a refused or failed
+retire never detaches an agent that still runs (as `consult close`):
 
 1. Everything happens under the lifecycle lock, so the guards read the
    records and the mailbox as they are when it acts: a resume, a move, a
    role change, or mail that arrived while the retire waited for the lock is
-   seen. The caller is an adopted agent, and the target is another agent
+   seen. The caller is an adopted agent of a role that may retire peers (no
+   consultant, personal agent, or narrator), and the target is another agent
    recorded in the caller's Rex session (same server and session), not a
    `narrator`, `personal`, or `orchestrator`. One already departed is a
    no-op (`"action":"already_departed"`, its own `depart_reason`). Unless
@@ -2585,29 +2588,29 @@ crashed, or its pane closed", and the narrator's pulse raises an urgent
    check as an Epic's close (`unrest`); a local Claude Code background job
    is judged by its supervisor's state, since the client showing it reports
    none of its own or a stale one.
-2. It departs quietly, as an Epic's close parks its agents: the lease is
-   released under the lock with `DepartReason` `retired`, marked unfinished,
-   and once the lock is released (`finishQuietly`) the waker is retired, the
-   window notes cleared, and the departure marked finished, with no
-   departure notes or mail (`quietDeparture`). Waiting for the handle's lock
-   or for amq under the lifecycle lock would make every hook on the host
-   wait behind a waker (executed in
+2. Its block is looked at on the record's server (`observeBinding`). A block
+   that no longer shows the agent is never closed, since that would close
+   another program's pane. When the agent still runs elsewhere (its
+   conversation moved to the background, agent view or another conversation
+   in the title; or a background job's pane no longer shows the job), the
+   retire is refused (`binding_changed`, exit 5) and nothing changes. When
+   its process exited under another foreground (its shell), it departs and
+   the block stays open (`"pane":"left_open"` with a `pane_note`). A block
+   Rex no longer has is `"pane":"gone"`.
+3. Otherwise the block is closed (`"pane":"closed"`). A close that fails
+   changes nothing: the agent still runs, the error says so, and retiring it
+   again closes it.
+4. Only then does it depart quietly, as an Epic's close parks its agents:
+   the lease is released under the lock with `DepartReason` `retired`,
+   marked unfinished, and once the lock is released (`finishQuietly`) the
+   waker is retired, the window notes cleared, and the departure marked
+   finished, with no departure notes or mail (`quietDeparture`). Waiting for
+   the handle's lock or for amq under the lifecycle lock would make every
+   hook on the host wait behind a waker (executed in
    `TestRetireDoesNotHoldTheLifecycleLockWhileItsWakerIsBusy`); a finish that
-   fails leaves the departure unfinished, and collection finishes it.
-3. Its block is looked at on the record's server (`observeBinding`). A block
-   that no longer shows the agent stays open (`"pane":"left_open"` with a
-   `pane_note`), since closing it would close another program's pane: the
-   conversation moved to the background (agent view or another conversation
-   in the title), the agent's process exited under another foreground (its
-   shell), or a background job's pane no longer shows the job. A block Rex
-   no longer has is `"pane":"gone"`.
-4. Otherwise the block is closed (`"pane":"closed"`). The dying agent's
-   `SessionEnd`, its late hooks (adoption finds the block gone), and the
-   collection that follows find a departed record and do nothing. A close
-   that fails leaves the departure standing, exits non-zero, and names the
-   block for `rex block close <block>`. The agent still runs then, and its
-   next turn takes its handle back like any resume; once `agent list` lists it
-   again, retiring it again closes it quietly.
+   fails leaves the departure unfinished, and collection finishes it. The
+   dying agent's `SessionEnd`, its late hooks, and the collection that
+   follows find a departed record and do nothing.
 
 Each Rex call made under the lock (the rest check, the look, the close) is
 bounded to 2 seconds, since every adoption and departure on the host waits

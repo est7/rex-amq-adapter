@@ -105,7 +105,9 @@ a team first, read the `crews` topic; for the guards a summon checks, read the
 
 `rex-amq-adapter agent retire <handle>` closes a finished peer you started (or
 one the user names): it departs the agent, retires its waker, and closes its
-pane. It refuses a busy peer (exit 5) unless the user says `--force`, and never
-retires a narrator, personal, or orchestrator agent, or you.
+pane. It refuses a busy peer (exit 5) unless the user says `--force`, and a
+peer whose pane shows something else while it still runs elsewhere (exit 5);
+a refused or failed retire changes nothing. It never retires a narrator,
+personal, or orchestrator agent, or you.
 `rex-amq-adapter agent collect` reconciles records with Rex and brings back
 dead wakers; `--dry-run` shows what it would do.
