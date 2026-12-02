@@ -123,8 +123,14 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	if err := validatePostNotifyFlags(fs, *notify, *followUp, *newsWithin, *reminderNotify); err != nil {
 		return 2, err
 	}
-	o := Outgoing{From: m.rec.Handle, Check: true, Op: core.Operation{Kind: core.OpSend}}
-	hasReminder := *followUp > 0 || *newsWithin > 0
+	o := Outgoing{
+		From:          m.rec.Handle,
+		Check:         true,
+		Op:            core.Operation{Kind: core.OpSend},
+		HasFollowUp:   *followUp > 0,
+		HasNewsWithin: *newsWithin > 0,
+	}
+	hasReminder := o.HasFollowUp || o.HasNewsWithin
 	if verb == "reply" {
 		o.Op.Kind = core.OpReply
 		if replyTo == "" {
@@ -443,18 +449,23 @@ func validatePostNotifyFlags(fs *flag.FlagSet, notify string, followUp, newsWith
 	return nil
 }
 
-// validateReminderSend enforces AMQ's single-recipient constraint and gateway
-// eligibility for --follow-up / --news-within before any Hub inbox append or
-// AMQ send (shared with PreviewPostWithOptions).
+// validateReminderSend enforces AMQ's single-recipient constraint, gateway
+// eligibility (consultants cannot receive self-mail), and waker availability
+// (in-process harnesses like Pi run without an amq wake daemon to promote
+// due timers) before any Hub inbox append or AMQ send (shared with
+// PreviewPostWithOptions).
 func validateReminderSend(rec agent, to []core.Handle, hasReminder bool) (int, error) {
 	if !hasReminder {
 		return 0, nil
 	}
+	if len(to) != 1 {
+		return 2, fmt.Errorf("%w: --follow-up and --news-within require exactly one recipient (got %d)", ErrUsage, len(to))
+	}
 	if rec.Role == core.ConsultantRole {
 		return 1, refusal(fault.PermissionDenied, core.ReasonConsultIsolated, "consultant %s cannot arm --follow-up or --news-within (%s)", rec.Handle, core.ReasonConsultIsolated)
 	}
-	if len(to) != 1 {
-		return 2, fmt.Errorf("%w: --follow-up and --news-within require exactly one recipient (got %d)", ErrUsage, len(to))
+	if rec.Kind.InProcess() {
+		return 1, fault.New(fault.FailedPrecondition, "in-process harness %s (%s) runs without an amq wake daemon, so --follow-up and --news-within reminders cannot be promoted", rec.Handle, rec.Kind).With("reason", "wakerless_harness")
 	}
 	return 0, nil
 }

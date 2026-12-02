@@ -279,7 +279,7 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		Remaining app.DrainRemaining `json:"remaining"`
 	}
 	hasData, callErr := m.runPartial("drain", args, &res)
-	if callErr != nil && (!hasData || (len(res.Drained) == 0 && len(res.Passive) == 0)) {
+	if callErr != nil && (!hasData || (!forTurn && len(res.Drained) == 0)) {
 		return cli.Result{}, callErr
 	}
 	if res.Drained == nil {

@@ -64,14 +64,16 @@ func (s traceScope) filter(v any) any {
 	return filtered
 }
 
-// filterFollow scopes amq trace --follow's follow block fail-closed:
-//   - searched keeps only this adapter's root (never peer-project roots);
-//   - recipients keeps only the caller or authorized recipients of the traced
-//     message in this root;
-//   - status and scope are derived strictly from the kept local recipients so
-//     denied recipients or peer roots never leak through aggregate fields;
-//   - replies keeps only messages the caller may read, and derives reply.status
-//     strictly from the kept replies so hidden replies never leak.
+// filterFollow scopes amq trace --follow's follow block fail-closed to this
+// adapter's local root only:
+//   - searched keeps only this adapter's root (never peer or sibling session roots);
+//   - recipients are derived from authorized recipients of the traced message
+//     matched exclusively against local-root hits (r.root == s.m.root), emitting
+//     an identical normalized not_found row whenever no local hit exists so a
+//     copy in a sibling session or peer root never alters the output;
+//   - status and scope are derived strictly from the kept local recipients;
+//   - replies keeps only messages the caller may read at an allowed local
+//     destination, and derives reply.status strictly from the kept replies.
 func (s traceScope) filterFollow(raw any) map[string]any {
 	f, ok := raw.(map[string]any)
 	if !ok {
@@ -85,6 +87,7 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 		out["scope"] = "project"
 	}
 	searched := []any{}
+	localSession := ""
 	if list, ok := f["searched"].([]any); ok {
 		for _, item := range list {
 			m, ok := item.(map[string]any)
@@ -98,6 +101,7 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 			entry := map[string]any{"root": rRoot}
 			if sess, ok := m["session"].(string); ok {
 				entry["session"] = sess
+				localSession = sess
 			}
 			if st, ok := m["status"].(string); ok && st != "" {
 				entry["status"] = st
@@ -107,8 +111,9 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 	}
 	out["searched"] = searched
 
-	recipients := []any{}
-	foundRecipients := 0
+	// Collect only local-root hits (ignoring both foreign-root hits and
+	// upstream's project-wide rootless not_found rows).
+	localHits := map[string]map[string]any{}
 	if list, ok := f["recipients"].([]any); ok {
 		for _, item := range list {
 			r, ok := item.(map[string]any)
@@ -119,15 +124,30 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 			if handle == "" {
 				continue
 			}
-			if rRoot, _ := r["root"].(string); rRoot != "" && !sameCanonicalPath(rRoot, s.m.root) {
+			rRoot, _ := r["root"].(string)
+			if rRoot == "" || !sameCanonicalPath(rRoot, s.m.root) {
 				continue
 			}
-			if handle != s.m.me() {
-				if !slices.Contains(s.traced.header.To, handle) || !s.maySeeParty(handle, s.traced.header) {
-					continue
-				}
+			if _, exists := localHits[handle]; !exists {
+				localHits[handle] = r
 			}
-			entry := map[string]any{"handle": handle}
+		}
+	}
+
+	recipients := []any{}
+	foundRecipients := 0
+	seen := map[string]bool{}
+	for _, handle := range s.traced.header.To {
+		if handle == "" || seen[handle] {
+			continue
+		}
+		seen[handle] = true
+		if handle != s.m.me() && !s.maySeeParty(handle, s.traced.header) {
+			continue
+		}
+		var entry map[string]any
+		if r, ok := localHits[handle]; ok {
+			entry = map[string]any{"handle": handle}
 			for _, k := range []string{"root", "session", "delivery", "receipt"} {
 				if v, ok := r[k].(string); ok {
 					entry[k] = v
@@ -136,11 +156,18 @@ func (s traceScope) filterFollow(raw any) map[string]any {
 			if rep, ok := r["reply"].(map[string]any); ok {
 				entry["reply"] = s.filterFollowReply(rep)
 			}
-			if followRecipientFound(entry) {
-				foundRecipients++
+		} else {
+			entry = map[string]any{
+				"handle":   handle,
+				"session":  localSession,
+				"delivery": "not_found",
+				"receipt":  "none",
 			}
-			recipients = append(recipients, entry)
 		}
+		if followRecipientFound(entry) {
+			foundRecipients++
+		}
+		recipients = append(recipients, entry)
 	}
 	out["recipients"] = recipients
 	switch {
@@ -165,6 +192,26 @@ func followRecipientFound(entry map[string]any) bool {
 }
 
 func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
+	var cleanDest map[string]any
+	destAllowed := false
+	if dest, ok := rep["destination"].(map[string]any); ok {
+		dh, _ := dest["handle"].(string)
+		dRoot, _ := dest["root"].(string)
+		rootOK := dRoot != "" && sameCanonicalPath(dRoot, s.m.root)
+		if !rootOK || dh == "" || (dh != s.m.me() && dh != s.traced.header.From) {
+			// Reply evidence sourced from a foreign root or unauthorized
+			// destination must not leak through replies, delivery, or receipt.
+			return map[string]any{
+				"status":  "none",
+				"replies": []any{},
+			}
+		}
+		destAllowed = true
+		cleanDest = map[string]any{"handle": dh, "root": dRoot}
+		if sess, ok := dest["session"].(string); ok {
+			cleanDest["session"] = sess
+		}
+	}
 	replies := []any{}
 	if list, ok := rep["replies"].([]any); ok {
 		for _, item := range list {
@@ -184,9 +231,16 @@ func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
 				continue
 			}
 			clean := map[string]any{"id": id}
-			for _, k := range []string{"from", "kind", "delivery", "receipt"} {
+			for _, k := range []string{"from", "kind"} {
 				if v, ok := rm[k].(string); ok && v != "" {
 					clean[k] = v
+				}
+			}
+			if destAllowed {
+				for _, k := range []string{"delivery", "receipt"} {
+					if v, ok := rm[k].(string); ok && v != "" {
+						clean[k] = v
+					}
 				}
 			}
 			replies = append(replies, clean)
@@ -200,20 +254,8 @@ func (s traceScope) filterFollowReply(rep map[string]any) map[string]any {
 		"status":  status,
 		"replies": replies,
 	}
-	if dest, ok := rep["destination"].(map[string]any); ok {
-		dh, _ := dest["handle"].(string)
-		dRoot, _ := dest["root"].(string)
-		rootOK := dRoot == "" || sameCanonicalPath(dRoot, s.m.root)
-		if rootOK && dh != "" && (dh == s.m.me() || dh == s.traced.header.From) {
-			cleanDest := map[string]any{"handle": dh}
-			if dRoot != "" {
-				cleanDest["root"] = dRoot
-			}
-			if sess, ok := dest["session"].(string); ok {
-				cleanDest["session"] = sess
-			}
-			out["destination"] = cleanDest
-		}
+	if cleanDest != nil {
+		out["destination"] = cleanDest
 	}
 	return out
 }

@@ -1025,4 +1025,54 @@ body
 	if hr.code == 0 || !strings.Contains(hr.stdout, "second-wake") || !strings.Contains(hr.stdout, "[truncated:") || hr.stderr == "" {
 		t.Fatalf("human partial drain: code=%d stdout=%q stderr=%q", hr.code, hr.stdout, hr.stderr)
 	}
+
+	// Failing on the VERY FIRST item in --for-turn (0 committed items) must
+	// still emit the decoded batch with meta.complete=false and accurate remaining counts.
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	_, _ = machine(t, "mail", "drain", "--for-turn") // clear prior passive tail
+	t.Setenv("REX_BLOCK", "block:codex-01")
+	if code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "status", "--notify", "passive", "--subject", "only-passive", "--body", "still unread"); code != 0 {
+		t.Fatalf("send passive: %d %+v", code, env.Error)
+	}
+	if err := os.WriteFile(filepath.Join(amq.Inbox(root, "claude-02"), "zz-no-thread-first.md"), []byte(strings.ReplaceAll(bad, "zz-no-thread", "zz-no-thread-first")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_BLOCK", "block:claude-02")
+	r0 := invoke(t, "", "mail", "drain", "--for-turn", "--json")
+	if r0.code == 0 {
+		t.Fatalf("expected non-zero exit when first item fails read: %s", r0.stdout)
+	}
+	var env0 struct {
+		OK    bool            `json:"ok"`
+		Data  json.RawMessage `json:"data"`
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Meta struct {
+			Complete *bool `json:"complete"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal([]byte(r0.stdout), &env0); err != nil {
+		t.Fatalf("decode zero-prefix partial envelope: %v\n%s", err, r0.stdout)
+	}
+	if env0.OK || env0.Error == nil || env0.Meta.Complete == nil || *env0.Meta.Complete {
+		t.Fatalf("expected ok=false, error!=nil, meta.complete=false; got %s", r0.stdout)
+	}
+	var got0 struct {
+		Items     []map[string]any `json:"items"`
+		Passive   []map[string]any `json:"passive"`
+		Total     int              `json:"total"`
+		Truncated bool             `json:"truncated"`
+		Remaining struct {
+			Urgent   int `json:"urgent"`
+			Eligible int `json:"eligible"`
+			Passive  int `json:"passive"`
+		} `json:"remaining"`
+	}
+	if err := json.Unmarshal(env0.Data, &got0); err != nil {
+		t.Fatalf("decode zero-prefix partial data: %v (%s)", err, env0.Data)
+	}
+	if got0.Total != 0 || len(got0.Items) != 0 || len(got0.Passive) != 0 || !got0.Truncated || got0.Remaining.Passive != 1 {
+		t.Fatalf("zero-prefix for-turn failure lost remaining counts: %+v (%s)", got0, r0.stdout)
+	}
 }

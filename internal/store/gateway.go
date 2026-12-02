@@ -125,6 +125,8 @@ type Provenance struct {
 	ControlRequestID string          `json:"control_request_id,omitempty"`
 	System           bool            `json:"system,omitempty"`
 	Hub              core.HubKey     `json:"hub,omitempty"`
+	HasFollowUp      bool            `json:"has_follow_up,omitempty"`
+	HasNewsWithin    bool            `json:"has_news_within,omitempty"`
 	From             core.Endpoint   `json:"from"`
 	To               []core.Endpoint `json:"to"`
 	At               time.Time       `json:"at"`
@@ -199,6 +201,24 @@ func (s Store) ProvenanceOf(id, token string, from core.Handle, to []string) (Pr
 	if !ok {
 		// Committed between the two reads (or never pending).
 		return readProvenance(s.provenancePath(id))
+	}
+	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
+		return Provenance{}, false, nil
+	}
+	return p, true, nil
+}
+
+// PendingProvenanceOf looks up an in-flight pending provenance record matching
+// token, sender from, and recipients to. Unlike ProvenanceOf, it never falls
+// back to a settled record, so historical sends cannot be replayed once
+// CommitProvenance has completed.
+func (s Store) PendingProvenanceOf(token string, from core.Handle, to []string) (Provenance, bool, error) {
+	if token == "" {
+		return Provenance{}, false, nil
+	}
+	p, ok, err := readProvenance(s.pendingPath(token))
+	if err != nil || !ok {
+		return Provenance{}, false, err
 	}
 	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
 		return Provenance{}, false, nil

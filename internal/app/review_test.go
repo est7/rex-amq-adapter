@@ -722,6 +722,114 @@ func TestTraceScopeFollowDropsCrossRootEntries(t *testing.T) {
 	if emptyFollow["status"] != "not_found" {
 		t.Fatalf("zero visible recipients follow.status = %v, want not_found", emptyFollow["status"])
 	}
+
+	// Reply sourced from a foreign destination root drops replies, delivery, and receipt
+	// even if the reply message ID would otherwise be readable locally.
+	replyID := sendJSON(t, e, context.Background(), "claude-02", "--to", "codex-01", "--subject", "r", "--body", "ok")
+	foreignDestRaw := map[string]any{
+		"message_id": "m-1",
+		"follow": map[string]any{
+			"message_id": "m-1",
+			"scope":      "project",
+			"status":     "found",
+			"searched":   []any{map[string]any{"root": e.Paths.Root(), "session": "", "status": "read"}},
+			"recipients": []any{
+				map[string]any{
+					"handle": "claude-02", "root": e.Paths.Root(), "delivery": "cur", "receipt": "drained",
+					"reply": map[string]any{
+						"status":      "replied",
+						"destination": map[string]any{"root": "/tmp/foreign-project/.agent-mail", "handle": "codex-01"},
+						"replies": []any{
+							map[string]any{"id": replyID, "from": "claude-02", "delivery": "new", "receipt": "none"},
+						},
+					},
+				},
+			},
+		},
+	}
+	fdOut, _ := json.Marshal(scope.filter(foreignDestRaw))
+	if strings.Contains(string(fdOut), replyID) || strings.Contains(string(fdOut), "foreign-project") || !strings.Contains(string(fdOut), `"status":"none"`) {
+		t.Fatalf("foreign destination reply leaked: %s", fdOut)
+	}
+}
+
+// Creating or mutating a copy of a traced message in a registered sibling AMQ
+// session root never changes managed `mail trace --follow` output: local-miss
+// rows normalize identically whether a sibling root holds a copy or not, and
+// local hits stay "found" without exposing the sibling root.
+func TestManagedMailTraceFollowInvariantToSiblingSessionRoot(t *testing.T) {
+	e, ctx := managedWorld(t)
+	needsAmq(t, e, "amq session create and trace --follow")
+
+	// Register a sibling AMQ session root under the adapter's root.
+	var sOut, sErr bytes.Buffer
+	if code, err := e.AMQ.Run(ctx, nil, &sOut, &sErr, "session", "create", "s2", "--root", e.Paths.Root()); err != nil || code != 0 {
+		t.Fatalf("amq session create s2: code=%d err=%v stderr=%s", code, err, sErr.String())
+	}
+	siblingRoot := filepath.Join(e.Paths.Root(), "s2")
+	if err := e.AMQ.EnsureMailbox(ctx, siblingRoot, "claude-02"); err != nil {
+		t.Fatalf("sibling mailbox: %v", err)
+	}
+
+	id := sendJSON(t, e, ctx, "codex-01", "--to", "claude-02", "--subject", "s", "--body", "b")
+	localCopy := filepath.Join(amq.Inbox(e.Paths.Root(), "claude-02"), id+".md")
+	saved, err := os.ReadFile(localCopy)
+	if err != nil {
+		t.Fatalf("read local copy: %v", err)
+	}
+	if err := os.Remove(localCopy); err != nil {
+		t.Fatalf("remove local copy: %v", err)
+	}
+
+	traceFollowJSON := func() (map[string]any, string) {
+		t.Helper()
+		out, code, err := run(t, e, ctx, "codex-01", "trace", id, "--follow", "--json")
+		if err != nil || code != 0 {
+			t.Fatalf("trace --follow: %d %v %s", code, err, out)
+		}
+		var doc struct {
+			Follow map[string]any `json:"follow"`
+		}
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		b, _ := json.Marshal(doc.Follow)
+		return doc.Follow, string(b)
+	}
+
+	// Case 1: neither root holds claude-02's copy.
+	missBefore, missBeforeJSON := traceFollowJSON()
+	if missBefore["status"] != "not_found" {
+		t.Fatalf("before sibling copy: status=%v, want not_found (%s)", missBefore["status"], missBeforeJSON)
+	}
+	if rs, _ := missBefore["recipients"].([]any); len(rs) != 1 || rs[0].(map[string]any)["handle"] != "claude-02" || rs[0].(map[string]any)["delivery"] != "not_found" {
+		t.Fatalf("before sibling copy: recipients=%+v", rs)
+	}
+
+	// Case 2: only the registered sibling session root holds claude-02's copy.
+	siblingCopy := filepath.Join(amq.Inbox(siblingRoot, "claude-02"), id+".md")
+	if err := os.WriteFile(siblingCopy, saved, 0o600); err != nil {
+		t.Fatalf("write sibling copy: %v", err)
+	}
+	_, missAfterJSON := traceFollowJSON()
+	if missBeforeJSON != missAfterJSON {
+		t.Fatalf("sibling session copy changed managed trace --follow output:\nbefore: %s\nafter:  %s", missBeforeJSON, missAfterJSON)
+	}
+	if strings.Contains(missAfterJSON, "s2") {
+		t.Fatalf("managed trace --follow leaked sibling session: %s", missAfterJSON)
+	}
+
+	// Case 3: both local and sibling roots hold claude-02's copy -> local "found" only.
+	if err := os.WriteFile(localCopy, saved, 0o600); err != nil {
+		t.Fatalf("restore local copy: %v", err)
+	}
+	hitFollow, hitJSON := traceFollowJSON()
+	if hitFollow["status"] != "found" || strings.Contains(hitJSON, "/s2") {
+		t.Fatalf("local+sibling copy follow = %s, want status=found with no sibling root", hitJSON)
+	}
+	if rs, _ := hitFollow["recipients"].([]any); len(rs) != 1 || rs[0].(map[string]any)["delivery"] != "new" {
+		t.Fatalf("local+sibling recipients = %+v", rs)
+	}
 }
 
 // [F2 re-review] amq trace scans the whole root, and its diagnostic text can

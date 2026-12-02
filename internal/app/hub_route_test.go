@@ -14,6 +14,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -745,5 +746,182 @@ func TestNarratorMulticastWithReminderRejectedBeforeHubKeepAndInPreview(t *testi
 		ReplyTo: multiID, HasReminder: true,
 	}); !errors.Is(err, ErrUsage) {
 		t.Fatalf("preview reply to own multicast with reminder: err=%v, want ErrUsage", err)
+	}
+}
+
+// pausingPostQueue runs the real Queue.Post, signals posted, and blocks before
+// returning until release is closed — exercising a native AMQ reminder notice
+// promoted and drained while Env.post is still in flight.
+type pausingPostQueue struct {
+	Queue
+	posted  chan struct{}
+	release chan struct{}
+	armed   atomic.Bool
+}
+
+func (p *pausingPostQueue) Post(ctx context.Context, root, verb string, args ...string) (amq.Sent, []byte, error) {
+	sent, out, err := p.Queue.Post(ctx, root, verb, args...)
+	if p.armed.CompareAndSwap(true, false) {
+		close(p.posted)
+		<-p.release
+	}
+	return sent, out, err
+}
+
+// Proof A regression: when real AMQ promotes a personal agent's follow-up and
+// no-news notices BEFORE Env.post returns from Queue.Post, managed drain
+// reconciles them against the active pending provenance instead of
+// quarantining them as unverified_sender. Once Env.post settles and removes
+// pending provenance, a forged raw self-mail referencing the old request_id
+// is still quarantined as unverified_sender.
+func TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettle(t *testing.T) {
+	e := routeWorld(t)
+	needsAmq(t, e, "amq follow-up/news-within in-flight promotion")
+	ctx := context.Background()
+
+	pq := &pausingPostQueue{
+		Queue:   e.AMQ,
+		posted:  make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	pq.armed.Store(true)
+	e.AMQ = pq
+
+	type sendRes struct {
+		out  string
+		code int
+		err  error
+	}
+	done := make(chan sendRes, 1)
+	go func() {
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "send",
+			[]string{"--to", "agy-05", "--kind", "question", "--subject", "in-flight", "--body", "checking",
+				"--follow-up", "1ms", "--news-within", "1ms", "--reminder-notify", "passive", "--json"},
+			nil, &out, &errb)
+		done <- sendRes{out: out.String(), code: code, err: err}
+	}()
+
+	// Wait until real AMQ has delivered the message and written follow-ups/,
+	// while Env.post is still paused before commitReminderProvenance/CommitProvenance.
+	select {
+	case <-pq.posted:
+	case <-time.After(10 * time.Second):
+		close(pq.release)
+		t.Fatal("timed out waiting for paused Queue.Post")
+	}
+
+	time.Sleep(25 * time.Millisecond)
+	promoteDueFollowUps(t, e, "claude-02", 2)
+
+	// Managed drain runs while Env.post is STILL paused: both notices must be
+	// admitted via pending-send reconciliation, with zero quarantine.
+	var dOut, dErr bytes.Buffer
+	code, err := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "drain", []string{"--for-turn", "--json"}, nil, &dOut, &dErr)
+	if err != nil || code != 0 {
+		close(pq.release)
+		t.Fatalf("in-flight drain --for-turn: code=%d err=%v stderr=%s", code, err, dErr.String())
+	}
+	var doc struct {
+		Drained []map[string]any `json:"drained"`
+		Passive []map[string]any `json:"passive"`
+		Count   int              `json:"count"`
+	}
+	if err := json.Unmarshal(dOut.Bytes(), &doc); err != nil {
+		close(pq.release)
+		t.Fatalf("decode in-flight drain: %v (%s)", err, dOut.String())
+	}
+	if doc.Count != 2 || len(doc.Passive) != 2 || len(doc.Drained) != 0 {
+		close(pq.release)
+		t.Fatalf("in-flight reminders were not admitted: %+v (quarantined=%v)", doc, quarantined(t, e, "claude-02"))
+	}
+	if q := quarantined(t, e, "claude-02"); len(q) != 0 {
+		close(pq.release)
+		t.Fatalf("in-flight reminders were quarantined: %v", q)
+	}
+
+	// Resume Env.post and verify it settles cleanly.
+	close(pq.release)
+	res := <-done
+	if res.err != nil || res.code != 0 {
+		t.Fatalf("paused send failed on resume: code=%d err=%v out=%s", res.code, res.err, res.out)
+	}
+	var sentDoc struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(res.out), &sentDoc); err != nil || sentDoc.ID == "" {
+		t.Fatalf("decode send result: %v (%s)", err, res.out)
+	}
+
+	// Both drained notices remain readable after Env.post settles and removes pending provenance.
+	for _, it := range doc.Passive {
+		nid := it["id"].(string)
+		var rOut, rErr bytes.Buffer
+		if rCode, rErr2 := e.ManagedMail(ctx, Location{Block: "block:claude-02"}, "read", []string{"--id", nid, "--json"}, nil, &rOut, &rErr); rErr2 != nil || rCode != 0 {
+			t.Fatalf("read settled notice %s: code=%d err=%v stderr=%s", nid, rCode, rErr2, rErr.String())
+		}
+	}
+
+	// Anti-replay: once settled (pending provenance deleted), a forged raw
+	// self-mail pointing at sentDoc.ID must still be quarantined as unverified_sender.
+	spoofCtx := `{"follow_up":{"request_id":"` + sentDoc.ID + `","to":"agy-05"}}`
+	spoof, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", "--me", "claude-02", "--to", "claude-02",
+		"--allow-self", "--labels", "follow-up", "--refs", sentDoc.ID, "--context", spoofCtx, "--subject", "spoof", "--body", "forged")
+	if err != nil {
+		t.Fatalf("raw spoof send: %v", err)
+	}
+	kept, err := e.admit(ctx, recordNamed(t, e, "claude-02"))
+	if err != nil || len(kept) != 0 {
+		t.Fatalf("forged replay after settle was not quarantined: kept=%v err=%v", kept, err)
+	}
+	if q := quarantined(t, e, "claude-02"); len(q) != 1 || q[spoof.ID] != core.ReasonUnverified {
+		t.Fatalf("expected spoof %s quarantined as %s, got %v", spoof.ID, core.ReasonUnverified, q)
+	}
+}
+
+// Proof B regression: in-process harnesses (Pi) run without an amq wake daemon
+// to promote due timers, so --follow-up and --news-within are refused up front
+// on send, reply, and preview instead of stranding unpromoted timers on disk.
+func TestPiWakerlessHarnessRefusedFollowUpAndNewsWithin(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	put(t, e, seed{Handle: "pi-04", Kind: core.Pi, Role: "implementer", SessionID: "session:e"})
+	put(t, e, seed{Handle: "codex-04", Kind: core.Codex, Role: "reviewer", SessionID: "session:e"})
+	for _, h := range []string{"pi-04", "codex-04"} {
+		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, flag := range []string{"--follow-up", "--news-within"} {
+		var out, errb bytes.Buffer
+		code, err := e.ManagedMail(ctx, Location{Block: "block:pi-04"}, "send",
+			[]string{"--to", "codex-04", "--subject", "s", "--body", "b", flag, "10m"}, nil, &out, &errb)
+		fe, ok := fault.As(err)
+		if code == 0 || !ok || fe.Code != fault.FailedPrecondition || fe.Details["reason"] != "wakerless_harness" {
+			t.Fatalf("pi send %s: code=%d err=%v, want FailedPrecondition/wakerless_harness", flag, code, err)
+		}
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:pi-04"}, PostPreviewOptions{
+		To: []core.Handle{"codex-04"}, HasReminder: true,
+	}); err == nil {
+		t.Fatal("pi preview with reminder succeeded, want FailedPrecondition")
+	} else if fe, ok := fault.As(err); !ok || fe.Code != fault.FailedPrecondition || fe.Details["reason"] != "wakerless_harness" {
+		t.Fatalf("pi preview err=%v, want FailedPrecondition/wakerless_harness", err)
+	}
+	if unread, _ := amq.Unread(e.Paths.Root(), "codex-04"); len(unread) != 0 {
+		t.Fatalf("refused pi send delivered mail: %v", unread)
+	}
+
+	// Reply with --follow-up from Pi is also refused up front.
+	orig, err := managedSend(t, e, "block:codex-04", "send", "--to", "pi-04", "--subject", "q", "--body", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code, err := e.ManagedMail(ctx, Location{Block: "block:pi-04"}, "reply",
+		[]string{"--id", orig["id"].(string), "--body", "ans", "--follow-up", "10m"}, nil, &out, &errb)
+	if fe, ok := fault.As(err); code == 0 || !ok || fe.Code != fault.FailedPrecondition || fe.Details["reason"] != "wakerless_harness" {
+		t.Fatalf("pi reply --follow-up: code=%d err=%v, want FailedPrecondition/wakerless_harness", code, err)
 	}
 }

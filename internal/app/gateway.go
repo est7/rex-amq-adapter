@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -73,6 +74,23 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 	if err != nil {
 		return core.Decision{}, core.Endpoint{}, err
 	}
+	if !ok {
+		if rp, rok, rerr := e.reconcilePendingReminder(reader, h); rerr != nil {
+			return core.Decision{}, core.Endpoint{}, rerr
+		} else if rok {
+			p, ok = rp, true
+		} else {
+			// Linearize with Env.post committing provenance/<notice_id>.json
+			// before deleting provenance/pending/<token>.json: if the pending
+			// send finished between our two reads, the committed notice
+			// provenance is already on disk now.
+			if p2, ok2, err2 := e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To); err2 != nil {
+				return core.Decision{}, core.Endpoint{}, err2
+			} else if ok2 {
+				p, ok = p2, true
+			}
+		}
+	}
 	from, op := p.From, p.Operation(reader.Handle)
 	if !ok {
 		if from, err = e.endpointOf(core.Handle(h.From)); err != nil {
@@ -85,6 +103,79 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 		op.Addressed = &core.Endpoint{}
 	}
 	return core.CanExchange(from, reader, op, links), from, nil
+}
+
+type followUpNoticeContext struct {
+	RequestID string `json:"request_id"`
+	To        string `json:"to"`
+}
+
+// reconcilePendingReminder vouches for a native AMQ follow-up or no-news
+// reminder notice promoted while its parent Env.post call is still in flight
+// (or crashed before CommitProvenance removed provenance/pending/<token>.json).
+// It verifies that the parent request on disk carries an active pending
+// adapter token whose armed timer type matches the notice, returning the
+// parent send's placed sender endpoint so role and generation fences still hold.
+func (e Env) reconcilePendingReminder(reader core.Endpoint, h amq.Header) (store.Provenance, bool, error) {
+	if h.From == "" || h.From != string(reader.Handle) || !slices.Equal(h.To, []string{h.From}) {
+		return store.Provenance{}, false, nil
+	}
+	if !slices.Contains(h.Labels, "follow-up") {
+		return store.Provenance{}, false, nil
+	}
+	var fu followUpNoticeContext
+	if !h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
+		return store.Provenance{}, false, nil
+	}
+	reqHdr, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
+	if !found || reqHdr.ID != fu.RequestID || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{fu.To}) {
+		return store.Provenance{}, false, nil
+	}
+	isNoNews := slices.Contains(h.Labels, "no-news")
+	if isNoNews {
+		if reqHdr.NewsBy == nil {
+			return store.Provenance{}, false, nil
+		}
+	} else if reqHdr.ReplyBy == nil {
+		return store.Provenance{}, false, nil
+	}
+	var reqAC adapterContext
+	if !reqHdr.ContextOf(store.ProvenanceContextKey, &reqAC) || reqAC.Token == "" {
+		return store.Provenance{}, false, nil
+	}
+	reqProv, ok, err := e.Store.PendingProvenanceOf(reqAC.Token, core.Handle(reqHdr.From), reqHdr.To)
+	if err != nil || !ok {
+		return store.Provenance{}, false, err
+	}
+	if reqProv.From.Handle != reader.Handle {
+		return store.Provenance{}, false, nil
+	}
+	if isNoNews && !reqProv.HasNewsWithin {
+		return store.Provenance{}, false, nil
+	}
+	if !isNoNews && !reqProv.HasFollowUp {
+		return store.Provenance{}, false, nil
+	}
+	return store.Provenance{
+		ID:   h.ID,
+		Op:   core.OpSend,
+		From: reqProv.From,
+		To:   []core.Endpoint{reqProv.From},
+		At:   reqProv.At,
+	}, true, nil
+}
+
+func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID string) (amq.Header, bool) {
+	root := e.Paths.Root()
+	if hdr, err := amq.ReadHeader(root, string(sender), amq.BoxSent, reqID); err == nil {
+		return hdr, true
+	}
+	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} {
+		if hdr, err := amq.ReadHeader(root, string(recipient), box, reqID); err == nil {
+			return hdr, true
+		}
+	}
+	return amq.Header{}, false
 }
 
 // admit is the arrival gate: it moves the unread mail rec may not receive
@@ -261,6 +352,10 @@ type Outgoing struct {
 	// Check applies the gateway before sending: an agent's own send. The
 	// adapter's notices in an agent's name are judged on arrival only.
 	Check bool
+	// HasFollowUp and HasNewsWithin record which native AMQ reminder timers
+	// this send requested in pending provenance before AMQ.Post runs.
+	HasFollowUp   bool
+	HasNewsWithin bool
 }
 
 // post sends o through amq, recording its provenance first under a token
@@ -336,7 +431,12 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	if err != nil {
 		return amq.Sent{}, nil, err
 	}
-	p := store.Provenance{Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID, System: o.Op.System, Hub: o.Op.Hub, From: from, At: e.Now().UTC()}
+	p := store.Provenance{
+		Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID,
+		System: o.Op.System, Hub: o.Op.Hub,
+		HasFollowUp: o.HasFollowUp, HasNewsWithin: o.HasNewsWithin,
+		From: from, At: e.Now().UTC(),
+	}
 	if p.To, err = e.checkedRecipients(from, to, o, links); err != nil {
 		return amq.Sent{}, nil, err
 	}
@@ -360,12 +460,14 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		// vouches for a delivered copy by the token it carries.
 		return sent, out, err
 	}
+	// Commit reminder notice provenance BEFORE CommitProvenance(p) removes the
+	// pending record so a concurrently promoted notice never sees a gap.
+	e.commitReminderProvenance(from, sent)
 	p.ID = sent.ID
 	if cerr := e.Store.CommitProvenance(p); cerr != nil {
 		// Delivered: the pending record still vouches for it.
 		fmt.Fprintf(Diagnostics, "record the provenance of %s: %v\n", sent.ID, cerr)
 	}
-	e.commitReminderProvenance(from, sent)
 	return sent, out, err
 }
 
