@@ -408,3 +408,28 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		}
 	})
 }
+
+// A consultant is supervised by no watchdog (RoleCaps), so inject-time
+// stuck-delivery escalation covers it even in a session whose lead is live,
+// while a crew member there is left to the lead's watchPeer loop.
+func TestInjectEscalatesStuckConsultantBesideALiveLead(t *testing.T) {
+	term := &fakeTerm{fgPID: os.Getpid()}
+	e := fixture(t, term)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, s := range []seed{
+		{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:o", WindowID: "window:1"},
+		{Handle: "codex-02", Kind: core.Codex, Role: "implementer", BlockID: "block:i", WindowID: "window:2"},
+		{Handle: "agy-03", Kind: core.Agy, Role: core.ConsultantRole, BlockID: "block:c", WindowID: "window:3"},
+	} {
+		s.Server, s.SessionID, s.AgentPID, s.AdoptedAt = fakeServer, "$led", term.fgPID, now
+		if err := putSeed(e.Store, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.shouldEscalateFromInject(recordNamed(t, e, "codex-02")) {
+		t.Fatal("crew member beside a live lead escalated from inject; its lead's watchdog owns it")
+	}
+	if !e.shouldEscalateFromInject(recordNamed(t, e, "agy-03")) {
+		t.Fatal("consultant beside a live lead did not escalate from inject; no watchdog supervises it")
+	}
+}
