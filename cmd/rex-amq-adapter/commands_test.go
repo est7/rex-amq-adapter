@@ -725,6 +725,11 @@ esac
 			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() {
+		for _, h := range []string{"codex-01", "claude-02"} {
+			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
+		}
+	})
 
 	// Send 1 passive, 1 long wake, and 1 urgent message as codex-01 via the CLI.
 	t.Setenv("REX_BLOCK", "block:codex-01")
@@ -838,6 +843,11 @@ esac
 			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() {
+		for _, h := range []string{"codex-01", "claude-02"} {
+			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
+		}
+	})
 
 	t.Setenv("REX_BLOCK", "block:codex-01")
 	code, env := machine(t, "mail", "send", "--to", "claude-02", "--kind", "question", "--subject", "q", "--body", "ready?")
@@ -940,6 +950,11 @@ esac
 			t.Fatal(err)
 		}
 	}
+	t.Cleanup(func() {
+		for _, h := range []string{"codex-01", "claude-02"} {
+			_, _ = amq.RetireHandle(context.Background(), bin, root, h)
+		}
+	})
 
 	// Send one long wake message and one passive message, then plant a
 	// gate-readable message with no thread that sorts after the first wake item.
