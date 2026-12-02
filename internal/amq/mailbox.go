@@ -46,6 +46,12 @@ type Header struct {
 	// Priority is urgent, normal, or low; amq reads a missing one as normal.
 	Priority string `json:"priority,omitempty"`
 	Kind     string `json:"kind,omitempty"`
+	// Notify is wake or passive; amq reads a missing one as wake.
+	Notify string `json:"notify,omitempty"`
+	// ReplyBy and NewsBy are optional follow-up / news deadlines written by
+	// amq send/reply when --follow-up or --news-within is set.
+	ReplyBy *time.Time `json:"reply_by,omitempty"`
+	NewsBy  *time.Time `json:"news_by,omitempty"`
 	// Refs are the messages this one names: the one a reply answers, the
 	// original of a delivery again.
 	Refs []string `json:"refs,omitempty"`
@@ -53,6 +59,10 @@ type Header struct {
 	// own key is read (ContextOf).
 	Context map[string]json.RawMessage `json:"context,omitempty"`
 }
+
+// Passive reports whether the message asks for passive delivery rather than a
+// waking doorbell.
+func (h Header) Passive() bool { return h.Notify == "passive" }
 
 // ContextOf decodes the value under key in the header's context into v;
 // ok is false when there is none or it does not decode.
@@ -237,4 +247,27 @@ func ReadDLQHeader(root, handle string, box Box, dlqID string) (Header, error) {
 		err = fmt.Errorf("dead letter %s of %s has header schema %d", dlqID, handle, h.Schema)
 	}
 	return h, err
+}
+
+// ReminderNoticeIDs returns any deterministic follow-up or news-within notice
+// IDs armed on disk for request reqID in handle's follow-ups directory.
+func ReminderNoticeIDs(root, handle, reqID string) []string {
+	if reqID == "" {
+		return nil
+	}
+	dir := filepath.Join(root, "agents", handle, "follow-ups")
+	var ids []string
+	for _, ext := range []string{".json", ".news"} {
+		b, err := os.ReadFile(filepath.Join(dir, reqID+ext))
+		if err != nil {
+			continue
+		}
+		var doc struct {
+			NoticeID string `json:"notice_id"`
+		}
+		if json.Unmarshal(b, &doc) == nil && doc.NoticeID != "" && !slices.Contains(ids, doc.NoticeID) {
+			ids = append(ids, doc.NoticeID)
+		}
+	}
+	return ids
 }

@@ -1668,8 +1668,16 @@ its mailbox holds mail. It leaves on its event (an Epic's close takes its
 handles and forgets their identities; a retire takes the peer's handle and
 keeps its record) and on a sweep (`SweepRoster`): `agent collect` from
 outside Rex runs one and reports it as `roster` (`pruned`, `forgotten`,
-`kept` with each reason), and each session watcher runs one at most every
-10 minutes host-wide (`roster-swept`, `roster-sweep.lock`). The sweep
+`kept` with each reason), then runs bounded read/sent history cleanup
+(`CleanupHistory`: `amq cleanup --history-older-than 720h --history-max-size
+100MB --yes`, reported as `history`, preserving unread mail, DLQ, malformed
+headers, extension data, open obligations, and armed follow-ups; `agent
+collect` therefore declares `tier: destructive` with `--dry-run`). Each
+session watcher runs `SweepRoster` at most every 10 minutes host-wide
+(`roster-swept`, `roster-sweep.lock`), and under that same lock runs
+`CleanupHistory` at most every 6 hours (`history-cleaned`, written only on
+success so a failed pass retries on the next 10-minute roster tick without
+adding a new flock domain). The sweep
 reads mailboxes from `agents/`, not from `meta/config.json`: it takes the
 mailboxes of adapter-named handles (`<kind>-<NN>`) that have no identity
 left, such as those collection forgot after `ReserveFor`, and forgets a
@@ -1947,8 +1955,48 @@ moves to the quarantine, unread and with no receipt), and on the managed
 the arrival gate fails closed: a file whose header cannot be read is
 quarantined (headers are read whole, as amq reads them). A managed `mail drain`
 reads by exact id only the mail its own gate admitted, one drain per agent at
-a time; a managed `mail trace` shows only evidence about messages the caller may
-read, in their senders' and recipients' mailboxes. What an agent sent from a
+a time (`LockConsume` + `admit`); with `--for-turn`, it sorts that admitted
+batch `urgent` -> other `wake`-eligible (full bodies, capped by
+`--max-body-bytes`) -> `passive` (<=160-char sanitized digest +
+`rex-amq-adapter mail read --id <id>` pointer) before applying `--limit`,
+reports admitted `remaining` counts (`urgent`, `eligible`, `passive`), and
+preserves any decoded `--for-turn` batch (even with zero committed items so
+`remaining` counts are never lost) or non-empty committed legacy batch (with
+`meta.complete=false` and body caps) if a read fails, without invoking raw
+`amq drain --for-turn`.
+Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
+turn, or trigger doorbell injection, and personal failover preserves `--notify
+passive` on redelivery. Managed `mail send` and `mail reply` forward `--notify`,
+`--follow-up`, `--news-within`, and `--reminder-notify` (included in
+`narratorMailRequest` `--op-id` hashing when set), enforce AMQ's
+single-recipient constraint for reminders before Hub keep and in `--dry-run`,
+refuse reminders for consultants (`consultant_reaches_only_its_hubs_personal_agents`)
+and wakerless in-process harnesses such as Pi (`failed_precondition` /
+`wakerless_harness`), record armed timer intent and `sender_pid` in
+`provenance/pending/<token>.json` before `AMQ.Post`, and commit authoritative
+`provenance/<notice_id>.json` before deleting `pending/<token>.json`. While a
+live parent `Env.post` is still in flight (within a bounded grace window),
+`admit` leaves unverified reminder-shaped candidates unread and unexposed
+without prematurely quarantining them — never minting provenance for an
+arbitrary ID (and `Inject` returns retryable `Deferred/reminder_settling`
+before writing or accepting whenever any held waking reminder is settling —
+including in a mixed cohort with other admitted waking mail — so
+`amq wake --retry-until injected` retains the whole cohort until settlement);
+once `Env.post` settles (or exits/expires), only the exact
+AMQ-issued `notice_id` authenticates while any forged self-mail fails closed
+into `unverified_sender` quarantine and moved placements stay fenced. A managed
+`mail trace` (including `--follow`) shows only evidence about messages the
+caller may read, in this root, for authorized parties and readable replies
+(`traceScope.filterFollow` builds recipient rows strictly from local-root hits
+and identical normalized local-miss rows so sibling session or peer roots never
+alter output, drops reply details sourced from foreign or unauthorized
+destinations, derives `follow.status` and `follow.scope` strictly from kept
+local recipients, and resets `reply.status` to `"none"` whenever no visible
+reply remains). All
+adapter `amq` subprocesses strip inherited `AM_ROOT`, `AM_ME`, `AM_SESSION`,
+`AM_BASE_ROOT`, `AM_ROOT_ID`, and `AM_BASE_ROOT_ID` (`amqEnv`), and
+`ParseWakeCheck` treats both `image.status == "outdated"` and `"different"` as
+outdated so wakers hot-replace across `amq` upgrades. What an agent sent from a
 placement it has left is fenced from it too. Each send records its provenance
 under a token in the message's context before amq delivers it, so an arrival
 checked before amq returns the id is judged by it; when amq fails without an

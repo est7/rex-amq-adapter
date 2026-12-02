@@ -3,7 +3,7 @@
  * Formal TLA+ model of rex-amq-adapter's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
- * Sync commit: f431e7bf9eb7ffc067b0c5c254eeb621385ccf79
+ * Sync commit: a2aa4ffdb19d6a206ff1d4ae72c29eb64f04d490
  *
  * Covered Go implementation:
  *   - internal/core/inject.go     (DecideWrite, decideWriteBox, Confirmation.Confirmed, DecideConfirm)
@@ -68,7 +68,8 @@ VARIABLES
     role,              \* "worker" | "stealth"
 
     \* External environment & terminal state
-    unread,            \* BOOLEAN: admitted unread mail waits for this handle
+    unread,            \* BOOLEAN: wake-eligible admitted unread mail waits (len(wakeEligible(admit())) > 0);
+                       \* passive-only non-urgent unread mail abstracts to unread = FALSE (inject.go:121-127)
     box,               \* "empty" | "user_draft" | "ours" | "missing"
     oscWorking,        \* BOOLEAN: OSC 7501 state == working
     oscNewerThanTurn,  \* BOOLEAN: ext.UpdatedAt.After(turn.At)
@@ -405,7 +406,7 @@ InjAssessReady ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:116-122 (admit finds 0 unread -> Accepted/nothing_unread with NO Pending and NO PTY write)
+\* internal/app/inject.go:117-128 (admit + wakeEligible finds 0 wake-eligible unread -> Accepted/nothing_unread with NO Pending and NO PTY write)
 InjAdmitEmpty ==
     /\ injPC = "admit"
     /\ ~unread
@@ -420,7 +421,7 @@ InjAdmitEmpty ==
         erasedUserDraft, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:116-119 (admit fails reading inbox -> Deferred/inbox_unreadable with NO Pending and NO PTY write)
+\* internal/app/inject.go:117-129 (admit fails reading inbox -> Deferred/inbox_unreadable, or any held waking reminder settling -> Deferred/reminder_settling even in mixed cohorts, with NO Pending and NO PTY write)
 InjAdmitFail ==
     /\ faultsLeft > 0
     /\ injPC = "admit"
@@ -435,7 +436,7 @@ InjAdmitFail ==
         erasedUserDraft, falseAccepted, seqRegressed, wdFalseWorking
        >>
 
-\* internal/app/inject.go:116-124 (admit returns non-empty unread IDs; injector retains IDs before SetPending)
+\* internal/app/inject.go:117-130 (admit + wakeEligible returns non-empty wake-eligible IDs; injector retains IDs before SetPending)
 \* Concurrent MailboxDrain may still drain the mailbox while injPC = "set_pending".
 InjAdmitNonEmpty ==
     /\ injPC = "admit"

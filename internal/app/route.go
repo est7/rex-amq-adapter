@@ -470,6 +470,9 @@ func (e Env) redeliverOneStep(ctx context.Context, left agent, id string, links 
 	if hdr.Priority != "" {
 		args = append(args, "--priority", hdr.Priority)
 	}
+	if hdr.Notify != "" && !(hdr.Priority == "urgent" && hdr.Notify == "passive") {
+		args = append(args, "--notify", hdr.Notify)
+	}
 	rc, err := json.Marshal(reroutedContext{ReroutedFrom: id})
 	if err != nil {
 		return "", "", err

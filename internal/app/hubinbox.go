@@ -119,16 +119,20 @@ func narratorOpKey(epic, opID string) string {
 // message, separate from amq-assigned Thread or dynamically selected live
 // recipients.
 type narratorMailRequest struct {
-	To         []core.Handle `json:"to"`
-	Subject    string        `json:"subject"`
-	Thread     string        `json:"thread,omitempty"`
-	Kind       string        `json:"kind,omitempty"`
-	Priority   string        `json:"priority,omitempty"`
-	Labels     []string      `json:"labels,omitempty"`
-	Refs       []string      `json:"refs,omitempty"`
-	Context    string        `json:"context,omitempty"`
-	Body       string        `json:"body"`
-	AllowEmpty bool          `json:"allow_empty,omitempty"`
+	To             []core.Handle `json:"to"`
+	Subject        string        `json:"subject"`
+	Thread         string        `json:"thread,omitempty"`
+	Kind           string        `json:"kind,omitempty"`
+	Priority       string        `json:"priority,omitempty"`
+	Notify         string        `json:"notify,omitempty"`
+	FollowUp       string        `json:"follow_up,omitempty"`
+	NewsWithin     string        `json:"news_within,omitempty"`
+	ReminderNotify string        `json:"reminder_notify,omitempty"`
+	Labels         []string      `json:"labels,omitempty"`
+	Refs           []string      `json:"refs,omitempty"`
+	Context        string        `json:"context,omitempty"`
+	Body           string        `json:"body"`
+	AllowEmpty     bool          `json:"allow_empty,omitempty"`
 }
 
 func (r narratorMailRequest) hash() string {

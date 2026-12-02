@@ -17,7 +17,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 
 ## Coverage & Sync Record
 
-- **Sync commit**: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+- **Sync commit**: `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 - **Covered Epic lifecycle files & functions**:
   - `internal/store/epic_lifecycle.go`: `EpicLifecycle`, `EpicLifecycle.Advance`, `NoteHandBack`, `NoteHandBackOp`, `LatestHandBack`, `HandBackRef.Accepts`, `EpicOpRecord`, `EpicOpRecord.Advance`, `PutEpicOp`, `DeleteEpicOp`, `EpicOps`, `LockEpicLifecycle`
   - `internal/store/policy.go`: `SessionPolicy` (`OpenOpID`), `SessionPolicy`, `PutSessionPolicy`, `SessionPolicies`
@@ -33,7 +33,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 Before relying on a pass, check whether covered files changed since the sync commit:
 
 ```sh
-git diff 6fd93284d3c8cb9ad16b073f4aa72487fea4eaea -- \
+git diff 58060f2c873ba43e8f25c1cef754d6ee2c36a65a -- \
   internal/store/epic_lifecycle.go \
   internal/store/policy.go \
   internal/app/epic.go \
@@ -59,7 +59,7 @@ If any of those files changed, inspect the diff and confirm that `formal/epic-li
 | `ClosedHasNoActiveLinks` | Once `lifecycle.json` is `closed`, `links/` holds no active link to that Epic (`linkEpic` and `Env.link` check `EpicLifecycle != EpicClosed` and `Rex.InspectSession` under `LockEpicLifecycle` before `PutLink`). | A late `PutLink` racing with `CloseEpicFor` leaves a surviving live link pointing at a closed tombstone. |
 | `TestFlockLockOrderAcyclic` | Every production `fsutil.Flock*` call site is classified into a lock domain and all nested `L_outer → L_inner` lock edges form a strict DAG (no self-deadlock and no multi-lock cycle). | Concurrent hooks, watchers, or Epic commands deadlock permanently on non-reentrant POSIX `flock`. |
 
-## Status at Sync Commit `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+## Status at Sync Commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a`
 
 All 7 TLA+ invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, and `ClosedHasNoActiveLinks`) plus deadlock freedom pass exhaustively across all four checked-in TLC configurations, and `TestFlockLockOrderAcyclic` passes with 0 cycles across 20 flock sites (19 domains, 31 edges).
 

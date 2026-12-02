@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -87,6 +90,91 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 	return core.CanExchange(from, reader, op, links), from, nil
 }
 
+// pendingReminderGrace bounds how long admit defers quarantining an unverified
+// reminder-shaped candidate while its live parent Env.post call has not yet
+// returned to commit authoritative notice_id provenance. Once the sender PID
+// exits or the grace window elapses, admit fails closed and quarantines it.
+const pendingReminderGrace = 3 * time.Minute
+
+type followUpNoticeContext struct {
+	RequestID string `json:"request_id"`
+	To        string `json:"to"`
+}
+
+// pendingReminderInFlight reports whether h matches an actively in-flight
+// parent send (live SenderPID within pendingReminderGrace, same placement,
+// matching pending token and armed timer type) whose authoritative notice_id
+// provenance has not been committed yet. It NEVER grants provenance or exposes
+// h: admit uses it only to avoid prematurely quarantining a notice promoted
+// before Queue.Post returned. Once Env.post commits provenance/<notice_id>.json
+// and removes pending/<token>.json, the genuine notice authenticates by its
+// exact AMQ-issued notice_id while any forged candidate fails closed.
+func (e Env) pendingReminderInFlight(reader core.Endpoint, h amq.Header) bool {
+	if h.From == "" || h.From != string(reader.Handle) || !slices.Equal(h.To, []string{h.From}) {
+		return false
+	}
+	if !slices.Contains(h.Labels, "follow-up") {
+		return false
+	}
+	var fu followUpNoticeContext
+	if !h.ContextOf("follow_up", &fu) || fu.RequestID == "" || fu.To == "" || !slices.Contains(h.Refs, fu.RequestID) {
+		return false
+	}
+	reqHdr, found := e.readReminderParentHeader(reader.Handle, core.Handle(fu.To), fu.RequestID)
+	if !found || reqHdr.ID != fu.RequestID || reqHdr.From != h.From || !slices.Equal(reqHdr.To, []string{fu.To}) {
+		return false
+	}
+	isNoNews := slices.Contains(h.Labels, "no-news")
+	if isNoNews {
+		if reqHdr.NewsBy == nil {
+			return false
+		}
+	} else if reqHdr.ReplyBy == nil {
+		return false
+	}
+	var reqAC adapterContext
+	if !reqHdr.ContextOf(store.ProvenanceContextKey, &reqAC) || reqAC.Token == "" {
+		return false
+	}
+	reqProv, ok, err := e.Store.PendingProvenanceOf(reqAC.Token, core.Handle(reqHdr.From), reqHdr.To)
+	if err != nil || !ok {
+		return false
+	}
+	if reqProv.From.Handle != reader.Handle ||
+		reqProv.From.Server != reader.Server ||
+		reqProv.From.SessionID != reader.SessionID ||
+		reqProv.From.Generation != reader.Generation {
+		return false
+	}
+	if isNoNews && !reqProv.HasNewsWithin {
+		return false
+	}
+	if !isNoNews && !reqProv.HasFollowUp {
+		return false
+	}
+	if reqProv.SenderPID <= 0 || processGone(reqProv.SenderPID) {
+		return false
+	}
+	now := e.Now().UTC()
+	if now.Sub(reqProv.At) >= pendingReminderGrace || reqProv.At.After(now.Add(time.Minute)) {
+		return false
+	}
+	return true
+}
+
+func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID string) (amq.Header, bool) {
+	root := e.Paths.Root()
+	if hdr, err := amq.ReadHeader(root, string(sender), amq.BoxSent, reqID); err == nil {
+		return hdr, true
+	}
+	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} {
+		if hdr, err := amq.ReadHeader(root, string(recipient), box, reqID); err == nil {
+			return hdr, true
+		}
+	}
+	return amq.Header{}, false
+}
+
 // admit is the arrival gate: it moves the unread mail rec may not receive
 // into the quarantine, unread and without a receipt, and returns the ids
 // left. For an agent in a session it fails closed: a file whose header
@@ -96,20 +184,28 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 // under (a handle's, an injector's, or a consumer's may be held; the ledger's
 // may not: `agent join` takes it under the lifecycle lock).
 func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
+	kept, _, err := e.admitWithHeld(ctx, rec)
+	return kept, err
+}
+
+// admitWithHeld is admit, additionally returning ids of unverified
+// reminder-shaped candidates deferred because a live parent Env.post has not
+// yet settled authoritative notice_id provenance (kept unread and unexposed).
+func (e Env) admitWithHeld(ctx context.Context, rec agent) ([]string, []string, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	ids, err := amq.Unread(root, h)
 	if err != nil || len(ids) == 0 {
-		return ids, err
+		return ids, nil, err
 	}
 	links, err := e.Store.Links()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reader, err := e.gatewayEndpoint(rec)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var kept []string
+	var kept, held []string
 	for _, id := range ids {
 		var d core.Decision
 		var from core.Endpoint
@@ -126,22 +222,29 @@ func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
 			d = core.Decision{Reason: core.ReasonUnreadableHeader}
 		default:
 			if d, from, err = e.judge(reader, hdr, links); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if d.Allow {
 			kept = append(kept, id)
 			continue
 		}
+		if d.Reason == core.ReasonUnverified && e.pendingReminderInFlight(reader, hdr) {
+			// Parent Env.post is still live and has not yet committed
+			// authoritative notice_id provenance: leave unread and unexposed
+			// instead of admitting an unauthenticated ID or quarantining early.
+			held = append(held, id)
+			continue
+		}
 		quarantined, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !quarantined {
 			kept = append(kept, id)
 		}
 	}
-	return kept, nil
+	return kept, held, nil
 }
 
 // errReaderMoved is an arrival gate whose reader was moved, or replaced,
@@ -261,6 +364,10 @@ type Outgoing struct {
 	// Check applies the gateway before sending: an agent's own send. The
 	// adapter's notices in an agent's name are judged on arrival only.
 	Check bool
+	// HasFollowUp and HasNewsWithin record which native AMQ reminder timers
+	// this send requested in pending provenance before AMQ.Post runs.
+	HasFollowUp   bool
+	HasNewsWithin bool
 }
 
 // post sends o through amq, recording its provenance first under a token
@@ -336,7 +443,13 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 	if err != nil {
 		return amq.Sent{}, nil, err
 	}
-	p := store.Provenance{Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID, System: o.Op.System, Hub: o.Op.Hub, From: from, At: e.Now().UTC()}
+	p := store.Provenance{
+		Token: token, Op: o.Op.Kind, ControlRequestID: o.Op.ControlRequestID,
+		System: o.Op.System, Hub: o.Op.Hub,
+		HasFollowUp: o.HasFollowUp, HasNewsWithin: o.HasNewsWithin,
+		SenderPID: os.Getpid(),
+		From:      from, At: e.Now().UTC(),
+	}
 	if p.To, err = e.checkedRecipients(from, to, o, links); err != nil {
 		return amq.Sent{}, nil, err
 	}
@@ -360,12 +473,45 @@ func (e Env) post(ctx context.Context, o Outgoing) (amq.Sent, []byte, error) {
 		// vouches for a delivered copy by the token it carries.
 		return sent, out, err
 	}
+	// Commit reminder notice provenance BEFORE CommitProvenance(p) removes the
+	// pending record so a concurrently promoted notice never sees a gap.
+	e.commitReminderProvenance(from, sent)
 	p.ID = sent.ID
 	if cerr := e.Store.CommitProvenance(p); cerr != nil {
 		// Delivered: the pending record still vouches for it.
 		fmt.Fprintf(Diagnostics, "record the provenance of %s: %v\n", sent.ID, cerr)
 	}
 	return sent, out, err
+}
+
+// commitReminderProvenance records self-addressed provenance for any
+// deterministic follow-up or news-within notice IDs amq armed for sent.
+// Real AMQ promotes due timers directly into the sender's inbox/new without
+// an adapter context token; committing provenance by notice_id admits those
+// reminders for the same placed sender while keeping unverified raw self-mail
+// quarantined and fencing reminders if the sender moves before they fire.
+func (e Env) commitReminderProvenance(from core.Endpoint, sent amq.Sent) {
+	var ids []string
+	for _, rem := range []*amq.SentReminder{sent.FollowUp, sent.News} {
+		if rem != nil && rem.NoticeID != "" {
+			ids = append(ids, rem.NoticeID)
+		}
+	}
+	if len(ids) == 0 {
+		ids = amq.ReminderNoticeIDs(e.Paths.Root(), string(from.Handle), sent.ID)
+	}
+	for _, nid := range ids {
+		rp := store.Provenance{
+			ID:   nid,
+			Op:   core.OpSend,
+			From: from,
+			To:   []core.Endpoint{from},
+			At:   e.Now().UTC(),
+		}
+		if cerr := e.Store.CommitProvenance(rp); cerr != nil {
+			fmt.Fprintf(Diagnostics, "record the reminder provenance of %s: %v\n", nid, cerr)
+		}
+	}
 }
 
 // sentHeaderWithToken finds the message header in h's outbox that carries token.

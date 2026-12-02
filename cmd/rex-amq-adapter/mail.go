@@ -76,6 +76,44 @@ func (m mailbox) runIn(verb string, args []string, stdin string, v any) error {
 	return nil
 }
 
+// runPartial runs a managed verb whose stdout may already hold a committed
+// JSON prefix when an error happens part way through (such as mail drain).
+// It decodes stdout into v even on error, reporting whether stdout decoded.
+func (m mailbox) runPartial(verb string, args []string, v any) (bool, error) {
+	ctx, cancel := within(m.c, 2*time.Minute)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	code, runErr := m.env.ManagedMail(ctx, m.loc, verb, args, strings.NewReader(""), &stdout, &stderr)
+	var callErr error
+	if runErr != nil {
+		callErr = runErr
+	} else if code != 0 {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if code == 3 {
+			callErr = fault.New(fault.NotFound, "amq %s: %s", verb, msg).With("kind", "message")
+		} else {
+			callErr = fault.New(fault.Internal, "amq %s exited %d: %s", verb, code, msg)
+		}
+	}
+	if v == nil {
+		return false, callErr
+	}
+	raw := bytes.TrimSpace(stdout.Bytes())
+	if len(raw) == 0 {
+		return false, callErr
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		if callErr != nil {
+			return false, callErr
+		}
+		return false, fault.New(fault.Internal, "decode amq %s: %v", verb, err)
+	}
+	return true, callErr
+}
+
 // capBody bounds obj[key] to max bytes, spilling the whole body to the
 // blob cache, and records truncated, full_path, and total_bytes beside it.
 func (m mailbox) capBody(obj map[string]any, key string, max int) error {
@@ -97,7 +135,7 @@ func (m mailbox) capBody(obj map[string]any, key string, max int) error {
 // postArgs are a send's or reply's flags; the body goes on stdin (runIn).
 func postArgs(in cli.Input) []string {
 	var args []string
-	for _, k := range []string{"subject", "kind", "priority", "thread", "refs", "control", "op-id"} {
+	for _, k := range []string{"subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "thread", "refs", "control", "op-id"} {
 		if v := in.Str(k); v != "" {
 			args = append(args, "--"+k, v)
 		}
@@ -105,7 +143,20 @@ func postArgs(in cli.Input) []string {
 	return append(args, "--body=-", "--json")
 }
 
+func validatePostFlags(in cli.Input) error {
+	if in.Str("priority") == "urgent" && in.Str("notify") == "passive" {
+		return fault.New(fault.Usage, "--priority urgent cannot be combined with --notify passive")
+	}
+	if in.Str("reminder-notify") != "" && in.Str("follow-up") == "" && in.Str("news-within") == "" {
+		return fault.New(fault.Usage, "--reminder-notify needs --follow-up or --news-within")
+	}
+	return nil
+}
+
 func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if err := validatePostFlags(in); err != nil {
+		return cli.Result{}, err
+	}
 	var to []core.Handle
 	for _, h := range strings.Split(in.Str("to"), ",") {
 		if !slices.Contains(to, core.Handle(h)) {
@@ -117,6 +168,10 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if len(to) > 1 && in.Str("thread") == "" {
 		return cli.Result{}, fault.New(fault.Usage, "--to names %d recipients, and a send to several needs --thread <name> (one thread they all share)", len(to))
 	}
+	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
+	if hasReminder && len(to) != 1 {
+		return cli.Result{}, fault.New(fault.Usage, "--follow-up and --news-within require exactly one recipient (got %d)", len(to))
+	}
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -126,7 +181,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPost(m.loc, to, "", in.Str("control"))
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{To: to, Control: in.Str("control"), HasReminder: hasReminder})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "subject": in.Str("subject"), "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
@@ -144,6 +199,10 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
+	if err := validatePostFlags(in); err != nil {
+		return cli.Result{}, err
+	}
+	hasReminder := in.Str("follow-up") != "" || in.Str("news-within") != ""
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
 		return cli.Result{}, err
@@ -153,7 +212,7 @@ func mailReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPost(m.loc, nil, in.Str("id"), "")
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{ReplyTo: in.Str("id"), HasReminder: hasReminder})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any
@@ -205,27 +264,89 @@ func mailDrain(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	forTurn := in.Bool("for-turn")
 	args := []string{"--limit", strconv.Itoa(in.Int("limit")), "--json"}
 	if in.Bool("include-body") {
 		args = append(args, "--include-body")
 	}
-	var res struct {
-		Drained []map[string]any `json:"drained"`
-		Count   int              `json:"count"`
+	if forTurn {
+		args = append(args, "--for-turn")
 	}
-	if err := m.run("drain", args, &res); err != nil {
-		return cli.Result{}, err
+	var res struct {
+		Drained   []map[string]any   `json:"drained"`
+		Passive   []map[string]any   `json:"passive"`
+		Count     int                `json:"count"`
+		Remaining app.DrainRemaining `json:"remaining"`
+	}
+	hasData, callErr := m.runPartial("drain", args, &res)
+	if callErr != nil && (!hasData || (!forTurn && len(res.Drained) == 0)) {
+		return cli.Result{}, callErr
 	}
 	if res.Drained == nil {
 		res.Drained = []map[string]any{}
 	}
 	for _, it := range res.Drained {
 		if err := m.capBody(it, "body", in.Int("max-body-bytes")); err != nil {
+			if callErr != nil {
+				return cli.Result{}, callErr
+			}
 			return cli.Result{}, err
 		}
 	}
+	if forTurn {
+		if res.Passive == nil {
+			res.Passive = []map[string]any{}
+		}
+		remTotal := res.Remaining.Urgent + res.Remaining.Eligible + res.Remaining.Passive
+		data := map[string]any{
+			"items":     res.Drained,
+			"passive":   res.Passive,
+			"total":     len(res.Drained) + len(res.Passive),
+			"truncated": remTotal > 0,
+			"remaining": res.Remaining,
+		}
+		return cli.Result{Data: data, Human: drainedForTurnText(res.Drained, res.Passive, res.Remaining), Incomplete: callErr != nil}, callErr
+	}
 	data := cli.List[map[string]any]{Items: res.Drained, Total: len(res.Drained), Truncated: len(res.Drained) >= in.Int("limit")}
-	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body"))}, nil
+	return cli.Result{Data: data, Human: drainedText(m, res.Drained, in.Bool("include-body")), Incomplete: callErr != nil}, callErr
+}
+
+func drainedForTurnText(drained, passive []map[string]any, rem app.DrainRemaining) func(io.Writer) error {
+	return func(w io.Writer) error {
+		total := len(drained) + len(passive)
+		remTotal := rem.Urgent + rem.Eligible + rem.Passive
+		if total == 0 && remTotal == 0 {
+			return nil
+		}
+		field := func(it map[string]any, k string) string {
+			if v, ok := it[k].(string); ok && v != "" {
+				return out.Visible(v)
+			}
+			return "-"
+		}
+		if total > 0 {
+			fmt.Fprintf(w, "[AMQ] %d new message(s):\n\n", total)
+		}
+		for _, it := range drained {
+			fmt.Fprintf(w, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Created: %s\n",
+				field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"), field(it, "created"))
+			fmt.Fprintf(w, "  Body:\n%s\n", strings.TrimRight(field(it, "body"), "\n"))
+			if it["truncated"] == true {
+				fmt.Fprintf(w, "  [truncated: the whole body is in %v]\n", it["full_path"])
+			}
+			fmt.Fprint(w, "\n---\n")
+		}
+		if len(passive) > 0 {
+			fmt.Fprintf(w, "[AMQ] %d passive message(s), as a digest:\n\n", len(passive))
+			for _, it := range passive {
+				fmt.Fprintf(w, "- From: %s\n  Thread: %s\n  ID: %s\n  Subject: %s\n  Priority: %s\n  Kind: %s\n  Preview: %s\n  Read: %s\n---\n",
+					field(it, "from"), field(it, "thread"), field(it, "id"), field(it, "subject"), field(it, "priority"), field(it, "kind"),
+					field(it, "preview"), field(it, "read"))
+			}
+		}
+		fmt.Fprintf(w, "[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.\n", rem.Urgent, rem.Eligible, rem.Passive)
+		return nil
+	}
 }
 
 // drainedText renders drained mail as the doorbell's reader expects it.
@@ -349,8 +470,12 @@ func mailTrace(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
+	args := []string{in.Arg("id"), "--json"}
+	if in.Bool("follow") {
+		args = append(args, "--follow")
+	}
 	var doc any
-	if err := m.run("trace", []string{in.Arg("id"), "--json"}, &doc); err != nil {
+	if err := m.run("trace", args, &doc); err != nil {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: map[string]any{"id": in.Arg("id"), "trace": doc}}, nil

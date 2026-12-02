@@ -21,10 +21,10 @@ implementation.
 
 ## Coverage and sync commit
 
-- **Sync commit**: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+- **Sync commit**: `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 - **Check drift since last sync**:
   ```bash
-  git diff 6fd93284d3c8cb9ad16b073f4aa72487fea4eaea..HEAD -- \
+  git diff 58060f2c873ba43e8f25c1cef754d6ee2c36a65a..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -107,9 +107,9 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
 
-## Status at sync commit `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea`
+## Status at sync commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a`
 
-All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` modified only `Env.link` at `internal/app/gateway.go:529-564` outside the quarantine/adopt/summon surface (leaving all `gateway.go:46-299` line anchors unchanged). See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a` commits authoritative `notice_id` reminder provenance before removing pending provenance and holds unverified in-flight reminder candidates unread/unexposed until the live sender settles or fails closed (covered by Go `-race` tests; see Out of scope below) while leaving `judge`, `quarantineFenced`, `placedAsRead`, and `core.CanExchange` unchanged. See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
 ## Bounds, assumptions, and out of scope
 
@@ -122,6 +122,7 @@ All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `
   - Atomic single-file writes (`fsutil.WriteAtomic`) and mutual exclusion under `LockLifecycle`, `LockHandle`, and `LockPane`.
   - Non-expired summon reservations inside `LeadSingleSeat.tla` (expiration after `store.PendingSummonFor = 2m` is an explicit design escape hatch, not a race violation).
 - **Out of scope**:
+  - Native AMQ reminder-notice publish vs. authoritative `notice_id` provenance commit ordering (`Env.post` committing `provenance/<notice_id>.json` before deleting `provenance/pending/<token>.json`, and `admit` holding unverified reminder-shaped candidates unread and unexposed while the live parent `SenderPID` is within `pendingReminderGrace`, failing closed on exit/expiry): `QuarantineFencing.tla` covers the arrival-gate `admit`/`quarantineFenced` locking protocol only; reminder publish/settle/fail-closed behavior is verified by Go `-race` tests `TestPendingReminderAdmittedWhileSendIsInFlightAndCannotBeReplayedAfterSettle`, `TestPendingReminderFailsClosedWhenSenderExitsOrGraceExpires`, and `TestPersonalAndNarratorFollowUpAndNewsNoticesAdmittedWhileRawQuarantined`.
   - Process crash mid-write between `PutIdentity` and `os.Remove(leasePath)` or between `PutIdentity` and `AcquireLease`.
   - `flock` deadlock freedom across locks (covered separately by lock-order verification).
   - External OS filesystem tampering by other processes of the same UNIX user (gateway is not a sandbox).

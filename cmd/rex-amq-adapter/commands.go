@@ -12,9 +12,10 @@ import (
 // validation, and dispatch all come from it.
 
 var (
-	harnesses  = []string{"claude", "codex", "agy", "pi"}
-	mailKinds  = []string{"brainstorm", "review_request", "review_response", "question", "answer", "decision", "status", "todo"}
-	priorities = []string{"urgent", "normal", "low"}
+	harnesses     = []string{"claude", "codex", "agy", "pi"}
+	mailKinds     = []string{"brainstorm", "review_request", "review_response", "question", "answer", "decision", "status", "todo"}
+	priorities    = []string{"urgent", "normal", "low"}
+	notifyIntents = []string{"wake", "passive"}
 )
 
 func f(name string, k cli.Kind, help string) cli.Flag {
@@ -181,6 +182,10 @@ func commands() []*cli.Command {
 				req(f("body", cli.KindBody, "the message: text, @FILE, or -")),
 				enum("kind", mailKinds, "the amq kind"),
 				enum("priority", priorities, "the priority"),
+				enum("notify", notifyIntents, "notification intent: wake or passive (default wake; cannot combine passive with --priority urgent)"),
+				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
+				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
+				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
 				f("control", cli.KindEventID, "(a narrator) relay a user-control directive under this request id"),
 				f("thread", cli.KindThreadID, "the thread; required when --to names more than one distinct handle"),
 				f("refs", cli.KindMessageIDs, "related message ids"),
@@ -194,8 +199,16 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "reply"), Summary: "reply to a message in your mailbox",
-			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the message to answer")), req(f("body", cli.KindBody, "the reply: text, @FILE, or -")),
-				enum("kind", mailKinds, "the amq kind"), enum("priority", priorities, "the priority")},
+			Flags: []cli.Flag{
+				req(f("id", cli.KindMessageID, "the message to answer")),
+				req(f("body", cli.KindBody, "the reply: text, @FILE, or -")),
+				enum("kind", mailKinds, "the amq kind"),
+				enum("priority", priorities, "the priority"),
+				enum("notify", notifyIntents, "notification intent: wake or passive (default wake; cannot combine passive with --priority urgent)"),
+				{Name: "follow-up", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "notify you if the recipient has not closed or replied after this duration (e.g. 30m)"},
+				{Name: "news-within", Value: cli.Value{Kind: cli.KindDuration, MaxDuration: "720h"}, Help: "one notice if the recipient sends you nothing about this message within this duration (e.g. 20m)"},
+				enum("reminder-notify", notifyIntents, "notification intent of --follow-up and --news-within notices: wake or passive (default wake)"),
+			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:   "amq's reply result: {id, thread, to, ...}",
 			Examples: []string{`rex-amq-adapter mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `rex-amq-adapter mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
@@ -211,11 +224,15 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "drain"), Summary: "take your unread mail the gateway admits: each is moved to read and receipted",
-			Flags: []cli.Flag{b("include-body", "include each body (capped by --max-body-bytes)"), num("limit", "20", 1, 100, "at most this many messages"),
-				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file")},
+			Flags: []cli.Flag{
+				b("include-body", "include each body (capped by --max-body-bytes)"),
+				b("for-turn", "order urgent -> other wake-eligible (full body) -> passive (<=160-char digest + read pointer) before --limit, and report remaining unread counts"),
+				num("limit", "20", 1, 100, "at most this many messages"),
+				num("max-body-bytes", "16384", 1, 262144, "cap each body; the full text spills to a 0600 file"),
+			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
-			Result:   "{items, total, truncated}: truncated says more unread mail may wait",
-			Examples: []string{"rex-amq-adapter mail drain --include-body", "rex-amq-adapter mail drain --limit 5"},
+			Result:   "{items, total, truncated} (with --for-turn, adds passive digests and remaining {urgent, eligible, passive} counts)",
+			Examples: []string{"rex-amq-adapter mail drain --include-body", "rex-amq-adapter mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
@@ -237,10 +254,11 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("mail", "trace"), Summary: "amq's delivery evidence for a message you may read",
-			Args: []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
-			Tier: cli.TierRead, Audience: cli.AudienceAgent,
+			Args:  []cli.Arg{a("id", cli.KindMessageID, true, "the message")},
+			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
+			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --json"},
+			Examples: []string{"rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{
