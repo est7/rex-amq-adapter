@@ -356,9 +356,16 @@ func TestCleanupHistoryPreservesUnreadAndRemovesOldHistory(t *testing.T) {
 	}
 }
 
-// sweepIfDue throttles history cleanup to at most once per historyCleanupEvery,
-// and retries on the next roster sweep tick when a cleanup attempt fails.
+// sweepIfDue throttles history cleanup to at most once per historyCleanupEvery
+// (7d, aligned with ReserveFor), and retries on the next roster sweep tick
+// when a cleanup attempt fails.
 func TestSweepIfDueHistoryCleanupCadenceAndRetry(t *testing.T) {
+	if got, want := historyCleanupEvery, 7*24*time.Hour; got != want {
+		t.Fatalf("historyCleanupEvery = %s, want %s", got, want)
+	}
+	if historyCleanupEvery != ReserveFor {
+		t.Fatalf("historyCleanupEvery = %s, want ReserveFor (%s)", historyCleanupEvery, ReserveFor)
+	}
 	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
 	var calls int
 	var failNext bool
@@ -400,15 +407,22 @@ func TestSweepIfDueHistoryCleanupCadenceAndRetry(t *testing.T) {
 		t.Fatalf("retry on next roster tick calls=%d, want 2", calls)
 	}
 
-	// Another roster tick still within historyCleanupEvery: history cleanup is skipped.
-	midTick := e
-	midTick.Now = func() time.Time { return time.Now().Add(2*rosterSweepEvery + time.Minute) }
-	midTick.sweepIfDue(context.Background())
-	if calls != 2 {
-		t.Fatalf("within historyCleanupEvery calls=%d, want 2", calls)
+	// Roster ticks well past 6h and up to just before 7d (ReserveFor): history
+	// cleanup stays throttled.
+	for _, offset := range []time.Duration{
+		2*rosterSweepEvery + time.Minute,
+		6*time.Hour + time.Minute,
+		historyCleanupEvery - time.Minute,
+	} {
+		midTick := e
+		midTick.Now = func() time.Time { return time.Now().Add(offset) }
+		midTick.sweepIfDue(context.Background())
+		if calls != 2 {
+			t.Fatalf("within historyCleanupEvery (offset=%s) calls=%d, want 2", offset, calls)
+		}
 	}
 
-	// Past historyCleanupEvery: history cleanup runs again.
+	// Past historyCleanupEvery (7d): history cleanup runs again.
 	later := e
 	later.Now = func() time.Time { return time.Now().Add(historyCleanupEvery + time.Minute) }
 	later.sweepIfDue(context.Background())
