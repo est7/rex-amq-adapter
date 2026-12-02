@@ -618,4 +618,14 @@ func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
 	if _, err := os.Stat(oldUnreadPath); err != nil {
 		t.Fatalf("old unread mail was removed by collect: %v", err)
 	}
+	if code, env := machine(t, "schema", "agent", "collect"); code != 0 {
+		t.Fatalf("schema agent collect: code=%d err=%+v", code, env.Error)
+	} else {
+		var meta struct {
+			Tier string `json:"tier"`
+		}
+		if err := json.Unmarshal(env.Data, &meta); err != nil || meta.Tier != "destructive" {
+			t.Fatalf("agent collect schema tier = %q (err=%v), want destructive", meta.Tier, err)
+		}
+	}
 }

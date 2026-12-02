@@ -167,10 +167,11 @@ func commands() []*cli.Command {
 		},
 		{
 			Path: path("agent", "collect"), Summary: "reconcile records with Rex and bring back dead wakers (this session in Rex; every record, roster sweep, and bounded history cleanup outside)",
-			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
-			Result:   "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false)",
-			Examples: []string{"rex-amq-adapter agent collect", "rex-amq-adapter agent collect --dry-run"},
-			Run:      agentCollect,
+			Tier: cli.TierDestructive, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
+			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false)",
+			Guardrails: []string{"outside Rex, permanently removes retired mailboxes and read/sent history older than 720h or above 100MB per mailbox (unread mail, DLQ, extension data, open obligations, and armed follow-ups stay); inside Rex, reconciles only this session"},
+			Examples:   []string{"rex-amq-adapter agent collect", "rex-amq-adapter agent collect --dry-run"},
+			Run:        agentCollect,
 		},
 		// mail
 		{
