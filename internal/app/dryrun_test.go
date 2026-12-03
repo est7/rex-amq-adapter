@@ -380,9 +380,6 @@ func TestStateFilesHandlesUnixSocket(t *testing.T) {
 	if !ok || sockMarker == "" {
 		t.Fatalf("unix socket %s missing from snapshot: %+v", sockPath, withSock)
 	}
-	if maps.Equal(before, withSock) {
-		t.Fatal("creating a unix socket was not detected by stateFiles")
-	}
 	sameState(t, "unchanged snapshot with live unix socket", withSock, stateFiles(t, e))
 
 	if err := ln.Close(); err != nil {
@@ -392,9 +389,6 @@ func TestStateFilesHandlesUnixSocket(t *testing.T) {
 	if _, ok := afterRemove[sockPath]; ok {
 		t.Fatalf("removed unix socket %s still present in snapshot", sockPath)
 	}
-	if maps.Equal(withSock, afterRemove) {
-		t.Fatal("removing a unix socket was not detected by stateFiles")
-	}
 	sameState(t, "snapshot restored after unix socket removal", before, afterRemove)
 
 	// A regular file whose bytes equal the socket marker must not collide with
@@ -403,8 +397,8 @@ func TestStateFilesHandlesUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	asFile := stateFiles(t, e)
-	if asFile[sockPath] == sockMarker {
-		t.Fatalf("regular file at %s collided with socket marker %q", sockPath, sockMarker)
+	if got, ok := asFile[sockPath]; !ok || got == sockMarker {
+		t.Fatalf("regular file at %s missing or collided with socket marker: ok=%v got=%q marker=%q", sockPath, ok, got, sockMarker)
 	}
 
 	// Retargeting a symlink (even to a missing target) must be detected without
@@ -416,7 +410,7 @@ func TestStateFilesHandlesUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	afterRetarget := stateFiles(t, e)
-	if afterRetarget[linkPath] == before[linkPath] {
-		t.Fatalf("symlink retarget at %s was not detected: %q", linkPath, afterRetarget[linkPath])
+	if got, ok := afterRetarget[linkPath]; !ok || got == before[linkPath] {
+		t.Fatalf("symlink retarget at %s missing or undetected: ok=%v got=%q before=%q", linkPath, ok, got, before[linkPath])
 	}
 }
