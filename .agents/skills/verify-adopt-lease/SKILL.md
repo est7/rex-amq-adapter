@@ -24,7 +24,7 @@ implementation.
 - **Sync commit**: `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 - **Check drift since last sync**:
   ```bash
-  git diff 58060f2c873ba43e8f25c1cef754d6ee2c36a65a..HEAD -- \
+  git diff f50fa2ed428eecf251419fe2f0f6faead47860fc..HEAD -- \
     internal/store/identity.go \
     internal/store/gateway.go \
     internal/store/store.go \
@@ -46,7 +46,7 @@ implementation.
 | Identity/Lease (I1-I4) and 3-phase Adopt | `formal/adopt-lease-fencing/AdoptLease.tla` | `internal/store/identity.go` (`PutIdentity`, `AcquireLease`, `FinishAdoption`, `ReleaseLease`, `Moved`, `ForgetIdentity`, `Fence.moved`); `internal/app/adopt.go` (`Adopt`, `samePlacement`, `liveIn`, `probeAdoption`, `commitAdoption`, `reconcileAdoption`, `labelPane`, `stillCommitted`, `admitHeld`, `finishAdoption`); `internal/app/incumbent.go` (`resolveIdentity`, `heldElsewhere`, `holderGone`); `internal/app/lifecycle.go` (`releaseBound`, `sameBinding`, `sameLease`); `internal/app/discovery.go` (`followMoves`) |
 | Arrival-gate Quarantine Fencing | `formal/adopt-lease-fencing/QuarantineFencing.tla` | `internal/app/gateway.go` (`gatewayEndpoint`, `judge`, `admit`, `quarantineFenced`, `placedAsRead`, `post`); `internal/app/adopt.go` (`samePlacement`, `commitAdoption` role transition); `internal/app/join.go` (`Join`, `takeRole`); `internal/store/identity.go` (`AcquireLease`, `ReleaseLease`, `Moved`); `internal/store/gateway.go` (`PrepareQuarantine`, `DropQuarantineReason`, `MoveToQuarantine`) |
 | Read-only Lead single-seat summon | `formal/adopt-lease-fencing/LeadSingleSeat.tla` | `internal/app/summon.go` (`Summon`, `seatClaim`, `seatTaken`, `leadSeats`, `reserve`, `dropToken`, `resume`, `launchLocked`, `start`); `internal/app/lead.go` (`leadRule.holds`, `sessionLead`, `claimLead`); `internal/core/summon.go` (`GuardSummon`); `internal/store/store.go` (`PutSummon`, `DeleteSummon`, `PendingSummons`, `PendingSummonsFor`); `internal/app/adopt.go` (`commitAdoption` atomic token consumption) |
-| Gateway policy (`CanExchange`) | `internal/core/gateway_exhaustive_test.go` (`TestCanExchangeExhaustive`) | `internal/core/gateway.go` (`CanExchange`, `personalPeers`, `personal`); `internal/core/hub.go` (`LinkMatchesPersonal`) |
+| Gateway policy (`CanExchange`) | `internal/core/gateway_exhaustive_test.go` (`TestCanExchangeExhaustive`) | `internal/core/gateway.go` (`CanExchange`, `personalPeers`, `consultant`, `personal`); `internal/core/hub.go` (`LinkMatchesPersonal`) |
 
 ## Properties checked and harms prevented
 
@@ -80,11 +80,12 @@ implementation.
 
 ### 4. Exhaustive gateway policy (`TestCanExchangeExhaustive`)
 
-Checks independent positive and negative policy obligations across a finite equivalence-class domain of handles (self vs distinct), roles (`""`, `implementer`, `orchestrator`, `personal`, `narrator`), placements (unplaced, server-only, session-only, two sessions on one server, second server with same session ID), `Lead`, `Hub`, `OpKind` (`OpSend`, `OpReply`, `OpControl`, `OpNotify`, `OpOperatorRelay`), `ControlRequestID`, `System`, `Unverified`, `Addressed` (`nil`, exact match, placement-matching snapshot with drifted historical `Handle`/`Role`/`Lead`/`Hub`, and Server/SessionID/Generation mismatches), and link sets (empty, Hub-keyed, session-keyed, mixed, unplaced-personal link), plus a focused precedence table for overlapping boundary reasons:
+Checks independent positive and negative policy obligations across a finite equivalence-class domain of handles (self vs distinct), roles (`""`, `implementer`, `orchestrator`, `personal`, `narrator`, `consultant`), placements (unplaced, server-only, session-only, two sessions on one server, second server with same session ID), `Lead`, `Hub`, `OpKind` (`OpSend`, `OpReply`, `OpControl`, `OpNotify`, `OpOperatorRelay`), `ControlRequestID`, `System`, `Unverified`, `Addressed` (`nil`, exact match, placement-matching snapshot with drifted historical `Handle`/`Role`/`Lead`/`Hub`, and Server/SessionID/Generation mismatches), and link sets (empty, Hub-keyed, session-keyed, mixed, unplaced-personal link), plus a focused precedence table for overlapping boundary reasons:
 
 - **Addressed fence dominance and placement-only sensitivity**: Any `Server`, `SessionID`, or `Generation` mismatch always denies with `ReasonFenced`; matching placement with drifted historical `Handle`/`Role`/`Lead`/`Hub` preserves the live policy decision.
-- **Unverified fail-closed**: Unverified mail to `personal` or `narrator` always denies with `ReasonUnverified`; non-stealth recipients are unaffected by `Unverified`.
-- **Cross-Epic isolation**: Placed non-personal agents in distinct `(Server, SessionID)` sessions never exchange mail.
+- **Unverified fail-closed**: Unverified mail to `personal`, `narrator`, or `consultant` always denies with `ReasonUnverified`; non-stealth recipients are unaffected by `Unverified`.
+- **Consultant isolation and Hub personal channel**: Checked before `OpNotify`, `OpOperatorRelay`, self, and all generic rules; a consultant exchanges only verified, non-system `OpSend`/`OpReply` with a placed `personal` agent in the same session or same non-empty `Hub` (never itself, another consultant, a worker, a narrator, or via links).
+- **Cross-Epic isolation**: Placed non-personal, non-consultant agents in distinct `(Server, SessionID)` sessions never exchange mail.
 - **Narrator OpControl-only restriction**: Narrators only send `OpControl` with a non-empty `ControlRequestID` to their Epic's orchestrator or `Lead`, or mail a linked personal agent; they accept only `OpOperatorRelay`, self, linked personal, or same-Epic non-narrator system mail.
 - **Personal peer boundaries**: Distinct personal agents exchange only verified, non-system `OpSend`/`OpReply` when both are placed in the same session or same non-empty `Hub`.
 
@@ -107,9 +108,9 @@ Checks independent positive and negative policy obligations across a finite equi
 
 3. Read TLC results and render statecharts using the `/statechart` skill by name. When a model fails, `/statechart` prints the shortest counterexample path in plain words; when a model passes within the chart budget, `/statechart` draws the system statechart as Mermaid. Plain-English view modules live beside each spec in `formal/adopt-lease-fencing/*.view.mjs`.
 
-## Status at sync commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a`
+## Status at sync commit `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 
-All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a` commits authoritative `notice_id` reminder provenance before removing pending provenance and holds unverified in-flight reminder candidates unread/unexposed until the live sender settles or fails closed (covered by Go `-race` tests; see Out of scope below) while leaving `judge`, `quarantineFenced`, `placedAsRead`, and `core.CanExchange` unchanged. See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
+All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `TestCanExchangeExhaustive` (extended to cover `ConsultantRole` across `27,095,040` evaluations) pass with zero errors. Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a` commits authoritative `notice_id` reminder provenance before removing pending provenance and holds unverified in-flight reminder candidates unread/unexposed until the live sender settles or fails closed (covered by Go `-race` tests; see Out of scope below) while leaving `judge`, `quarantineFenced`, `placedAsRead`, and `core.CanExchange` unchanged. See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
 ## Bounds, assumptions, and out of scope
 
@@ -117,7 +118,7 @@ All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) and `
   - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 concurrent adopters (up to 3 probe attempts), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 `Store.Moved` and 1 `Depart` snapshot (`321,730` distinct states).
   - `QuarantineFencing.tla`: 1 reader agent, 1 narrator `OpControl` message addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`260` distinct states).
   - `LeadSingleSeat.tla`: 1 read-only lead (`claude`, depth 0), 1 departed seat (`codex`, depth 1), 2 concurrent role summoners, 1 concurrent handle-based resume, explicit launch-before-adoption causality, 1 depth-1 seat summon attempt, `SummonCap = 3` (`302` distinct states; production `core.SummonCap = 6`).
-  - `TestCanExchangeExhaustive`: finite equivalence-class domain (`16,727,040` evaluations across 5 link sets, including drifted `Addressed` metadata).
+  - `TestCanExchangeExhaustive`: finite equivalence-class domain (`27,095,040` evaluations across 5 link sets, including `consultant` and drifted `Addressed` metadata).
 - **Assumptions**:
   - Atomic single-file writes (`fsutil.WriteAtomic`) and mutual exclusion under `LockLifecycle`, `LockHandle`, and `LockPane`.
   - Non-expired summon reservations inside `LeadSingleSeat.tla` (expiration after `store.PendingSummonFor = 2m` is an explicit design escape hatch, not a race violation).

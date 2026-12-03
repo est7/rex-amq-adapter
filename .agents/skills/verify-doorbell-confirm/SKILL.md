@@ -26,7 +26,7 @@ This project-local verification skill pairs two complementary checks:
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`)
-  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth-role `narrator`/`personal` frozen-OSC verification)
+  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `narrator`/`personal`/`consultant` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget)
   - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
@@ -40,7 +40,7 @@ This project-local verification skill pairs two complementary checks:
   - `internal/store/turn.go`: `TurnRecord`, `UpdateTurn`, `Turn`, `PutTurn`, `ClearTurn`
   - `internal/core/watchdog.go`: `Stuck`, `MayMove`, `Delivered`, `Episode`
   - `internal/app/watchdog.go`: `watchdog`, `watchPeer`, `stepPeer`, `observe`, `report`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
-  - `internal/core/gateway.go`: `Stealth`
+  - `internal/core/role.go`: `RoleCaps`, `Stealth`
   - `internal/core/activity.go`: `HarnessProfile`, `AssessActivity`
   - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectSurface`
   - `internal/app/hook.go`: `Hook`, `announce`, `recordTurn`, `recordTurnIdleAt`
@@ -50,13 +50,13 @@ This project-local verification skill pairs two complementary checks:
 Check whether your change touches any covered file since the sync commit:
 
 ```bash
-git diff --name-only 06c6777491c897b738fa8826cf5a7ed69ed797c1..HEAD -- \
+git diff --name-only a2aa4ffdb19d6a206ff1d4ae72c29eb64f04d490..HEAD -- \
   internal/core/inject.go \
   internal/app/inject.go \
   internal/store/turn.go \
   internal/core/watchdog.go \
   internal/app/watchdog.go \
-  internal/core/gateway.go \
+  internal/core/role.go \
   internal/core/activity.go \
   internal/app/activity.go \
   internal/app/hook.go \
@@ -96,7 +96,7 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
 ### TLA+ Temporal Liveness Properties (Under Fairness)
 
 6. **No permanent silent starvation under frozen OSC working (`NoSilentStarvationUnderFrozenOSC` / `NoPermanentSilentStarvation`)**
-   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, and whether deferrals repeat one code or alternate across non-working deferral codes), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`, `narrator` / `personal`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
+   - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, and whether deferrals repeat one code or alternate across non-working deferral codes), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`, `narrator` / `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
    - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer or stealth assistant idle and nobody notified.
 
 ### Go Native Fuzz Invariants (`internal/screen/fuzz_test.go`)
@@ -199,7 +199,7 @@ When a check fails, do **not** weaken the property to make it pass:
     `codex` exercises `OSCWorkingIsTurn = true`, which also represents `claude` and `pi`'s OSC rule).
   - `OSCModes = {"normal", "frozen_working", "absent"}`.
   - `Roles = {"worker", "stealth"}` in `DoorbellConfirm.cfg` (verifies both supervised non-stealth
-    Epic peers and Stealth/unsupervised roles `narrator` / `personal`).
+    Epic peers and Stealth/unsupervised roles `narrator` / `personal` / `consultant`).
   - `AllowUserEditDuringErase = FALSE` in `DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, and
     `DoorbellConfirmChart.cfg` (still allows user typing in `pre_erase_timeout` between `confirm`'s
     timeout capture and `eraseIfOurs`'s pre-erase capture; assumes user quiescence only across the
