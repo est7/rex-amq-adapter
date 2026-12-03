@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,11 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// stateFiles is every file under the state directory with its contents.
-// Lock files are left out: a preview may take a lock (§3.7), it leaves no
-// state beside it.
+// stateFiles is every entry under the state directory: regular files with
+// their contents, symlinks with their link target, and other non-regular
+// entries (such as a live amq waker's Unix domain socket) with their file
+// mode. Lock files are left out: a preview may take a lock (§3.7), it leaves
+// no state beside it.
 func stateFiles(t *testing.T, e Env) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -26,9 +29,24 @@ func stateFiles(t *testing.T, e Env) map[string]string {
 		if err != nil || d.IsDir() || strings.HasSuffix(p, ".lock") {
 			return err
 		}
-		b, err := os.ReadFile(p)
-		files[p] = string(b)
-		return err
+		mode := d.Type()
+		switch {
+		case mode.IsRegular():
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			files[p] = "file:" + string(b)
+		case mode&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			files[p] = "symlink:" + target
+		default:
+			files[p] = "mode:" + mode.String()
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +80,7 @@ func sameState(t *testing.T, what string, before, after map[string]string) {
 		return
 	}
 	for k, v := range after {
-		if before[k] != v {
+		if prev, ok := before[k]; !ok || prev != v {
 			t.Errorf("%s changed %s", what, k)
 		}
 	}
@@ -311,5 +329,88 @@ func TestPreviewJoinRefusesATakenCrew(t *testing.T) {
 	sameState(t, "agent join --dry-run", before, stateFiles(t, e))
 	if c, _, _ := e.Store.SessionCrew("session:s"); c.Crew != "pair" {
 		t.Errorf("the session crew is %q", c.Crew)
+	}
+}
+
+func TestStateFilesHandlesUnixSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "sf") // t.TempDir is too long for a socket path
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	e := Env{Paths: store.Paths{Home: dir}}
+	regPath := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(regPath, []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, "state.lock")
+	if err := os.WriteFile(lockPath, []byte("locked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "cur")
+	if err := os.Symlink("state.json", linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	before := stateFiles(t, e)
+	if _, ok := before[regPath]; !ok {
+		t.Fatalf("regular file %s missing from snapshot", regPath)
+	}
+	if _, ok := before[lockPath]; ok {
+		t.Fatalf("lock file %s should be excluded from snapshot", lockPath)
+	}
+	if _, ok := before[linkPath]; !ok {
+		t.Fatalf("symlink %s missing from snapshot", linkPath)
+	}
+
+	sockDir := filepath.Join(dir, "amq-root", "agents", "claude-01")
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(sockDir, ".w.deadbeef")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sockPath, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	withSock := stateFiles(t, e)
+	sockMarker, ok := withSock[sockPath]
+	if !ok || sockMarker == "" {
+		t.Fatalf("unix socket %s missing from snapshot: %+v", sockPath, withSock)
+	}
+	sameState(t, "unchanged snapshot with live unix socket", withSock, stateFiles(t, e))
+
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close unix listener: %v", err)
+	}
+	afterRemove := stateFiles(t, e)
+	if _, ok := afterRemove[sockPath]; ok {
+		t.Fatalf("removed unix socket %s still present in snapshot", sockPath)
+	}
+	sameState(t, "snapshot restored after unix socket removal", before, afterRemove)
+
+	// A regular file whose bytes equal the socket marker must not collide with
+	// the socket's snapshot entry.
+	if err := os.WriteFile(sockPath, []byte(sockMarker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	asFile := stateFiles(t, e)
+	if got, ok := asFile[sockPath]; !ok || got == sockMarker {
+		t.Fatalf("regular file at %s missing or collided with socket marker: ok=%v got=%q marker=%q", sockPath, ok, got, sockMarker)
+	}
+
+	// Retargeting a symlink (even to a missing target) must be detected without
+	// failing os.ReadFile on a dangling link.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.json", linkPath); err != nil {
+		t.Fatal(err)
+	}
+	afterRetarget := stateFiles(t, e)
+	if got, ok := afterRetarget[linkPath]; !ok || got == before[linkPath] {
+		t.Fatalf("symlink retarget at %s missing or undetected: ok=%v got=%q before=%q", linkPath, ok, got, before[linkPath])
 	}
 }
