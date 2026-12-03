@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,10 +80,14 @@ func (c Client) run(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 	cmd := exec.CommandContext(ctx, c.Bin, full...)
 	// A cancelled call waits at most this long for rex's output to close.
 	cmd.WaitDelay = 2 * time.Second
-	// rex resolves a block within $REX_SESSION when it is set, and the hook
-	// inherits the calling agent's session. Every call here names its target
-	// by id, which is unique on the server, so look it up server-wide.
-	cmd.Env = withoutEnv(os.Environ(), "REX_SESSION")
+	// rex resolves block/window/client targets within the caller's pane scope
+	// when these variables are inherited (in rex 1.0.0-preview.1+, REX_BLOCK
+	// alone narrows cross-session `rex block inspect` / `block call` / `window`
+	// lookups to the caller's session). Every Client call names its target by
+	// explicit server-unique id or operates server-wide, so strip caller-scoped
+	// targeting vars while keeping server/runtime vars (REX_SERVER, REX_CONFIG,
+	// REX_HOME, REX_RUNTIME_DIR).
+	cmd.Env = withoutEnv(os.Environ(), "REX_SESSION", "REX_WINDOW", "REX_BLOCK", "REX_CLIENT")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if stdin != nil {
@@ -110,12 +115,13 @@ func (c Client) run(ctx context.Context, stdin []byte, args ...string) ([]byte, 
 	return nil, fmt.Errorf("rex %s: %w", strings.Join(args, " "), err)
 }
 
-func withoutEnv(env []string, name string) []string {
+func withoutEnv(env []string, names ...string) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, name+"=") {
-			out = append(out, kv)
+		if k, _, ok := strings.Cut(kv, "="); ok && slices.Contains(names, k) {
+			continue
 		}
+		out = append(out, kv)
 	}
 	return out
 }
