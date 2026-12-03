@@ -33,7 +33,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 Before relying on a pass, check whether covered files changed since the sync commit:
 
 ```sh
-git diff f50fa2ed428eecf251419fe2f0f6faead47860fc..HEAD -- \
+git diff f50fa2ed428eecf251419fe2f0f6faead47860fc -- \
   internal/store/epic_lifecycle.go \
   internal/store/policy.go \
   internal/app/epic.go \
