@@ -28,12 +28,12 @@ This project-local verification skill guards two high-cost concurrency and crash
   - `internal/app/close.go`: `CloseEpicFor`, `closeEpic`, `closeTarget`, `closedAlready`, `replayClose`
   - `internal/app/revive.go`: `ReviveEpic`, `launchRevived`, `dropPendingRevives`
 - **Covered lock-order surface**:
-  - Every non-test `.go` file under `cmd/` and `internal/`, including all 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 logical lock domains (plus guards rejecting direct `syscall.Flock` / `unix.Flock` outside `internal/fsutil`, escaped `fsutil.Flock*` function-value aliases across typed and build-tagged files including interpreted and raw imports, unresolved indirect calls returning `func()`, unresolved calls inside returned lock-cleanup closures, and untransferred live locks escaping a function).
+  - Every non-test `.go` file under `cmd/` and `internal/`, including all 22 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 21 logical lock domains (plus guards rejecting direct `syscall.Flock` / `unix.Flock` outside `internal/fsutil`, escaped `fsutil.Flock*` function-value aliases across typed and build-tagged files including interpreted and raw imports, unresolved indirect calls returning `func()`, unresolved calls inside returned lock-cleanup closures, and untransferred live locks escaping a function).
 
 Before relying on a pass, check whether covered files changed since the sync commit:
 
 ```sh
-git diff 58060f2c873ba43e8f25c1cef754d6ee2c36a65a -- \
+git diff f50fa2ed428eecf251419fe2f0f6faead47860fc -- \
   internal/store/epic_lifecycle.go \
   internal/store/policy.go \
   internal/app/epic.go \
@@ -59,9 +59,9 @@ If any of those files changed, inspect the diff and confirm that `formal/epic-li
 | `ClosedHasNoActiveLinks` | Once `lifecycle.json` is `closed`, `links/` holds no active link to that Epic (`linkEpic` and `Env.link` check `EpicLifecycle != EpicClosed` and `Rex.InspectSession` under `LockEpicLifecycle` before `PutLink`). | A late `PutLink` racing with `CloseEpicFor` leaves a surviving live link pointing at a closed tombstone. |
 | `TestFlockLockOrderAcyclic` | Every production `fsutil.Flock*` call site is classified into a lock domain and all nested `L_outer → L_inner` lock edges form a strict DAG (no self-deadlock and no multi-lock cycle). | Concurrent hooks, watchers, or Epic commands deadlock permanently on non-reentrant POSIX `flock`. |
 
-## Status at Sync Commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a`
+## Status at Sync Commit `f50fa2ed428eecf251419fe2f0f6faead47860fc`
 
-All 7 TLA+ invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, and `ClosedHasNoActiveLinks`) plus deadlock freedom pass exhaustively across all four checked-in TLC configurations, and `TestFlockLockOrderAcyclic` passes with 0 cycles across 20 flock sites (19 domains, 31 edges).
+All 7 TLA+ invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, and `ClosedHasNoActiveLinks`) plus deadlock freedom pass exhaustively across all four checked-in TLC configurations, and `TestFlockLockOrderAcyclic` passes with 0 cycles across 22 flock sites (21 domains, 38 edges).
 
 Finding 1 (`AtMostOneSessionPerOpenOp`), Finding 2 (`ClosedLinksPreserved`), and the concurrent `PutLink`/`CloseEpicFor` race were all resolved in `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` and guarded by `-race` Go regression tests in `internal/app/epic_lifecycle_findings_test.go` and `internal/store/policy_test.go`. See `formal/epic-lifecycle/FINDINGS.md` for full resolution records and state counts.
 
