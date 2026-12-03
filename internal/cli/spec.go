@@ -106,7 +106,7 @@ type Command struct {
 	MaxLimit     int  `json:"max_limit,omitempty"`
 	Fields       bool `json:"fields,omitempty"`
 	// FieldModel is a zero value of the struct (or list) data type this
-	// command returns, used to validate --fields before mutating handlers run.
+	// command returns, used to validate --fields before guards or handlers run.
 	FieldModel    any             `json:"-"`
 	allowedFields map[string]bool // populated in Registry.Finish from FieldModel
 	// DefaultFields is the projection without --fields.

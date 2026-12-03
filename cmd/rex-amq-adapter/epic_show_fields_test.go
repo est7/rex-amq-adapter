@@ -14,9 +14,9 @@ import (
 )
 
 // epic show declares FieldModel: app.SessionView{} so unknown --fields names
-// are rejected pre-I/O with exit 2 (invalid_input) without invoking Rex/amq
-// or creating the state directory, while OperatorGuard still refuses
-// unattended callers first.
+// are rejected pre-I/O with exit 2 (invalid_input) before OperatorGate reads
+// adapter state, invokes Rex/amq, or creates the state directory; valid
+// --fields still reaches OperatorGate and is refused for unattended callers.
 func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	isolate(t)
 	marker := filepath.Join(t.TempDir(), "touched")
@@ -30,36 +30,40 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	t.Setenv("REX_AMQ_ADAPTER_HOME", state)
 
 	s := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
-	for _, tc := range []struct {
-		name     string
-		args     []string
-		badField string
-	}{
-		{"no_session_unknown", []string{"epic", "show", "--fields", "nonesuch"}, "nonesuch"},
-		{"with_session_unknown", []string{"epic", "show", s, "--fields", "lifecycle,nonesuch"}, "nonesuch"},
-		{"optional_and_typo", []string{"epic", "show", s, "--fields", "hand_back,goal_pth"}, "goal_pth"},
-	} {
-		code, env := machine(t, tc.args...)
-		if code != 2 || env.code() != "invalid_input" {
-			t.Errorf("%s: exit %d %q (%+v), want 2 invalid_input", tc.name, code, env.code(), env.Error)
-			continue
-		}
-		if env.Error == nil || env.Error.Details["field"] != tc.badField {
-			t.Errorf("%s: error details %+v, want field=%q", tc.name, env.Error, tc.badField)
-		}
-		avail, _ := env.Error.Details["available"].([]any)
-		var gotAvail []string
-		for _, a := range avail {
-			if str, ok := a.(string); ok {
-				gotAvail = append(gotAvail, str)
+	checkUnknown := func(label string) {
+		t.Helper()
+		for _, tc := range []struct {
+			name     string
+			args     []string
+			badField string
+		}{
+			{"no_session_unknown", []string{"epic", "show", "--fields", "nonesuch"}, "nonesuch"},
+			{"with_session_unknown", []string{"epic", "show", s, "--fields", "lifecycle,nonesuch"}, "nonesuch"},
+			{"optional_and_typo", []string{"epic", "show", s, "--fields", "hand_back,goal_pth"}, "goal_pth"},
+		} {
+			code, env := machine(t, tc.args...)
+			if code != 2 || env.code() != "invalid_input" {
+				t.Errorf("%s/%s: exit %d %q (%+v), want 2 invalid_input", label, tc.name, code, env.code(), env.Error)
+				continue
 			}
-		}
-		for _, wantField := range []string{"lifecycle", "obligations", "hand_back", "progress", "narrative", "goal_path", "grant_path"} {
-			if !slices.Contains(gotAvail, wantField) {
-				t.Errorf("%s: available %v missing %q", tc.name, gotAvail, wantField)
+			if env.Error == nil || env.Error.Details["field"] != tc.badField {
+				t.Errorf("%s/%s: error details %+v, want field=%q", label, tc.name, env.Error, tc.badField)
+			}
+			avail, _ := env.Error.Details["available"].([]any)
+			var gotAvail []string
+			for _, a := range avail {
+				if str, ok := a.(string); ok {
+					gotAvail = append(gotAvail, str)
+				}
+			}
+			for _, wantField := range []string{"lifecycle", "obligations", "hand_back", "progress", "narrative", "goal_path", "grant_path"} {
+				if !slices.Contains(gotAvail, wantField) {
+					t.Errorf("%s/%s: available %v missing %q", label, tc.name, gotAvail, wantField)
+				}
 			}
 		}
 	}
+	checkUnknown("absent_state")
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a rejected epic show --fields invoked rex or amq")
 	}
@@ -67,9 +71,20 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 		t.Errorf("a rejected epic show --fields created state dir %s", state)
 	}
 
-	// OperatorGuard still runs before --fields validation.
+	// Poison $REX_AMQ_ADAPTER_HOME/leases with a regular file: any state read
+	// inside OperatorGate would fail with exit 1 internal ("not a directory"),
+	// proving --fields allowlist validation finishes strictly before state I/O.
+	brokenState := t.TempDir()
+	if err := os.WriteFile(filepath.Join(brokenState, "leases"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_ADAPTER_HOME", brokenState)
+	checkUnknown("poisoned_leases")
+
+	// Valid --fields still hits OperatorGate and exits 6 guard_denied when unattended.
+	t.Setenv("REX_AMQ_ADAPTER_HOME", filepath.Join(t.TempDir(), "state-unattended"))
 	t.Setenv("ME_UNATTENDED", "1")
-	check(t, []want{{[]string{"epic", "show", s, "--fields", "nonesuch"}, 6, "guard_denied"}})
+	check(t, []want{{[]string{"epic", "show", s, "--fields", "lifecycle,hand_back"}, 6, "guard_denied"}})
 }
 
 // epic show --fields accepts every declared app.SessionView field even when
@@ -264,8 +279,9 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	}
 
 	// 3. Cockpit path BEFORE first narrator refresh (GapNoView) with grant:
-	// lifecycle, obligations, goal_path, grant_path populated; hand_back/progress/narrative omitted.
-	code, env = machine(t, "epic", "show", sNoViewGrant, "--hub", hub, "--fields", allOptional)
+	// lifecycle, obligations, goal_path, grant_path, sources, and no_view gap
+	// are populated; hand_back/progress/narrative stay omitted.
+	code, env = machine(t, "epic", "show", sNoViewGrant, "--hub", hub, "--fields", allOptional+",sources,coverage_gaps")
 	if code != 0 {
 		t.Fatalf("pre-refresh with grant: exit %d %+v", code, env.Error)
 	}
@@ -287,20 +303,18 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 			t.Errorf("pre-refresh with grant fabricated %s=%v", absent, v)
 		}
 	}
-	// Full pre-refresh view records grant.json in sources and GapNoView in coverage_gaps.
-	code, env = machine(t, "epic", "show", sNoViewGrant, "--hub", hub)
-	if code != 0 {
-		t.Fatalf("pre-refresh full view: exit %d %+v", code, env.Error)
+	var preMeta struct {
+		Sources      []string          `json:"sources"`
+		CoverageGaps []app.CoverageGap `json:"coverage_gaps"`
 	}
-	var preView app.SessionView
-	if err := json.Unmarshal(env.Data, &preView); err != nil {
+	if err := json.Unmarshal(env.Data, &preMeta); err != nil {
 		t.Fatal(err)
 	}
-	if preView.GoalPath != "/me/epics/pre-refresh.md" || preView.GrantPath != s.P.GrantPath(sNoViewGrant) {
-		t.Errorf("pre-refresh SessionView paths: %+v", preView)
+	if !slices.Contains(preMeta.Sources, "lifecycle.json") || !slices.Contains(preMeta.Sources, "grant.json") {
+		t.Errorf("pre-refresh sources %v, want lifecycle.json and grant.json", preMeta.Sources)
 	}
-	if !slices.Contains(preView.Sources, "grant.json") || !slices.Contains(preView.Sources, "lifecycle.json") {
-		t.Errorf("pre-refresh sources %v, want lifecycle.json and grant.json", preView.Sources)
+	if len(preMeta.CoverageGaps) != 1 || preMeta.CoverageGaps[0].Kind != app.GapNoView {
+		t.Errorf("pre-refresh coverage_gaps %+v, want single %s gap", preMeta.CoverageGaps, app.GapNoView)
 	}
 
 	// 4. Cockpit path BEFORE first narrator refresh WITHOUT grant:

@@ -463,7 +463,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	}
 	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: &lc,
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
-		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the narrator has not written the view yet; only the recorded lifecycle is shown"}},
+		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the narrator has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return nil, err

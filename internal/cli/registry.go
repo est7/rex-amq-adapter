@@ -270,11 +270,6 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(asFault(err))
 		}
 	}
-	if cmd.Fields && in.Has("fields") && len(cmd.allowedFields) > 0 {
-		if err := checkAllowedFields(strings.Split(in.Str("fields"), ","), cmd.allowedFields); err != nil {
-			return p.Fail(asFault(err))
-		}
-	}
 	res, err := cmd.Run(ctx, in)
 	return r.emit(ctx, cmd, in, res, err)
 }
@@ -461,6 +456,11 @@ func (c *Command) check(in Input, complete bool) error {
 				return invalidInput(c, "<"+a.Name+">", a.Kind, err)
 			}
 			vals[i] = clean
+		}
+	}
+	if c.Fields && in.Has("fields") && len(c.allowedFields) > 0 {
+		if err := checkAllowedFields(strings.Split(in.Str("fields"), ","), c.allowedFields); err != nil {
+			return err
 		}
 	}
 	return nil
