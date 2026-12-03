@@ -42,6 +42,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		OrchestratorRole,
 		PersonalRole,
 		NarratorRole,
+		ConsultantRole,
 	}
 
 	hubs := []HubKey{"", hub1, hub2}
@@ -78,7 +79,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	for _, role := range roles {
 		for _, p := range placements {
 			for _, h := range hubs {
-				if role != PersonalRole && h == hub2 {
+				if role != PersonalRole && role != ConsultantRole && h == hub2 {
 					continue
 				}
 				senders = append(senders, Endpoint{
@@ -99,7 +100,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 			for _, p := range placements {
 				for _, lead := range []bool{false, true} {
 					for _, h := range hubs {
-						if role != PersonalRole && h == hub2 {
+						if role != PersonalRole && role != ConsultantRole && h == hub2 {
 							continue
 						}
 						recipients = append(recipients, Endpoint{
@@ -262,10 +263,11 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						}
 					}
 
-					// Obligation 2: Unverified fail-closed for Personal and Narrator recipients;
-					// Unverified must not alter decisions for non-Stealth recipients.
+					// Obligation 2: Unverified fail-closed for Stealth (Personal, Narrator,
+					// and Consultant) recipients; Unverified must not alter decisions for
+					// non-Stealth recipients.
 					if baseOp.Unverified {
-						if r.Role == PersonalRole || r.Role == NarratorRole {
+						if r.Role == PersonalRole || r.Role == NarratorRole || r.Role == ConsultantRole {
 							if got.Allow || got.Reason != ReasonUnverified {
 								t.Fatalf("Unverified fail-closed violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 							}
@@ -279,7 +281,31 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						}
 					}
 
-					// Obligation 3: OpOperatorRelay is dedicated to system self-relay to a placed,
+					// Obligation 3: Consultant isolation and Personal <-> Consultant channel.
+					// Checked before OpNotify, OpOperatorRelay, self, and all generic rules:
+					// a consultant exchanges only verified, non-system OpSend/OpReply with a
+					// placed Personal agent in the same session or same nonempty Hub, never
+					// with itself, another consultant, a worker, a narrator, or via links.
+					if s.Role == ConsultantRole || r.Role == ConsultantRole {
+						otherIsPersonal := (s.Role == ConsultantRole && r.Role == PersonalRole) ||
+							(r.Role == ConsultantRole && s.Role == PersonalRole)
+						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
+						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
+						wantAllow := otherIsPersonal && ordinary && sPlaced && rPlaced && sameScope
+						wantReason := ReasonConsultIsolated
+						if wantAllow {
+							wantReason = ReasonPersonalConsult
+						} else if otherIsPersonal && ordinary && (!sPlaced || !rPlaced) {
+							wantReason = ReasonUnplaced
+						}
+						if got.Allow != wantAllow || got.Reason != wantReason {
+							t.Fatalf("Consultant policy violated: got=%+v wantAllow=%v wantReason=%s for s=%+v r=%+v op=%+v links=%+v",
+								got, wantAllow, wantReason, s, r, baseOp, links)
+						}
+						continue
+					}
+
+					// Obligation 4: OpOperatorRelay is dedicated to system self-relay to a placed,
 					// Hub-linked Narrator and never falls through to self or generic linked rules.
 					if baseOp.Kind == OpOperatorRelay {
 						wantAllow := baseOp.System && s.Handle == r.Handle && r.Role == NarratorRole &&
@@ -297,8 +323,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 4: System OpNotify to a Personal agent in its own name, and
-					// positive self-delivery obligation for all other non-relay self ops.
+					// Obligation 5: System OpNotify to a Personal agent in its own name, and
+					// positive self-delivery obligation for all other non-relay self ops
+					// (Consultant self-mail was already denied in Obligation 3).
 					if s.Handle == r.Handle {
 						if baseOp.Kind == OpNotify && baseOp.System && r.Role == PersonalRole {
 							if got.Allow != rPlaced {
@@ -316,7 +343,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 5: Personal <-> Personal peers (both positive and negative).
+					// Obligation 6: Personal <-> Personal peers (both positive and negative).
 					if s.Role == PersonalRole && r.Role == PersonalRole {
 						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
 						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
@@ -331,7 +358,8 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 6: Personal <-> Non-Personal channel (only a linked Narrator qualifies).
+					// Obligation 7: Personal <-> Non-Personal, non-Consultant channel
+					// (only a linked Narrator qualifies; Consultant was handled in Obligation 3).
 					if s.Role == PersonalRole || r.Role == PersonalRole {
 						p, other := s, r
 						if r.Role == PersonalRole {
@@ -348,7 +376,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 7: Non-Personal recipient must be placed.
+					// Obligation 8: Non-Personal, non-Consultant recipient must be placed.
 					if !rPlaced {
 						if got.Allow || got.Reason != ReasonUnplaced {
 							t.Fatalf("Unplaced recipient rule violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
@@ -356,7 +384,8 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 8: Outside (unplaced) sender reaches placed non-Narrators only.
+					// Obligation 9: Outside (unplaced) sender reaches placed non-Narrators only
+					// (Personal and Consultant were handled in Obligations 3, 6, and 7).
 					if !sPlaced {
 						wantAllow := r.Role != NarratorRole
 						if got.Allow != wantAllow {
@@ -371,7 +400,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 9: Cross-Epic isolation for placed non-Personal peers.
+					// Obligation 10: Cross-Epic isolation for placed non-Personal, non-Consultant peers.
 					if s.Session() != r.Session() {
 						if got.Allow || got.Reason != ReasonCrossEpic {
 							t.Fatalf("Cross-Epic isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
@@ -380,7 +409,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 10: Same-Epic Narrator inbound (system non-narrator mail only).
+					// Obligation 11: Same-Epic Narrator inbound (system non-narrator mail only).
 					if r.Role == NarratorRole {
 						wantAllow := baseOp.System && s.Role != NarratorRole
 						if got.Allow != wantAllow {
@@ -396,7 +425,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 11: Same-Epic Narrator outbound (OpControl with RequestID to Orchestrator/Lead only).
+					// Obligation 12: Same-Epic Narrator outbound (OpControl with RequestID to Orchestrator/Lead only).
 					if s.Role == NarratorRole {
 						targetIsLead := r.Role == OrchestratorRole || r.Lead
 						wantAllow := targetIsLead && baseOp.Kind == OpControl && baseOp.ControlRequestID != ""
@@ -416,7 +445,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 12: Same-Epic ordinary peers positive obligation.
+					// Obligation 13: Same-Epic ordinary peers positive obligation.
 					if !got.Allow || got.Reason != ReasonSameEpic {
 						t.Fatalf("Same-Epic peer positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 					}
@@ -431,6 +460,9 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		p2SameHub := Endpoint{Handle: "p2", Role: PersonalRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub1}
 		p2OtherHub := Endpoint{Handle: "p2", Role: PersonalRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub2}
 		pUnplaced := Endpoint{Handle: "p2", Role: PersonalRole, Generation: 1, Hub: hub1}
+		c1 := Endpoint{Handle: "c1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Generation: 1, Hub: hub1}
+		c2SameHub := Endpoint{Handle: "c2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub1}
+		cUnplaced := Endpoint{Handle: "c2", Role: ConsultantRole, Generation: 1, Hub: hub1}
 		narrA := Endpoint{Handle: "n1", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1}
 		narrA2 := Endpoint{Handle: "n2", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
 		orchA := Endpoint{Handle: "o1", Role: OrchestratorRole, Server: srv1, SessionID: sessA, Generation: 1}
@@ -439,8 +471,12 @@ func TestCanExchangeExhaustive(t *testing.T) {
 
 		priorGen := p1
 		priorGen.Generation = 0
+		priorGenC1 := c1
+		priorGenC1.Generation = 0
 		driftedOrchAddr := Endpoint{Handle: "o1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: false}
 		driftedPeerAddr := Endpoint{Handle: "p2", Role: "", Server: srv1, SessionID: sessB, Generation: 1, Hub: ""}
+		driftedConsultAddr := Endpoint{Handle: "c2", Role: "", Server: srv1, SessionID: sessB, Generation: 1, Hub: ""}
+		driftedFromConsultAddr := Endpoint{Handle: "o1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Generation: 1, Hub: hub1}
 
 		hubLink := []Link{{Hub: hub1, Epic: narrA.Session()}}
 		degenerateLink := []Link{{Personal: SessionKey{}, Epic: narrA.Session()}}
@@ -562,6 +598,95 @@ func TestCanExchangeExhaustive(t *testing.T) {
 				allow:  false,
 				reason: ReasonNarratorWorker,
 			},
+			{
+				name:   "fenced beats unverified and consultant isolation",
+				from:   c1,
+				to:     c1,
+				op:     Operation{Kind: OpSend, Unverified: true, Addressed: &priorGenC1},
+				allow:  false,
+				reason: ReasonFenced,
+			},
+			{
+				name:   "unverified beats same-hub personal consult",
+				from:   p1,
+				to:     c2SameHub,
+				op:     Operation{Kind: OpSend, Unverified: true},
+				allow:  false,
+				reason: ReasonUnverified,
+			},
+			{
+				name:   "unverified beats consultant-to-consultant isolation",
+				from:   c1,
+				to:     c2SameHub,
+				op:     Operation{Kind: OpSend, Unverified: true},
+				allow:  false,
+				reason: ReasonUnverified,
+			},
+			{
+				name:   "consultant beats operator relay and self",
+				from:   c1,
+				to:     c1,
+				op:     Operation{Kind: OpOperatorRelay, System: true, Hub: hub1},
+				links:  hubLink,
+				allow:  false,
+				reason: ReasonConsultIsolated,
+			},
+			{
+				name:   "consultant privileged system send denied as isolated before placement",
+				from:   p1,
+				to:     cUnplaced,
+				op:     Operation{Kind: OpSend, System: true},
+				allow:  false,
+				reason: ReasonConsultIsolated,
+			},
+			{
+				name:   "consultant ordinary send to unplaced personal denied as unplaced",
+				from:   c1,
+				to:     pUnplaced,
+				op:     Operation{Kind: OpSend},
+				allow:  false,
+				reason: ReasonUnplaced,
+			},
+			{
+				name:   "personal ordinary send to unplaced consultant denied as unplaced",
+				from:   p1,
+				to:     cUnplaced,
+				op:     Operation{Kind: OpSend},
+				allow:  false,
+				reason: ReasonUnplaced,
+			},
+			{
+				name:   "consultant same-hub personal reply allowed across sessions",
+				from:   c1,
+				to:     p2SameHub,
+				op:     Operation{Kind: OpReply},
+				allow:  true,
+				reason: ReasonPersonalConsult,
+			},
+			{
+				name:   "consultant different-hub personal send denied as isolated",
+				from:   c1,
+				to:     p2OtherHub,
+				op:     Operation{Kind: OpSend},
+				allow:  false,
+				reason: ReasonConsultIsolated,
+			},
+			{
+				name:   "drifted historical role/hub in Addressed still allows same-Hub personal consult",
+				from:   p1,
+				to:     c2SameHub,
+				op:     Operation{Kind: OpSend, Addressed: &driftedConsultAddr},
+				allow:  true,
+				reason: ReasonPersonalConsult,
+			},
+			{
+				name:   "drifted historical consultant role in Addressed still allows live same-Epic peer",
+				from:   workerA,
+				to:     orchA,
+				op:     Operation{Kind: OpSend, Addressed: &driftedFromConsultAddr},
+				allow:  true,
+				reason: ReasonSameEpic,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				got := CanExchange(tc.from, tc.to, tc.op, tc.links)
@@ -581,16 +706,20 @@ func TestCanExchangeExhaustive(t *testing.T) {
 			{Handle: "h1", Role: OrchestratorRole, Server: srv1, SessionID: sessA},
 			{Handle: "h1", Role: PersonalRole, Server: srv1, SessionID: sessA, Hub: hub1},
 			{Handle: "h1", Role: NarratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Hub: hub1},
 		}
 		probeRecipients := []Endpoint{
 			{Handle: "h1", Role: PersonalRole, Server: srv1, SessionID: sessA, Hub: hub1},
 			{Handle: "h1", Role: NarratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Hub: hub1},
 			{Handle: "h2", Role: "implementer", Server: srv1, SessionID: sessA},
 			{Handle: "h2", Role: "implementer", Server: srv1, SessionID: sessA, Lead: true},
 			{Handle: "h2", Role: OrchestratorRole, Server: srv1, SessionID: sessA},
 			{Handle: "h2", Role: PersonalRole, Server: srv1, SessionID: sessB, Hub: hub1},
 			{Handle: "h2", Role: PersonalRole, Server: srv1, SessionID: sessB, Hub: hub2},
 			{Handle: "h2", Role: NarratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Hub: hub1},
+			{Handle: "h2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Hub: hub2},
 		}
 		for _, links := range linkSets {
 			for _, s := range probeSenders {
