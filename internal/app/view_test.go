@@ -588,3 +588,70 @@ func TestSessionMessagesAreWhole(t *testing.T) {
 		t.Errorf("the stored view's excerpt is no longer bounded: %d runes", len([]rune(got.Body)))
 	}
 }
+
+// Before the narrator writes view.json, cockpitSession still populates
+// goal_path and grant_path from a notarized grant (matching withStored),
+// leaving goal_path empty for an asked-only grant and both empty when no grant
+// exists.
+func TestCockpitSessionIncludesGrantBeforeFirstView(t *testing.T) {
+	e, hub := cockpitWorld(t)
+	ctx := context.Background()
+
+	// session:b has lifecycle.json and no view.json. Without a grant, both paths stay empty.
+	raw, err := e.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{Hub: hub, Session: "session:b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bare SessionView
+	if err := json.Unmarshal(raw, &bare); err != nil {
+		t.Fatal(err)
+	}
+	if bare.GoalPath != "" || bare.GrantPath != "" || slices.Contains(bare.Sources, "grant.json") {
+		t.Fatalf("without grant: goal=%q grant=%q sources=%v", bare.GoalPath, bare.GrantPath, bare.Sources)
+	}
+
+	// With a notarized grant carrying a contract, both goal_path and grant_path are populated.
+	if _, err := e.Store.PutGrant(store.Grant{
+		SessionID: "session:b", RelayedBy: "pi-05", RelayedAt: time.Now().UTC(),
+		Asked: "fix it", Contract: "/me/epics/billing.md", ContractSHA256: "abc123",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = e.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{Hub: hub, Session: "session:b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withContract SessionView
+	if err := json.Unmarshal(raw, &withContract); err != nil {
+		t.Fatal(err)
+	}
+	if withContract.GoalPath != "/me/epics/billing.md" || withContract.GrantPath != e.Paths.GrantPath("session:b") {
+		t.Fatalf("with contract grant: goal=%q grant=%q, want %q %q", withContract.GoalPath, withContract.GrantPath, "/me/epics/billing.md", e.Paths.GrantPath("session:b"))
+	}
+	if !slices.Contains(withContract.Sources, "lifecycle.json") || !slices.Contains(withContract.Sources, "grant.json") {
+		t.Errorf("with contract grant sources: %v", withContract.Sources)
+	}
+
+	// Asked-only grant (no contract file): grant_path is populated, goal_path stays omitted.
+	e2, hub2 := cockpitWorld(t)
+	if _, err := e2.Store.PutGrant(store.Grant{
+		SessionID: "session:b", RelayedBy: "pi-05", RelayedAt: time.Now().UTC(),
+		Asked: "just fix it",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := e2.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{Hub: hub2, Session: "session:b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var askedOnly SessionView
+	if err := json.Unmarshal(raw2, &askedOnly); err != nil {
+		t.Fatal(err)
+	}
+	if askedOnly.GoalPath != "" || askedOnly.GrantPath != e2.Paths.GrantPath("session:b") {
+		t.Fatalf("asked-only grant: goal=%q grant=%q", askedOnly.GoalPath, askedOnly.GrantPath)
+	}
+	if strings.Contains(string(raw2), `"goal_path"`) {
+		t.Errorf("asked-only grant serialized empty goal_path: %s", raw2)
+	}
+}

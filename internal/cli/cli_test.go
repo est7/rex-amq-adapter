@@ -332,3 +332,59 @@ func TestGlobalsAreNotFlagValues(t *testing.T) {
 		}
 	}
 }
+
+// When FieldModel is declared, CLI --fields is validated inside parse/check
+// before OperatorGate or HumanGate runs, while valid --fields still hits the
+// guard and --input fields is still validated before Run.
+func TestAllowedFieldsCheckedBeforeGuard(t *testing.T) {
+	type model struct {
+		ID   string `json:"id"`
+		Note string `json:"note,omitempty"`
+	}
+	guardCalls, runCalls := 0, 0
+	cmd := &Command{
+		Path:       []string{"demo", "show"},
+		Tier:       TierRead,
+		Guard:      GuardOperatorOrSelf,
+		Input:      true,
+		Fields:     true,
+		FieldModel: model{},
+		Examples:   []string{"a", "b"},
+		Run: func(*Ctx, Input) (Result, error) {
+			runCalls++
+			return Result{Data: model{ID: "1"}}, nil
+		},
+	}
+	r := &Registry{
+		Commands: []*Command{cmd},
+		OperatorGate: func(func(string) string, bool) error {
+			guardCalls++
+			return fault.New(fault.GuardDenied, "denied")
+		},
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(args ...string) (int, string) {
+		var o, e bytes.Buffer
+		p := out.Printer{Streams: out.Streams{Stdout: &o, Stderr: &e}, Mode: out.Machine}
+		code := r.Execute(&Ctx{Context: context.Background(), Getenv: func(string) string { return "" }, Out: p}, args)
+		return code, o.String()
+	}
+
+	// Unknown CLI --fields is rejected before OperatorGate runs.
+	if code, body := exec("demo", "show", "--fields", "id,bogus"); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || guardCalls != 0 || runCalls != 0 {
+		t.Fatalf("bad CLI --fields: code=%d guardCalls=%d runCalls=%d body=%s", code, guardCalls, runCalls, body)
+	}
+
+	// Valid CLI --fields reaches OperatorGate and is denied before Run.
+	if code, body := exec("demo", "show", "--fields", "id,note"); code != 6 || !strings.Contains(body, `"code":"guard_denied"`) || guardCalls != 1 || runCalls != 0 {
+		t.Fatalf("valid CLI --fields: code=%d guardCalls=%d runCalls=%d body=%s", code, guardCalls, runCalls, body)
+	}
+
+	// Unknown --fields supplied via --input is rejected after mergeInput, before Run.
+	r.OperatorGate = func(func(string) string, bool) error { return nil }
+	if code, body := exec("demo", "show", "--input", `{"fields":"id,bogus"}`); code != 2 || !strings.Contains(body, `"code":"invalid_input"`) || runCalls != 0 {
+		t.Fatalf("bad --input fields: code=%d runCalls=%d body=%s", code, runCalls, body)
+	}
+}
