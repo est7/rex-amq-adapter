@@ -422,6 +422,15 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		release = unlock
 		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
 	}
+	// The Epic's own directory passes the trust gate before git-slot is
+	// asked, so a refused open takes no slot; a slot is a linked worktree,
+	// trusted through its main checkout, and is checked again below.
+	if err := e.trustGate().Preflight(ctx, dir, kind); err != nil {
+		if trust.Refusal(err) {
+			return EpicResult{}, fmt.Errorf("%w: %v", ErrRefused, err)
+		}
+		return EpicResult{}, fmt.Errorf("trust preflight: %w", err)
+	}
 	// The lead's worktree, before its trust and its pane: a retry of the op
 	// gets the slot its first run took.
 	wt, noWorktree, err := e.openWorktree(ctx, name, crewName, physical, r.OpID)

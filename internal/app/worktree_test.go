@@ -71,6 +71,10 @@ func worktreeWorld(t *testing.T) (Env, *fakeTerm, Location, string, *fakeSlots) 
 		_ = os.MkdirAll(filepath.Join(slots.root, "slot-0"+string(rune('0'+i))), 0o700)
 	}
 	trustAgy(t, e, physical(t, filepath.Dir(goal)), filepath.Join(slots.root, "slot-01"), filepath.Join(slots.root, "slot-02"))
+	// Claude looks no higher than a repository's top for its trust.
+	if _, err := install.TrustClaudeProject(context.Background(), filepath.Join(e.TranscriptHome, ".claude.json"), physical(t, filepath.Dir(goal))); err != nil {
+		t.Fatal(err)
+	}
 	return e, term, loc, goal, slots
 }
 
@@ -204,5 +208,59 @@ func TestGitSlotAssignsAWorktreeOnTheEpicsBranch(t *testing.T) {
 	}
 	if _, err := g.Assign(ctx, t.TempDir(), "epic/y-00", "HEAD"); err == nil {
 		t.Fatal("a directory outside git got a slot")
+	}
+}
+
+// A slot is a linked worktree beside the repository: a lead whose user
+// trusts only the main checkout starts in it with no folder dialog, while a
+// directory that is no worktree of the repository would be refused.
+func TestASlotIsTrustedThroughItsMainCheckout(t *testing.T) {
+	for _, linked := range []bool{true, false} {
+		t.Run(map[bool]string{true: "linked worktree", false: "plain directory"}[linked], func(t *testing.T) {
+			e, term, loc, goal := openEpicWorld(t)
+			repo := physical(t, filepath.Dir(goal))
+			gitCommitted(t, repo)
+			claudeJSON := filepath.Join(e.TranscriptHome, ".claude.json")
+			if err := os.Remove(claudeJSON); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := install.TrustClaudeProject(context.Background(), claudeJSON, repo); err != nil {
+				t.Fatal(err)
+			}
+			slot := filepath.Join(physical(t, t.TempDir()), "slot-01")
+			branch, _ := epicBranch("x", "op-trust")
+			if linked {
+				if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", branch, slot).CombinedOutput(); err != nil {
+					t.Fatalf("git worktree add: %v\n%s", err, out)
+				}
+			} else if err := os.MkdirAll(slot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			e.Slots = &fakeSlots{root: filepath.Dir(slot), slots: map[string]string{branch: slot}}
+			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, OpID: "op-trust"}, time.Second)
+			if !linked {
+				if err == nil || !strings.Contains(err.Error(), "untrusted") || len(term.sessions_) != 0 {
+					t.Fatalf("a plain directory as the slot: %+v %v", res, err)
+				}
+				return
+			}
+			if res.SessionID == "" || res.Worktree == nil || res.Worktree.Dir != slot || term.sessions_[0].panes[0].Dir != slot {
+				t.Fatalf("the lead in its linked worktree: %+v %v", res, err)
+			}
+		})
+	}
+}
+
+// An open the trust gate refuses in the Epic's own directory asks git-slot
+// for nothing, so it leaves no slot or branch behind.
+func TestARefusedOpenTakesNoSlot(t *testing.T) {
+	e, term, loc, goal, slots := worktreeWorld(t)
+	repo := physical(t, filepath.Dir(goal))
+	if err := os.Remove(filepath.Join(e.TranscriptHome, ".claude.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, Asked: "go"}, time.Second)
+	if err == nil || len(slots.calls) != 0 || len(term.sessions_) != 0 {
+		t.Fatalf("an untrusted open: %v; git-slot calls %q; sessions %d", err, slots.calls, len(term.sessions_))
 	}
 }
