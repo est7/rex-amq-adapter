@@ -305,7 +305,8 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		reserve = core.ContextLen(core.TaskNotice(rec.Handle, rec.Role, e.SelfBin+" agent title", "")) + 1
 	}
 	r, err := e.announceMail(ctx, rec, in, event, identity, may.window, sent, core.ContextCap-reserve)
-	if err == nil {
+	switch {
+	case err == nil:
 		r.Title = e.syncTitle(ctx, kind, hook, rec, in.SessionID)
 		// An identity notice carries the request already: it counts as asked.
 		if ask := e.askTask(ctx, kind, hook, rec, in.SessionID); identity == nil {
@@ -314,6 +315,12 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		if refusalNotice != "" {
 			r.Notice = joinNotices(refusalNotice, r.Notice)
 		}
+	case refusalNotice != "":
+		// Mailbox fallback failed after a turn-start refusal was already known:
+		// log the mailbox error and still surface the refusal notice instead of
+		// dropping it behind an error reply.
+		fmt.Fprintf(Diagnostics, "announce mail for %s: %v\n", rec.Handle, err)
+		return Reply{Notice: refusalNotice}, nil
 	}
 	// On Stop/Settle, record idle whenever no continuation will be returned,
 	// including when mail announcement errors (runHook replies {} on error).

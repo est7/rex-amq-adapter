@@ -737,13 +737,8 @@ func contestedStandings(f core.SessionFacts, role string, summoned, unattended, 
 	var need core.Standings
 	if f.Policy != core.HostEpic && !f.Crew {
 		switch {
-		case role == core.PersonalRole:
-			if f.Live.Has(core.StandCrew) {
-				need.Add(core.StandCrew)
-			}
-			if f.Live.Has(core.StandObserver) {
-				need.Add(core.StandObserver)
-			}
+		case role == core.PersonalRole && f.Live.Has(core.StandCrew):
+			need.Add(core.StandCrew)
 		case isConsult && f.Hub() && f.Conflict():
 			if f.Live.Has(core.StandCrew) {
 				need.Add(core.StandCrew)
@@ -843,8 +838,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 	}
 	unblocked := orig.refusal != nil
 	outcomeChanged := trial.role != orig.role || trial.hubKey != orig.hubKey
-	clearedConflict := orig.facts.Conflict() && !trial.facts.Conflict()
-	if !unblocked && !outcomeChanged && !clearedConflict {
+	if !unblocked && !outcomeChanged {
 		warnConflict(session, orig.facts)
 		return orig.role, orig.hubKey, nil, nil
 	}

@@ -38,12 +38,12 @@
 (* Ghost-lease reaping model scope (adopt.go: probeAdoption,               *)
 (* admitWithGhostReap, ghostReason, sameGhost):                            *)
 (*   Models post-read server-instance checks (ServerRestarts: 1 -> 2),     *)
-(*   SameGhost fencing (including srvInst alongside SamePlacement), and    *)
-(*   both reaping a dead/pre-restart ghost and leaving it untouched        *)
-(*   (uncontested or refused admission). Full contestedStandings,          *)
-(*   evaluateAdmission trial-vs-original diff, and observeBinding's        *)
-(*   positively-bound local foreground override are verified by Go -race   *)
-(*   tests in internal/app/ghost_lease_refusal_test.go.                    *)
+(*   SamePlacement/SameGhost fencing (including srvInst), and both reaping *)
+(*   a dead/pre-restart ghost and committing without reaping (non-blocking *)
+(*   or uncontested). Refused-admission zero-mutation checks, full         *)
+(*   contestedStandings, evaluateAdmission trial-vs-original diff, and     *)
+(*   observeBinding's positively-bound local foreground override are       *)
+(*   verified by Go -race tests in internal/app/ghost_lease_refusal_test.go.*)
 (***************************************************************************)
 
 EXTENDS Naturals, FiniteSets

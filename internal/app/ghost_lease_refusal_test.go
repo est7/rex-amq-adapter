@@ -521,6 +521,47 @@ func TestAgyPreInvocationSurfacesRefusalsAndLogsDiagnostics(t *testing.T) {
 			t.Errorf("PreInvocation(1) leaked refusal notice mid-turn: %q", r1.Notice)
 		}
 	})
+	t.Run("ErrHubRefused on own unfinished adoption survives announceMail failure at turn start", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		liveAgy := sbAgent(t)
+
+		term.mu.Lock()
+		term.windows["block:own"] = "window:own"
+		term.sessions["window:own"] = "session:epic"
+		term.label = core.PersonalRole + " | x"
+		term.fgs["block:own"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		if err := e.Store.PutSessionPolicy(epicPolicy("session:epic", fakeServer, "", "claude-01", e.Now())); err != nil {
+			t.Fatal(err)
+		}
+		put(t, e, seed{Handle: "agy-21", Kind: core.Agy, Role: "", BlockID: "block:own", SessionID: "session:epic", WindowID: "window:own", AgentPID: liveAgy.Process.Pid, AgentSessionID: "conv-own-err", Adopting: true, AdoptedAt: e.Now().Add(-time.Minute)})
+		// Corrupt the announced ledger JSON so announceMail fails with a decode error.
+		ledgerDir := filepath.Join(e.Paths.Home, "ledger")
+		if err := os.MkdirAll(ledgerDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ledgerDir, "agy-21.json"), []byte("{not-json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		diag := captureDiagnostics(t)
+		r0, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, Location{Block: "block:own"}, HookInput{ConversationID: "conv-own-err", InvocationNum: &zero})
+		if err != nil {
+			t.Fatalf("PreInvocation(0) returned err=%v, want refusal-only reply despite ledger failure", err)
+		}
+		if !strings.Contains(r0.Notice, "personal agent lives only in a Hub session") {
+			t.Errorf("PreInvocation(0) dropped HubRefusal notice on announceMail error: %q", r0.Notice)
+		}
+		if !strings.Contains(diag.String(), core.ReasonNoPersonal) || !strings.Contains(diag.String(), "announce mail for agy-21") {
+			t.Errorf("Diagnostics missing refusal or mailbox error:\n%s", diag.String())
+		}
+		// Mid-turn invocationNum=1 has no refusalNotice, so the ledger error still surfaces.
+		if _, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, Location{Block: "block:own"}, HookInput{ConversationID: "conv-own-err", InvocationNum: &one}); err == nil {
+			t.Errorf("PreInvocation(1) without refusalNotice swallowed announceMail error")
+		}
+	})
 }
 
 // restartAfterFirstWhoami simulates a Rex server restarting right after
@@ -743,6 +784,38 @@ func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) 
 	if ghost := recordNamed(t, e, "agy-79"); !ghost.Live() {
 		t.Fatalf("unrelated dead ghost agy-79 was reaped even though admission outcome did not change: %+v", ghost)
 	}
+
+	// Review R2 S3: explicit PersonalRole in a PolicyHub with a dead narrator
+	// (StandObserver) already succeeds with identical role and HubKey, so the
+	// dead observer must not be reaped solely to clear Conflict().
+	t.Run("explicit personal in PolicyHub does not reap dead narrator observer", func(t *testing.T) {
+		e2, term2, hubDir2 := hubWorld(t)
+		deadNarr := spawnDeadPID(t)
+		liveAgy2 := sbAgent(t)
+
+		term2.mu.Lock()
+		term2.windows["block:new"] = "window:new"
+		term2.sessions["window:new"] = "session:hub"
+		term2.label = core.PersonalRole + " | hub"
+		term2.closed = append(term2.closed, "block:narr")
+		term2.fgs["block:new"] = rex.Process{PID: liveAgy2.Process.Pid, Name: "agy", Cwd: hubDir2}
+		term2.mu.Unlock()
+		e2.Ancestors = agyAncestors(liveAgy2.Process.Pid)
+
+		putHub(t, e2, "session:hub", core.NewHubKey(fakeServer, hubDir2))
+		put(t, e2, seed{Handle: "codex-90", Kind: core.Codex, Role: core.NarratorRole, BlockID: "block:narr", SessionID: "session:hub", WindowID: "window:narr", AgentPID: deadNarr, AgentSessionID: "conv-narr", AdoptedAt: e2.Now().Add(-time.Hour)})
+
+		a2, err := e2.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-personal"})
+		if err != nil {
+			t.Fatalf("Adopt failed: %v", err)
+		}
+		if a2.Agent.Role != core.PersonalRole {
+			t.Fatalf("role = %q, want %q", a2.Agent.Role, core.PersonalRole)
+		}
+		if narr := recordNamed(t, e2, "codex-90"); !narr.Live() {
+			t.Fatalf("dead narrator codex-90 was reaped even though personal admission already succeeded: %+v", narr)
+		}
+	})
 }
 
 // Review finding S4: a valid consult authenticated by ancestry alone (without
