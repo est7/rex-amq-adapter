@@ -84,6 +84,32 @@ func TestAWaitOnTheHumanIsKeptInTheHubOnceAndRung(t *testing.T) {
 	}
 }
 
+// A wait on the human past StuckFor is kept in the Hub even when the
+// watchdog's notice of it to the lead was never sent (BlockedTold unset);
+// one younger than StuckFor is not.
+func TestAWaitIsKeptInTheHubWhenItsNoticeWasNotSent(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	w := recordOf(t, e, "codex-03")
+	put := func(since time.Time) {
+		t.Helper()
+		if err := e.Store.PutHealthMark(w.BlockID, store.HealthMark{BlockedSince: since, BlockedBy: turnKey(w)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.watchAttention(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(e.Now().Add(-core.StuckFor / 2))
+	if rows, _ := attentionRows(t, e, hub); len(rows) != 0 {
+		t.Fatalf("a wait younger than StuckFor was kept: %+v", rows)
+	}
+	put(e.Now().Add(-time.Hour))
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rows[0].Subject != attentionWaiting || rings != 1 {
+		t.Fatalf("an untold wait: rows %+v, rings %d", rows, rings)
+	}
+}
+
 // The lead departing other than by retirement or close is kept in the Hub's
 // inbox as lead_departed and rung once, a second finisher of the same
 // departure adding nothing; a member's departure is the lead's to hear, not
