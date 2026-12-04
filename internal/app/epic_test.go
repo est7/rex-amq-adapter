@@ -141,8 +141,7 @@ func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	}
 	// The user's words whole, then where the lead starts: no worktree
 	// outside git.
-	if lead := term.sessions_[0].panes[0]; program(lead.Command)[0] != "codex" || !strings.HasPrefix(lead.Command[len(lead.Command)-1], "build the login page You start in ") ||
-		!strings.HasSuffix(lead.Command[len(lead.Command)-1], "no worktree was allocated for this Epic (not a git repository). Leave its branch and changes alone; cut your Slice branches in a worktree of your own (skill run-goal).") {
+	if lead := term.sessions_[0].panes[0]; program(lead.Command)[0] != "codex" || lead.Command[len(lead.Command)-1] != "build the login page You start in "+dir+": no worktree was allocated for this Epic (not a git repository)." {
 		t.Errorf("the lead's brief is the user's words, then where it starts: %+v", lead.Command)
 	}
 	if len(term.closed) != 0 {

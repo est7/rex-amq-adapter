@@ -162,8 +162,13 @@ func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 			}
 			p := term.sessions_[0].panes[0]
 			brief := strings.Join(p.Command, " ")
-			told := strings.Contains(brief, "You start in "+dir+", the repository's checkout itself: no worktree was allocated for this Epic ("+c.why+")")
-			if p.Dir != dir || told == (c.crew == designCrew) || strings.Contains(brief, "a worktree on branch") || strings.Contains(brief, "in your worktree") {
+			// Only a git checkout left without a slot is told to keep its
+			// branch clear; outside git there is no branch to cut.
+			checkout := "You start in " + dir + ", the repository's checkout itself: no worktree was allocated for this Epic (" + c.why + "). Leave its branch and changes alone"
+			bare := "You start in " + dir + ": no worktree was allocated for this Epic (" + c.why + ")."
+			told := map[string]bool{noWorktreeDesign: false, noWorktreeNoGit: strings.HasSuffix(brief, bare), noWorktreeNoSlot: strings.Contains(brief, checkout)}[c.why]
+			wrong := c.why != noWorktreeNoSlot && strings.Contains(brief, "Slice branches") || c.why == noWorktreeDesign && strings.Contains(brief, "You start in ")
+			if p.Dir != dir || told != (c.crew != designCrew) || wrong || strings.Contains(brief, "a worktree on branch") || strings.Contains(brief, "in your worktree") {
 				t.Fatalf("the lead's pane %+v", p)
 			}
 		})
