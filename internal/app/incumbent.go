@@ -37,6 +37,30 @@ func duplicateOf(session string, held agent) *DuplicateSessionError {
 	return &DuplicateSessionError{Session: session, Handle: held.Handle, Block: held.BlockID}
 }
 
+// StaleLeaseError: the conversation a command speaks for still has a lease
+// record for Handle in Block, but that lease's local process is already gone
+// (agent_gone or incarnation_gone) and has not yet been reaped or taken over.
+type StaleLeaseError struct {
+	Session string
+	Handle  core.Handle
+	Block   string
+	PID     int
+	Reason  string
+}
+
+func (e *StaleLeaseError) Error() string {
+	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until it is adopted or reaped with `rex-amq-adapter agent collect`", e.Session, e.Handle, e.Block, e.PID, e.Reason)
+}
+
+// staleLeaseOf is the refusal for a caller speaking for session whose lease
+// belongs to a dead local process.
+func staleLeaseOf(session string, held agent, reason string) *StaleLeaseError {
+	if session == "" {
+		session = held.Session()
+	}
+	return &StaleLeaseError{Session: session, Handle: held.Handle, Block: held.BlockID, PID: held.pid(), Reason: reason}
+}
+
 // resolveIdentity finds the handle the agent of a hook already is, if any.
 // sessions is its lineage: its session, then the sessions its conversation
 // continues, nearest first. inc is its process.
@@ -179,6 +203,9 @@ func (e Env) callerUnder(rec agent, session string) error {
 	}
 	if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() }) && sameStart(rec.lease.Incarnation) {
 		return nil
+	}
+	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
+		return staleLeaseOf(session, rec, reason)
 	}
 	return duplicateOf(session, rec)
 }

@@ -305,14 +305,19 @@ func TestCallerRunsUnderTheLeasesIncarnation(t *testing.T) {
 	wantDuplicate(t, err, "claude-01", sbIncumbentBlock)
 
 	// The pid is in the ancestry, but the lease's process started at another
-	// time: the kernel reused its pid.
+	// time: the kernel reused its pid, so the recorded lease is stale rather
+	// than held by a live incumbent.
 	e, pid = callerWorld(t, "unix:///fake.sock", func(pid int) store.Incarnation {
 		inc := realStart(pid)
 		inc.StartTime++
 		return inc
 	})
 	_, err = shellUnder(e, pid).Caller(context.Background(), env)
-	wantDuplicate(t, err, "claude-01", sbIncumbentBlock)
+	var stale *StaleLeaseError
+	var dup *DuplicateSessionError
+	if !errors.As(err, &stale) || errors.As(err, &dup) || stale.Handle != "claude-01" || stale.Block != sbIncumbentBlock || stale.Reason != "incarnation_gone" {
+		t.Fatalf("reused pid Caller err = %v, want *StaleLeaseError(incarnation_gone) for claude-01 in %s", err, sbIncumbentBlock)
+	}
 
 	// A remote server's processes are not this machine's: not checked.
 	e, _ = callerWorld(t, "tcp://remote.example:7070", func(pid int) store.Incarnation { return store.Incarnation{PID: pid} })

@@ -57,6 +57,9 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
 	case errors.Is(err, amq.ErrNoBinary):
 		return fault.Wrap(err, fault.AMQUnavailable)
+	case errors.As(err, new(*StaleLeaseError)):
+		return fault.Wrap(err, fault.NoIdentity).With("reason", "stale_lease").
+			WithNext("rex-amq-adapter agent collect")
 	case strings.Contains(msg, "no AMQ identity"):
 		return fault.Wrap(err, fault.NoIdentity)
 	case errors.Is(err, ErrRefused):

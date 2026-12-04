@@ -42,6 +42,7 @@ func TestClassify(t *testing.T) {
 		{"timeout", fmt.Errorf("await: %w", context.DeadlineExceeded), fault.Timeout, nil, ""},
 		{"lock", fmt.Errorf("lock lifecycle.lock: %w", context.DeadlineExceeded), fault.ResourceLocked, map[string]any{"retry_after_ms": 1000}, ""},
 		{"human gate", humanRefused(GuardUnattended, "unattended"), fault.GuardDenied, map[string]any{"reason": "unattended"}, ""},
+		{"stale lease", &StaleLeaseError{Session: "s1", Handle: "agy-61", Block: "block:old", PID: 123, Reason: "agent_gone"}, fault.NoIdentity, map[string]any{"reason": "stale_lease"}, "rex-amq-adapter agent collect"},
 		{"no identity", errors.New("no AMQ identity for this pane"), fault.NoIdentity, nil, ""},
 		{"anything else", errors.New("disk on fire"), fault.Internal, nil, ""},
 	} {
