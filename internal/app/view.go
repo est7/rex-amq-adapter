@@ -263,8 +263,9 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 }
 
 // withStored is view b with session id's stored hand-back, so a hand-back
-// is read whole the moment it is recorded, and with the Epic's lifecycle and
-// grant as recorded. Nothing is written.
+// is read whole the moment it is recorded, with the Epic's lifecycle and
+// grant as recorded, and with each member that departed since shown so.
+// Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
 	if err != nil {
@@ -278,12 +279,21 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !hasHB && !hasLC && !hasGrant {
-		return b, nil
-	}
 	var v SessionView
 	if err := json.Unmarshal(b, &v); err != nil {
 		return nil, fmt.Errorf("decode the view of %s: %w", id, err)
+	}
+	// A member's liveness is its record's now: a departure the watcher did
+	// not see (a SessionEnd hook, another collector) is not shown live
+	// until the next rebuild.
+	for i, m := range v.Members {
+		r, ok, err := e.agentOf(m.Handle)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !r.Live() && m.Live {
+			v.Members[i].Live, v.Members[i].DepartedAt, v.Members[i].DepartReason, v.Members[i].Attention = false, r.departedAt(), r.departReason(), nil
+		}
 	}
 	if hasHB {
 		v.HandBack = &hb

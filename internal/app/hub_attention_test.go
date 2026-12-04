@@ -261,3 +261,30 @@ func TestAReplacedHandBackStaysReadableInTheHub(t *testing.T) {
 		t.Fatalf("hand-back entries %q, want %q", bodies, reports)
 	}
 }
+
+// A lead that leaves by a path the watcher does not see (its SessionEnd
+// hook) is not shown live by the Epic's view before the next rebuild.
+func TestTheViewShowsALeadThatLeftUnseenAsGone(t *testing.T) {
+	e, _, key := watcherWorld(t)
+	noOpenObligations(e)
+	ctx := context.Background()
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:o"}, "S1 in review"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.park(ctx, recordOf(t, e, "codex-01"), store.DepartSessionEnd); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.cockpitSession(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v SessionView
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range v.Members {
+		if m.Handle == "codex-01" && (m.Live || m.DepartedAt == nil) {
+			t.Fatalf("the departed lead reads %+v", m)
+		}
+	}
+}
