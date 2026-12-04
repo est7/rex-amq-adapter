@@ -26,11 +26,11 @@ func TestHubInboxAppendsOnceByDedupeKey(t *testing.T) {
 	if err != nil || added || again != first {
 		t.Fatalf("again: %+v %v %v", again, added, err)
 	}
-	second, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, Body: "hand-back ready", By: "agy-01", DedupeKey: "narrator:1"}, now)
+	second, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, Body: "hand-back ready", By: "agy-01", DedupeKey: "attention:1"}, now)
 	if err != nil || !added || second.Seq != 2 {
 		t.Fatalf("second: %+v %v %v", second, added, err)
 	}
-	if other, _, err := s.AppendHubInbox(ctx, "/hub/b", HubInboxEntry{Epic: "session:f", Kind: InboxNarrator, By: "agy-02", DedupeKey: "narrator:1"}, now); err != nil || other.Seq != 1 {
+	if other, _, err := s.AppendHubInbox(ctx, "/hub/b", HubInboxEntry{Epic: "session:f", Kind: InboxAttention, By: "agy-02", DedupeKey: "attention:1"}, now); err != nil || other.Seq != 1 {
 		t.Errorf("another Hub's inbox: %+v %v", other, err)
 	}
 	got, err := s.HubInbox(hub)
@@ -48,7 +48,7 @@ func TestHubInboxSkipsAndRepairsATornLastLine(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
 	ctx, now := context.Background(), time.Now()
 	hub := "/hub/a"
-	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, By: "agy-01", DedupeKey: "k1"}, now); err != nil {
+	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: "k1"}, now); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.OpenFile(s.P.HubInboxPath(hub), os.O_APPEND|os.O_WRONLY, 0)
@@ -62,7 +62,7 @@ func TestHubInboxSkipsAndRepairsATornLastLine(t *testing.T) {
 	if got, err := s.HubInbox(hub); err != nil || len(got) != 1 {
 		t.Fatalf("read past a torn line: %+v %v", got, err)
 	}
-	e, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, By: "agy-01", DedupeKey: "k2"}, now)
+	e, added, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: "k2"}, now)
 	if err != nil || !added || e.Seq != 2 {
 		t.Fatalf("append after a torn line: %+v %v %v", e, added, err)
 	}
@@ -99,7 +99,7 @@ func TestHubInboxConcurrentAppends(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, By: "agy-01", DedupeKey: fmt.Sprint("k", i)}, now); err != nil {
+			if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: fmt.Sprint("k", i)}, now); err != nil {
 				t.Error(err)
 			}
 		}(i)
@@ -127,11 +127,11 @@ func TestHubInboxDeliveryStatesKeepToken(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
 	ctx, now := context.Background(), time.Now()
 	hub := "/hub/a"
-	a, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, By: "agy-01", DedupeKey: "k1", Delivery: "tok-hub"}, now)
+	a, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: "k1", Delivery: "tok-hub"}, now)
 	if err != nil || a.DeliveryState != DeliveryPending || a.Delivery != "tok-hub" {
 		t.Fatalf("append hub-only candidate: %+v %v", a, err)
 	}
-	b, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxNarrator, By: "agy-01", DedupeKey: "k2", Delivery: "tok-del"}, now)
+	b, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{Epic: "session:e", Kind: InboxAttention, By: "agy-01", DedupeKey: "k2", Delivery: "tok-del"}, now)
 	if err != nil || b.DeliveryState != DeliveryPending {
 		t.Fatalf("append delivered candidate: %+v %v", b, err)
 	}
@@ -189,7 +189,7 @@ func TestHubInboxUnreadableAndInvalidSidecarsDoNotDowngradeToPending(t *testing.
 		{"tok-bad-hubonly", `{"state":"hub_only","msg_id":"m1"}`},
 	} {
 		if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{
-			Epic: "session:e", Kind: InboxNarrator, By: "agy-01",
+			Epic: "session:e", Kind: InboxAttention, By: "agy-01",
 			DedupeKey: fmt.Sprintf("k%d", i+1), Delivery: tc.token,
 		}, now); err != nil {
 			t.Fatal(err)
@@ -213,7 +213,7 @@ func TestHubInboxUnreadableAndInvalidSidecarsDoNotDowngradeToPending(t *testing.
 	}
 	// A genuinely absent sidecar stays DeliveryPending with nil error.
 	if _, _, err := s.AppendHubInbox(ctx, hub, HubInboxEntry{
-		Epic: "session:e", Kind: InboxNarrator, By: "agy-01",
+		Epic: "session:e", Kind: InboxAttention, By: "agy-01",
 		DedupeKey: "k-absent", Delivery: "tok-absent",
 	}, now); err != nil {
 		t.Fatal(err)

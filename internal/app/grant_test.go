@@ -27,15 +27,14 @@ func grantWorld(t *testing.T) (Env, *fakeTerm, chan adoptedNotice) {
 	e.Crews = func(string) crew.Library { return crew.Load("") }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
 	done := make(chan adoptedNotice, 1)
 	term.sessionStarted = func(_ string, blocks []string) {
 		// The lead's pane label, which adoption reads its role from.
 		term.mu.Lock()
-		term.label = term.blockLabels[blocks[1]]
+		term.label = term.blockLabels[blocks[0]]
 		term.mu.Unlock()
 		go func() {
-			r, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: blocks[1]}, HookInput{SessionID: "lead-1", AgentPID: os.Getpid()})
+			r, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: blocks[0]}, HookInput{SessionID: "lead-1", AgentPID: os.Getpid()})
 			done <- adoptedNotice{r.Notice, err}
 		}()
 		// Give the hook every chance to win the race it would win unguarded.
@@ -114,7 +113,7 @@ func TestOpenEpicGrantNotarizesGoalAndAskedTogether(t *testing.T) {
 	if _, err := os.Stat(e.Paths.GoalPath(id)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a contract with a file of its own was copied to goal.md: %v", err)
 	}
-	lead := term.sessions_[0].panes[1].Command
+	lead := term.sessions_[0].panes[0].Command
 	if brief := lead[len(lead)-1]; !strings.Contains(brief, "Execute the goal contract at "+goal) {
 		t.Errorf("lead brief %q", brief)
 	}
@@ -122,9 +121,6 @@ func TestOpenEpicGrantNotarizesGoalAndAskedTogether(t *testing.T) {
 	grantLine := "Grant: " + res.GrantPath + " (user's words relayed verbatim by personal claude-01, recorded by rex-amq-adapter)"
 	if a.err != nil || !strings.HasSuffix(a.notice, "Goal: "+goal+"\n"+grantLine) {
 		t.Fatalf("the lead's start notice (%v) does not end with its Goal and Grant lines:\n%s", a.err, a.notice)
-	}
-	if strings.Contains(e.identityNotice(context.Background(), Adoption{Agent: recordOf(t, e, "claude-02")}, 0), "Grant:") {
-		t.Error("the narrator was told the grant meant for the lead")
 	}
 	out, err := e.withStored(id, json.RawMessage(`{"schema":1}`))
 	if err != nil {
@@ -137,15 +133,15 @@ func TestOpenEpicGrantNotarizesGoalAndAskedTogether(t *testing.T) {
 }
 
 // epic --goal - pipes the contract in: the Epic keeps it read-only as its
-// goal.md, the grant cites that copy and its digest, and the pair lead, whose
+// goal.md, the grant cites that copy and its digest, and the lead, whose
 // argv cannot name a path the session did not have yet, is pointed at the
 // Goal line its start notice carries.
-func TestOpenEpicGrantKeepsAPipedGoalForAPairLead(t *testing.T) {
+func TestOpenEpicGrantKeepsAPipedGoalForTheLead(t *testing.T) {
 	e, term, done := grantWorld(t)
 	dir := t.TempDir()
 	trustAgy(t, e, physical(t, dir))
 	contract := "GOAL: one Slice\nDONE WHEN:\n- `true`\n"
-	res := openGrant(t, e, EpicRequest{Name: "piped", Dir: dir, GoalText: contract, Asked: "fix it. Full send", Crew: pairCrew})
+	res := openGrant(t, e, EpicRequest{Name: "piped", Dir: dir, GoalText: contract, Asked: "fix it. Full send"})
 	id := res.SessionID
 	if res.Lead.Role != implementerRole || res.GoalPath != e.Paths.GoalPath(id) || res.GrantPath != e.Paths.GrantPath(id) {
 		t.Fatalf("result %+v", res)
@@ -157,7 +153,7 @@ func TestOpenEpicGrantKeepsAPipedGoalForAPairLead(t *testing.T) {
 	if err != nil || !ok || g.Contract != res.GoalPath || g.ContractSHA256 != store.ContractDigest([]byte(contract)) || g.Asked != "fix it. Full send" {
 		t.Fatalf("grant %+v %v %v", g, ok, err)
 	}
-	lead := term.sessions_[0].panes[1].Command
+	lead := term.sessions_[0].panes[0].Command
 	if brief := lead[len(lead)-1]; !strings.Contains(brief, "Execute the goal contract at the path on the `Goal:` line of your AMQ start notice") {
 		t.Errorf("lead brief %q", brief)
 	}
@@ -206,8 +202,7 @@ func TestOpenEpicGrantSurvivesAnOpIDReplay(t *testing.T) {
 	clock := time.Date(2026, 11, 16, 8, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return clock }
 	req := EpicRequest{Name: "replay", Dir: dir, GoalText: "GOAL: piped\n", Asked: "go", OpID: "me:epic-9#open"}
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	first, err := openWithin(e, loc, req, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)

@@ -3,13 +3,14 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/est7/rex-amq-adapter/internal/fault"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -18,8 +19,8 @@ import (
 )
 
 // closeWorld is a personal agent (claude-01, session:me) linked to the Epic
-// session:epic, whose orchestrator (block:o), worker (block:w), and
-// narrator (block:n) are adopted Pi agents at rest; block:x is a worker of
+// session:epic, whose implementers (block:o, block:w) and reviewer
+// (block:n) are adopted Pi agents at rest; block:x is a worker of
 // session:other, which no close may touch.
 func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 	t.Helper()
@@ -30,10 +31,11 @@ func closeWorld(t *testing.T) (Env, *fakeTerm, Location) {
 	}
 	e := realAmqEnv(t, term)
 	for _, p := range []struct{ block, session, label string }{
-		{"block:o", "o1", core.OrchestratorRole}, {"block:w", "w1", "implementer"}, {"block:n", "n1", core.NarratorRole}, {"block:x", "x1", "implementer"},
+		{"block:o", "o1", implementerRole}, {"block:w", "w1", "implementer"}, {"block:n", "n1", "reviewer"}, {"block:x", "x1", "implementer"},
 	} {
 		startPiAs(t, e, term, p.block, p.session, p.label)
 	}
+	putLead(t, e, "session:epic", handleIn(t, e, "block:o"))
 	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
 		t.Fatal(err)

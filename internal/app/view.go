@@ -16,21 +16,25 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// A session's view is what its narrator knows of it, kept in view.json for
-// the linked personal agent to read without mailing anyone. The narrator
-// rebuilds it in two tiers, neither of which moves a message, writes a
-// receipt, or reads a mailbox as its owner, and carries the orchestrator's
-// recorded hand-back whole (RecordHandBack):
+// A session's view is what the adapter can say of an Epic without moving a
+// message, writing a receipt, or reading a mailbox as its owner. The
+// session's watcher writes it to view.json whenever the session's pulse
+// moves (refreshView), in two tiers, and a read carries the lead's recorded
+// hand-back whole (RecordHandBack):
 //
 //  1. Envelopes: the session's agents and their mail headers (what events
 //     shows) and the open obligations amq finds without reading a body
 //     (amq thread open).
 //  2. Bodies, by exact id (amq thread --message-ids): only messages whose
 //     send-time provenance, as the adapter recorded it, places sender and
-//     every recipient in this session. By default those are the
-//     orchestrator's control-plane mail; other mail is read only when the
-//     narrator names it (ReadSessionMessages), and what was not read is
-//     listed as a coverage gap, never guessed.
+//     every recipient in this session. By default those are the lead's
+//     control-plane mail; other mail is read only when the lead names it
+//     (ReadSessionMessages), and what was not read is listed as a coverage
+//     gap, never guessed.
+//
+// What only the lead can say, its narrative and Slice progress, it records
+// with `epic refresh`; a rebuild keeps both. Reading the view reads records
+// only: it asks neither Rex nor amq.
 
 // ViewSchema is the version of view.json.
 const ViewSchema = 1
@@ -47,14 +51,13 @@ type SessionView struct {
 	Schema    int                 `json:"schema"`
 	AsOf      ViewCursor          `json:"as_of"`
 	Session   ViewSession         `json:"session"`
-	Narrator  core.Handle         `json:"narrator"`
 	Narrative *ViewNarrative      `json:"narrative,omitempty"`
 	Progress  *store.EpicProgress `json:"progress,omitempty"`
-	// HandBack is the orchestrator's latest recorded hand-back, whole: no
-	// excerpt limit applies to it.
+	// HandBack is the lead's latest recorded hand-back, whole: no excerpt
+	// limit applies to it.
 	HandBack *store.HandBack `json:"hand_back,omitempty"`
 	// Lifecycle is the Epic's recorded lifecycle (store.EpicLifecycle), as
-	// read, never as the narrator last wrote it.
+	// read.
 	Lifecycle *store.EpicLifecycle `json:"lifecycle,omitempty"`
 	// GoalPath is the goal contract the Epic's lead runs and GrantPath its
 	// notarized grant (grant.md), as recorded when the Epic opened; a
@@ -85,7 +88,7 @@ type ViewSession struct {
 	Epic      string `json:"epic,omitempty"`
 }
 
-// ViewNarrative is the narrator's own reading of the session.
+// ViewNarrative is the lead's own reading of the session (epic refresh).
 type ViewNarrative struct {
 	Text string    `json:"text"`
 	At   time.Time `json:"at"`
@@ -136,12 +139,12 @@ type ViewMessage struct {
 // Coverage gap kinds: what the view could not say, and why.
 const (
 	GapUnverified   = "unverified_provenance"   // no adapter record of where it was sent from
-	GapPeerBody     = "peer_mail_body_not_read" // in the session, not the orchestrator's; read on demand
+	GapPeerBody     = "peer_mail_body_not_read" // in the session, not the lead's; read on demand
 	GapOtherSession = "other_session"           // sent from or to another session
 	GapNotFound     = "not_found"               // amq could not read it
 	GapObligations  = "obligations_truncated"   // amq left obligations out
 	GapMessages     = "messages_truncated"      // older than the view's window
-	GapNoView       = "no_view"                 // the narrator has not written the view yet
+	GapNoView       = "no_view"                 // the view could not be built; the records alone say this
 )
 
 // CoverageGap is a set of messages the view does not cover, by reason.
@@ -160,24 +163,31 @@ type ViewLimits struct {
 	ObligationMaxAgeSeconds int64 `json:"obligation_max_age_seconds,omitempty"`
 }
 
-// ErrNoView is a read of a session whose narrator has not written its view.
-var ErrNoView = errors.New("no view yet: the session's narrator writes it with `rex-amq-adapter epic refresh`")
+// ErrNoView is a read of a session the adapter has no record of as an Epic.
+var ErrNoView = errors.New("no view: the session is no Epic the adapter recorded")
 
-// narratorOf is the live narrator in loc, which alone writes its session's
-// view and reads bodies for it.
-func (e Env) narratorOf(loc Location) (agent, core.SessionKey, error) {
+// leadIn is the live lead in loc (sessionLead), which alone records its
+// session's narrative and progress and reads bodies for it.
+func (e Env) leadIn(loc Location) (agent, core.SessionKey, error) {
 	rec, ok, err := e.agentIn(loc)
 	if err != nil {
 		return rec, core.SessionKey{}, err
 	}
-	if !ok || !rec.Live() || rec.Role != core.NarratorRole || !placed(rec) {
-		return rec, core.SessionKey{}, fmt.Errorf("%w: only a session's narrator writes its view or reads its mail", ErrRefused)
+	if !ok || !rec.Live() || !placed(rec) {
+		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail", ErrRefused)
 	}
-	return rec, core.SessionKey{Server: rec.Server, SessionID: rec.SessionID}, nil
+	lead, err := e.sessionLead(rec)
+	if err != nil {
+		return rec, core.SessionKey{}, err
+	}
+	if !lead {
+		return rec, core.SessionKey{}, fmt.Errorf("%w: only an Epic's lead writes its view or reads its mail, and %s is %s", ErrRefused, rec.Handle, whoIs(rec))
+	}
+	return rec, rec.Endpoint().Session(), nil
 }
 
 // viewReader decides which session's view the caller in loc may read: its
-// own, for the session's narrator or orchestrator, or for a pane with no
+// own, for the session's lead, or for a pane with no
 // agent in it (the user's own); a linked Epic's, for a personal agent
 // (session names it, or the one Epic it is linked to). Anyone else is
 // refused.
@@ -201,7 +211,7 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 		return "", err
 	}
 	switch {
-	case rec.Role == core.NarratorRole, lead:
+	case lead:
 		if session != "" && session != rec.SessionID {
 			return "", refused(fmt.Sprintf("%s reading the view of %s", rec.Handle, session), core.Decision{Reason: core.ReasonCrossEpic})
 		}
@@ -232,10 +242,11 @@ func (e Env) viewReader(ctx context.Context, loc Location, session string) (stri
 		}
 		return session, nil
 	}
-	return "", fmt.Errorf("%w: the view of a session is its narrator's, its orchestrator's (or a pair Epic's own implementer's), and a linked personal agent's to read; %s is %q", ErrRefused, rec.Handle, rec.Role)
+	return "", fmt.Errorf("%w: the view of a session is its lead's and a linked personal agent's to read; %s is %q", ErrRefused, rec.Handle, rec.Role)
 }
 
-// ReadSessionView returns the view.json the caller in loc may read.
+// ReadSessionView returns the stored view the caller in loc may read,
+// with its stored hand-back, lifecycle, and grant (withStored).
 func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) (json.RawMessage, error) {
 	id, err := e.viewReader(ctx, loc, session)
 	if err != nil {
@@ -251,10 +262,9 @@ func (e Env) ReadSessionView(ctx context.Context, loc Location, session string) 
 	return e.withStored(id, b)
 }
 
-// withStored is view b with session id's stored hand-back in place of the
-// one the narrator last wrote, so a hand-back is read whole the moment it is
-// recorded, before any refresh, and with the Epic's lifecycle as recorded.
-// Nothing is written.
+// withStored is view b with session id's stored hand-back, so a hand-back
+// is read whole the moment it is recorded, and with the Epic's lifecycle and
+// grant as recorded. Nothing is written.
 func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	hb, hasHB, err := e.Store.HandBack(id)
 	if err != nil {
@@ -288,7 +298,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	return append(out, '\n'), err
 }
 
-// RefreshRequest is what `epic refresh` asks to update in the narrator's view.
+// RefreshRequest is what `epic refresh` asks to update in the lead's view.
 // Summary, when non-empty, replaces Narrative; otherwise the previous one is
 // kept. Progress, when non-nil, declaratively replaces Progress (derived in
 // Go); ClearProgress clears Progress back to nil; neither preserves the
@@ -307,8 +317,8 @@ type RefreshResult struct {
 	DryRun bool `json:"dry_run,omitempty"`
 }
 
-// RefreshSessionView rebuilds the view of the narrator's session in loc and
-// writes it whole. summary, when set, replaces the narrator's narrative;
+// RefreshSessionView rebuilds the view of the lead's session in loc and
+// writes it whole. summary, when set, replaces the lead's narrative;
 // otherwise the last one is kept, and any recorded progress is preserved.
 func (e Env) RefreshSessionView(ctx context.Context, loc Location, summary string) (SessionView, error) {
 	res, err := e.RefreshSessionViewWith(ctx, loc, RefreshRequest{Summary: summary})
@@ -316,7 +326,7 @@ func (e Env) RefreshSessionView(ctx context.Context, loc Location, summary strin
 }
 
 // RefreshSessionViewWith validates req, verifies the caller is the session's
-// live narrator, rebuilds the view, applies narrative and progress updates,
+// live lead, rebuilds the view, applies narrative and progress updates,
 // and writes view.json unless req.DryRun is set.
 func (e Env) RefreshSessionViewWith(ctx context.Context, loc Location, req RefreshRequest) (RefreshResult, error) {
 	if req.Progress != nil && req.ClearProgress {
@@ -329,19 +339,19 @@ func (e Env) RefreshSessionViewWith(ctx context.Context, loc Location, req Refre
 		}
 		req.Progress = &norm
 	}
-	narr, key, err := e.narratorOf(loc)
+	_, key, err := e.leadIn(loc)
 	if err != nil {
 		return RefreshResult{}, err
 	}
-	return e.refreshView(ctx, narr, key, req)
+	return e.refreshView(ctx, key, req)
 }
 
-// refreshView rebuilds the view of key, narr's session, applying req's
+// refreshView rebuilds the view of key, applying req's
 // narrative and progress updates, and writes view.json unless req.DryRun.
 // Rex and AMQ reads stay outside Store.LockView; only the previous-view read,
 // merge/derivation, and atomic commit run under the per-session view lock.
-func (e Env) refreshView(ctx context.Context, narr agent, key core.SessionKey, req RefreshRequest) (RefreshResult, error) {
-	v, err := e.buildView(ctx, narr, key)
+func (e Env) refreshView(ctx context.Context, key core.SessionKey, req RefreshRequest) (RefreshResult, error) {
+	v, err := e.buildView(ctx, key)
 	if err != nil {
 		return RefreshResult{}, err
 	}
@@ -413,11 +423,10 @@ func inSession(p store.Provenance, key core.SessionKey) bool {
 	return true
 }
 
-// controlPlane reports whether the Epic's lead (its orchestrator, or a pair
-// Epic's implementer: Endpoint.Lead as recorded at sending) sent or received
-// p's message. The role check keeps provenance recorded before Lead was.
+// controlPlane reports whether the Epic's lead (Endpoint.Lead as recorded at
+// sending) sent or received p's message.
 func controlPlane(p store.Provenance) bool {
-	lead := func(e core.Endpoint) bool { return e.Lead || e.Role == core.OrchestratorRole }
+	lead := func(e core.Endpoint) bool { return e.Lead }
 	if lead(p.From) {
 		return true
 	}
@@ -464,9 +473,9 @@ func (g *gaps) list() []CoverageGap {
 	return out
 }
 
-func (e Env) buildView(ctx context.Context, narr agent, key core.SessionKey) (SessionView, error) {
+func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, error) {
 	v := SessionView{
-		Schema: ViewSchema, Session: ViewSession{Server: key.Server, SessionID: key.SessionID}, Narrator: narr.Handle,
+		Schema: ViewSchema, Session: ViewSession{Server: key.Server, SessionID: key.SessionID},
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
 		Limits:  ViewLimits{RecentMessages: viewMessages, ExcerptChars: viewExcerpt},
 		Sources: []string{"adapter records", "mailbox envelopes", "amq thread open", "amq thread --message-ids"},
@@ -510,13 +519,23 @@ func (e Env) buildView(ctx context.Context, narr agent, key core.SessionKey) (Se
 		v.Sources = append(v.Sources, "grant.json")
 	}
 	var g gaps
+	if len(handles) == 0 {
+		v.CoverageGaps = g.list()
+		return v, nil
+	}
+	// The amq reads run as one of the session's own agents: its lead, else
+	// the first member.
+	me := handles[0]
+	if rule, err := e.leadRuleOf(key); err == nil && rule.handle != "" && slices.Contains(handles, rule.handle) {
+		me = rule.handle
+	}
 
 	// Tier 1: obligations.
 	agents := make([]string, len(handles))
 	for i, h := range handles {
 		agents[i] = string(h)
 	}
-	open, err := e.AMQ.ThreadOpen(ctx, e.Paths.Root(), string(narr.Handle), agents)
+	open, err := e.AMQ.ThreadOpen(ctx, e.Paths.Root(), string(me), agents)
 	if err != nil {
 		return v, err
 	}
@@ -572,13 +591,13 @@ func (e Env) buildView(ctx context.Context, narr agent, key core.SessionKey) (Se
 		case controlPlane(p):
 			control = append(control, h)
 		default:
-			g.add(GapPeerBody, "peer mail that bypassed the orchestrator; read it with `rex-amq-adapter epic messages --ids`", m.ID)
+			g.add(GapPeerBody, "peer mail that bypassed the lead; the lead reads it with `rex-amq-adapter epic messages --ids`", m.ID)
 		}
 		v.Activity = append(v.Activity, ViewMessage{Ref: m.ID, From: m.From, To: m.To, Thread: m.Thread, Subject: m.Subject, Created: m.Created, Kind: h.Kind, Priority: h.Priority})
 	}
 
-	// Tier 2: the orchestrator's control-plane bodies.
-	read, missing := e.readBodies(ctx, narr.Handle, agents, control, false)
+	// Tier 2: the lead's control-plane bodies.
+	read, missing := e.readBodies(ctx, me, agents, control, false)
 	v.ControlPlane = read
 	if len(missing) > 0 {
 		g.add(GapNotFound, "amq could not read these", missing...)
@@ -642,19 +661,19 @@ func excerpt(m amq.ThreadMessage) ViewMessage {
 	return v
 }
 
-// MessagesRead is what a narrator's read by id returns.
+// MessagesRead is what a lead's read by id returns.
 type MessagesRead struct {
 	Messages     []ViewMessage `json:"messages"`
 	CoverageGaps []CoverageGap `json:"coverage_gaps"`
 }
 
-// ReadSessionMessages reads, for the narrator in loc, the bodies of ids: the
+// ReadSessionMessages reads, for the lead in loc, the bodies of ids: the
 // ones whose send-time provenance places sender and every recipient in its
 // session. The rest are reported as gaps, unread. Nothing is moved and no
 // receipt is written.
 func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string) (MessagesRead, error) {
 	out := MessagesRead{Messages: []ViewMessage{}}
-	narr, key, err := e.narratorOf(loc)
+	lead, key, err := e.leadIn(loc)
 	if err != nil {
 		return out, err
 	}
@@ -692,7 +711,7 @@ func (e Env) ReadSessionMessages(ctx context.Context, loc Location, ids []string
 			authorized = append(authorized, h)
 		}
 	}
-	read, missing := e.readBodies(ctx, narr.Handle, agents, authorized, true)
+	read, missing := e.readBodies(ctx, lead.Handle, agents, authorized, true)
 	out.Messages = read
 	if len(missing) > 0 {
 		g.add(GapNotFound, "amq could not read these", missing...)

@@ -12,7 +12,7 @@ import (
 func TestGuardSummonLeadSeatsItsOwnReadOnlyRole(t *testing.T) {
 	lead := []Peer{{Handle: "claude-01", Role: "architect"}}
 	seated := []Peer{{Handle: "claude-01", Role: "architect"}, {Handle: "codex-02", Role: "architect"}}
-	underOrchestrator := []Peer{{Handle: "claude-01", Role: OrchestratorRole}, {Handle: "codex-02", Role: "architect"}}
+	underOrchestrator := []Peer{{Handle: "claude-01", Role: "implementer"}, {Handle: "codex-02", Role: "architect"}}
 	pairLead := []Peer{{Handle: "claude-01", Role: "implementer"}}
 	for _, c := range []struct {
 		name   string

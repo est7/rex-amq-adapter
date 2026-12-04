@@ -54,7 +54,7 @@ func (f SessionFacts) Epic() bool { return f.Policy == HostEpic || f.Crew || f.L
 
 // liveEpicAgent reports whether a live agent that belongs to an Epic (a
 // crew member or an observer) is in the session.
-func (f SessionFacts) liveEpicAgent() bool { return f.Live.Has(StandCrew) || f.Live.Has(StandObserver) }
+func (f SessionFacts) liveEpicAgent() bool { return f.Live.Has(StandCrew) }
 
 // Conflict reports a session that is both: one mixed before admission was
 // enforced. It admits nothing new and changes no role; nothing in it is
@@ -101,7 +101,7 @@ func AdmitConsultant(f SessionFacts, from string) string {
 
 // roleLocked reports whether an agent of role keeps it for good.
 func roleLocked(role string) bool {
-	return role == PersonalRole || role == NarratorRole || role == ConsultantRole
+	return role == PersonalRole || role == ConsultantRole
 }
 
 // AutoPersonal reports whether an agent adopted with no role becomes the

@@ -157,11 +157,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 	t.Run("mail send", func(t *testing.T) {
 		e, _ := managedWorld(t)
 		before := settledState(t, e)
-		p, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"codex-01"}, "", "")
+		p, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"codex-01"}, "")
 		if err != nil || len(p.Recipients) != 1 || !p.Recipients[0].Allow {
 			t.Fatalf("preview: %+v %v", p, err)
 		}
-		if _, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-09"}, "", ""); err == nil {
+		if _, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-09"}, ""); err == nil {
 			t.Error("a cross-Epic preview was allowed")
 		}
 		sameState(t, "mail send --dry-run", before, stateFiles(t, e))
@@ -193,7 +193,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 		before := settledState(t, e)
 		dir := t.TempDir()
 		res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "preview", Dir: dir, Asked: "open it", OpID: "op-preview", DryRun: true})
-		if err != nil || !res.DryRun || res.Plan == nil || res.SessionID != "" || res.Lead.Role != core.OrchestratorRole {
+		if err != nil || !res.DryRun || res.Plan == nil || res.SessionID != "" || res.Lead.Role != implementerRole {
 			t.Fatalf("preview: %+v %v", res, err)
 		}
 		sameState(t, "epic open --dry-run", before, stateFiles(t, e))
@@ -219,8 +219,8 @@ func TestPreviewJoin(t *testing.T) {
 	if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "nosuch", ""); err == nil {
 		t.Error("an unknown crew previewed")
 	}
-	if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "pair", core.NarratorRole); err == nil {
-		t.Error("a narrator joining a crew previewed")
+	if _, err := e.PreviewJoin(ctx, Location{Block: "block:a"}, "pair", core.ConsultantRole); err == nil {
+		t.Error("a consultant joining a crew previewed")
 	}
 	sameState(t, "agent join --dry-run", before, stateFiles(t, e))
 	if c := e.sessionCrew("session:s", "implementer"); c != "" {

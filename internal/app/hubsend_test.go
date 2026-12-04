@@ -16,9 +16,10 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// relayWorld is a real amq root with the Hub hub: session:e its Epic (the
-// narrator agy-05 live, linked to the Hub preferring claude-02), session:x
-// another Hub's Epic, and claude-02 and claude-03 personal agents of hub.
+// relayWorld is a real amq root with the Hub hub: session:e its Epic (its
+// lead agy-05 live, linked to the Hub preferring claude-02), session:x
+// another Hub's Epic led by agy-06, and claude-02 and claude-03 personal
+// agents of hub.
 func relayWorld(t *testing.T) (Env, string) {
 	t.Helper()
 	e := realAmqEnv(t, &fakeTerm{})
@@ -31,8 +32,15 @@ func relayWorld(t *testing.T) (Env, string) {
 		put(t, e, seed{Handle: h, Kind: core.Claude, Role: core.PersonalRole, SessionID: session, AdoptedAt: old})
 		putHub(t, e, session, key)
 	}
-	put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:e", AdoptedAt: old},
-		seed{Handle: "agy-06", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:x", AdoptedAt: old})
+	put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: implementerRole, SessionID: "session:e", AdoptedAt: old},
+		seed{Handle: "agy-06", Kind: core.Agy, Role: implementerRole, SessionID: "session:x", AdoptedAt: old})
+	for session, lead := range map[string]core.Handle{"session:e": "agy-05", "session:x": "agy-06"} {
+		p := epicPolicy(session, fakeServer, "", "claude-02", old)
+		p.LeadHandle = lead
+		if err := e.Store.PutSessionPolicy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, h := range []string{"claude-02", "claude-03", "agy-05", "agy-06"} {
 		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), h); err != nil {
 			t.Fatal(err)
@@ -55,18 +63,18 @@ func relayWorld(t *testing.T) (Env, string) {
 var userEnv = func(string) string { return "" }
 
 // The Operator's message to an Epic of its Hub is kept in the Hub's inbox
-// (kind operator) and mailed to the narrator in its own name, which the
+// (kind operator) and mailed to the Epic's lead in its own name, which the
 // gateway admits on arrival as adapter_operator_relay; its subject names
-// hub:<seq>, the control id the narrator relays it under. A retry under
-// the same --op-id sends nothing again; the op id with another message is
-// a conflict. Another Hub's Epic, and an Epic with no live narrator, are
-// refused before anything is kept.
-func TestOperatorSendReachesTheNarrator(t *testing.T) {
+// hub:<seq>, the directive's request id. A retry under the same --op-id
+// sends nothing again; the op id with another message is a conflict.
+// Another Hub's Epic, and an Epic with no live lead, are refused before
+// anything is kept.
+func TestOperatorSendReachesTheLead(t *testing.T) {
 	e, hub := relayWorld(t)
 	ctx := context.Background()
 	req := HubSendRequest{Hub: hub, Session: "session:e", Body: "also cover the logout path", OpID: "me:note-1"}
-	res, err := e.SendToNarrator(ctx, userEnv, req)
-	if err != nil || res.Seq != 1 || res.Narrator != "agy-05" || res.MsgID == "" || res.Control != "hub:1" || res.Replayed {
+	res, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || res.Seq != 1 || res.Lead != "agy-05" || res.MsgID == "" || res.Control != "hub:1" || res.Replayed {
 		t.Fatalf("send: %+v %v", res, err)
 	}
 	x, _ := e.Store.HubInbox(hub)
@@ -75,13 +83,13 @@ func TestOperatorSendReachesTheNarrator(t *testing.T) {
 	}
 	hdr, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, res.MsgID)
 	if err != nil || hdr.From != "agy-05" || !strings.HasPrefix(hdr.Subject, "operator hub:1: also cover") {
-		t.Fatalf("the narrator's mail %+v %v", hdr, err)
+		t.Fatalf("the lead's mail %+v %v", hdr, err)
 	}
 	kept, err := e.admit(ctx, recordNamed(t, e, "agy-05"))
 	if err != nil || len(kept) != 1 || kept[0] != res.MsgID {
-		t.Fatalf("the narrator's arrival gate kept %v %v", kept, err)
+		t.Fatalf("the lead's arrival gate kept %v %v", kept, err)
 	}
-	again, err := e.SendToNarrator(ctx, userEnv, req)
+	again, err := e.SendToLead(ctx, userEnv, req)
 	if err != nil || !again.Replayed || again.Seq != 1 || again.MsgID != res.MsgID {
 		t.Errorf("the retry: %+v %v", again, err)
 	}
@@ -90,102 +98,50 @@ func TestOperatorSendReachesTheNarrator(t *testing.T) {
 	}
 	other := req
 	other.Body = "something else"
-	if _, err := e.SendToNarrator(ctx, userEnv, other); !isCode(err, fault.Conflict) {
+	if _, err := e.SendToLead(ctx, userEnv, other); !isCode(err, fault.Conflict) {
 		t.Errorf("the op id with another message: %v", err)
 	}
-	if _, err := e.SendToNarrator(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:x", Body: "hi"}); !errors.Is(err, ErrRefused) {
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:x", Body: "hi"}); !errors.Is(err, ErrRefused) {
 		t.Errorf("another Hub's Epic: %v", err)
 	}
 	leave(t, e, "agy-05")
-	if _, err := e.SendToNarrator(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "hi"}); !isCode(err, fault.FailedPrecondition) {
-		t.Errorf("no live narrator: %v", err)
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "hi"}); !isCode(err, fault.FailedPrecondition) {
+		t.Errorf("no live lead: %v", err)
 	}
 	if x, _ := e.Store.HubInbox(hub); len(x) != 1 {
 		t.Errorf("a refused message was kept: %+v", x)
 	}
-	if _, err := e.SendToNarrator(ctx, func(k string) string { return map[string]string{"ME_UNATTENDED": "1"}[k] }, req); operatorReason(err) != GuardUnattended {
+	if _, err := e.SendToLead(ctx, func(k string) string { return map[string]string{"ME_UNATTENDED": "1"}[k] }, req); operatorReason(err) != GuardUnattended {
 		t.Errorf("an unattended caller: %v", err)
 	}
 }
 
-// hub reply answers an inbox entry: to its Epic's narrator, on its
-// thread, naming the entry (in_reply_to) and the message it was.
+// hub reply answers an inbox entry: to its Epic's lead, naming the entry
+// (in_reply_to), on a thread of its own when the entry has none (a
+// hand-back's).
 func TestOperatorReplyAnswersAnInboxEntry(t *testing.T) {
 	e, hub := relayWorld(t)
 	ctx := context.Background()
-	asked, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--kind", "question", "--subject", "merge?", "--body", "PR #3 is green: merge it?")
-	if err != nil || asked["inbox_seq"] != float64(1) {
-		t.Fatalf("the narrator's question: %v %v", asked, err)
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:agy-05"}, "PR #3 is green: merge it?"); err != nil {
+		t.Fatal(err)
 	}
 	q, _ := e.Store.HubInbox(hub)
-	res, err := e.SendToNarrator(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: 1, Body: "yes, merge it"})
-	if err != nil || res.Epic != "session:e" || res.InReplyTo != 1 || res.Thread != q[0].Thread || res.Seq != 2 {
+	if len(q) != 1 || q[0].Kind != store.InboxHandBack {
+		t.Fatalf("the hand-back's entry: %+v", q)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: 1, Body: "yes, merge it"})
+	if err != nil || res.Epic != "session:e" || res.Lead != "agy-05" || res.InReplyTo != 1 || res.Thread == "" || res.Seq != 2 {
 		t.Fatalf("reply: %+v %v", res, err)
 	}
-	b, err := readMessage(e, "agy-05", res.MsgID)
-	if err != nil || !strings.Contains(b, q[0].MsgID) {
-		t.Errorf("the relay does not name the message it answers (%s): %s %v", q[0].MsgID, b, err)
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, res.MsgID)
+	if err != nil || !strings.HasPrefix(hdr.Subject, "operator hub:2: yes, merge it") || hdr.Thread != res.Thread {
+		t.Errorf("the relay %+v %v", hdr, err)
 	}
 	if x, _ := e.Store.HubInbox(hub); len(x) != 2 || x[1].InReplyTo != 1 || x[1].Kind != store.InboxOperator {
 		t.Errorf("inbox %+v", x)
 	}
-	if _, err := e.SendToNarrator(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: 99, Body: "?"}); !isCode(err, fault.NotFound) {
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: 99, Body: "?"}); !isCode(err, fault.NotFound) {
 		t.Errorf("an entry that is not there: %v", err)
-	}
-}
-
-// A personal agent's reply to a narrator is kept as kind reply, answering
-// the entry of the message it replies to: found by id, also through a
-// delivery again to another personal agent (rerouted_from) and the reply
-// that names it; a send naming nothing answers no entry.
-func TestPersonalReplyIsMirrored(t *testing.T) {
-	e, hub := relayWorld(t)
-	ctx := context.Background()
-	sent, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "merge?", "--body", "merge it?")
-	if err != nil {
-		t.Fatal(err)
-	}
-	orig := sent["id"].(string)
-	rep, err := managedSend(t, e, "block:claude-02", "reply", "--id", orig, "--body", "yes")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// claude-02 leaves with the narrator's second message unread: it is
-	// delivered again to claude-03, which answers the copy.
-	second, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "and the docs?", "--body", "docs too?")
-	if err != nil {
-		t.Fatal(err)
-	}
-	leave(t, e, "claude-02")
-	e.touchActivity(recordNamed(t, e, "claude-03"))
-	if err := e.redeliverFrom(ctx, recordNamed(t, e, "claude-02")); err != nil {
-		t.Fatal(err)
-	}
-	r, ok, err := e.Store.Redelivered(second["id"].(string))
-	if err != nil || !ok {
-		t.Fatalf("redelivery of %v: %+v %v %v", second["id"], r, ok, err)
-	}
-	if _, err := managedSend(t, e, "block:claude-03", "reply", "--id", r.NewID, "--body", "docs too"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := managedSend(t, e, "block:claude-03", "send", "--to", "agy-05", "--subject", "and", "--body", "one more thing"); err != nil {
-		t.Fatal(err)
-	}
-	x, err := e.Store.HubInbox(hub)
-	if err != nil || len(x) != 5 {
-		t.Fatalf("inbox %+v %v", x, err)
-	}
-	for i, want := range []struct {
-		kind      string
-		inReplyTo int64
-		by        core.Handle
-	}{{store.InboxNarrator, 0, "agy-05"}, {store.InboxReply, 1, "claude-02"}, {store.InboxNarrator, 0, "agy-05"}, {store.InboxReply, 3, "claude-03"}, {store.InboxReply, 0, "claude-03"}} {
-		if x[i].Kind != want.kind || x[i].InReplyTo != want.inReplyTo || x[i].By != want.by {
-			t.Errorf("entry %d %+v, want %+v", i+1, x[i], want)
-		}
-	}
-	if x[1].MsgID != rep["id"] || x[1].Body != "yes" {
-		t.Errorf("the reply entry %+v", x[1])
 	}
 }
 
@@ -201,7 +157,7 @@ func readMessage(e Env, h, id string) (string, error) {
 }
 
 // Concurrent hub send retries with the same --op-id serialize under
-// LockHubInboxOp (while keeping inbox.lock off AMQ I/O) so the narrator gets
+// LockHubInboxOp (while keeping inbox.lock off AMQ I/O) so the lead gets
 // one relay message; an unresolved DeliveryAttempted fails closed without
 // auto-resending, and a crash after inbox write reconciles without duplicating.
 func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.T) {
@@ -220,7 +176,7 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 	}
 	chA := make(chan out, 1)
 	go func() {
-		r, err := e.SendToNarrator(ctx, userEnv, req)
+		r, err := e.SendToLead(ctx, userEnv, req)
 		chA <- out{r, err}
 	}()
 	select {
@@ -246,7 +202,7 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 	}
 	chB := make(chan out, 1)
 	go func() {
-		r, err := e.SendToNarrator(ctx, userEnv, req)
+		r, err := e.SendToLead(ctx, userEnv, req)
 		chB <- out{r, err}
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -265,7 +221,7 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 		t.Errorf("AMQ Post calls = %d, want 1", got)
 	}
 
-	// Unresolved DeliveryAttempted (empty narrator mailbox) fails closed
+	// Unresolved DeliveryAttempted (empty lead mailbox) fails closed
 	// without auto-resending, then reconciles once the relay appears in inbox.
 	e.AMQ = real
 	hubKey := core.NewHubKey(fakeServer, hub)
@@ -282,7 +238,7 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 		t.Fatal(err)
 	}
 	unresReq := HubSendRequest{Hub: hub, Session: "session:e", Body: "hold on", OpID: "op-unres"}
-	if _, err := e.SendToNarrator(ctx, userEnv, unresReq); !isCode(err, fault.FailedPrecondition) {
+	if _, err := e.SendToLead(ctx, userEnv, unresReq); !isCode(err, fault.FailedPrecondition) {
 		t.Fatalf("unresolved DeliveryAttempted retry: got %v, want failed_precondition", err)
 	}
 	// Simulate the orphan AMQ child landing the relay in agy-05's inbox.
@@ -290,47 +246,9 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 	if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), "agy-05"), "relay-orphan-1.md"), []byte(msg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := e.SendToNarrator(ctx, userEnv, unresReq)
+	got, err := e.SendToLead(ctx, userEnv, unresReq)
 	if err != nil || !got.Replayed || got.Seq != unres.Seq || got.MsgID != "relay-orphan-1" {
 		t.Fatalf("reconciled orphan relay: %+v %v", got, err)
-	}
-}
-
-// After the opening Hub unlinks an Epic and another Hub links it, a personal
-// reply in the newly linked Hub mirrors into that linked Hub with its parent
-// association, not into the old opening Hub from the lifecycle.
-func TestPersonalReplyMirrorsToMatchingLinkedHub(t *testing.T) {
-	e, hubA := relayWorld(t)
-	ctx := context.Background()
-	hubB := physical(t, t.TempDir())
-	keyA := core.NewHubKey(fakeServer, hubA)
-	keyB := core.NewHubKey(fakeServer, hubB)
-	put(t, e, seed{Handle: "claude-04", Kind: core.Claude, Role: core.PersonalRole, SessionID: "session:claude-04", AdoptedAt: time.Now()})
-	putHub(t, e, "session:claude-04", keyB)
-	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-04"); err != nil {
-		t.Fatal(err)
-	}
-	// Unlink Hub A (lifecycle still records Hub A as opening Hub) and link Hub B.
-	if _, err := e.Store.DeleteLink(core.Link{Hub: keyA, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Store.PutLink(core.Link{Hub: keyB, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:claude-04"}, PreferredPersonal: "claude-04", Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
-		t.Fatal(err)
-	}
-	q, err := managedSend(t, e, "block:agy-05", "send", "--to", "personal", "--subject", "question", "--body", "proceed?")
-	if err != nil || q["routed_to"] != "claude-04" {
-		t.Fatalf("narrator mail to Hub B: %v %v", q, err)
-	}
-	if _, err := managedSend(t, e, "block:claude-04", "reply", "--id", q["id"].(string), "--body", "go ahead"); err != nil {
-		t.Fatal(err)
-	}
-	inA, err := e.Store.HubInbox(hubA)
-	if err != nil || len(inA) != 0 {
-		t.Errorf("unlinked Hub A inbox = %+v (%v), want empty", inA, err)
-	}
-	inB, err := e.Store.HubInbox(hubB)
-	if err != nil || len(inB) != 2 || inB[0].Kind != store.InboxNarrator || inB[1].Kind != store.InboxReply || inB[1].InReplyTo != 1 || inB[1].By != "claude-04" {
-		t.Fatalf("linked Hub B inbox = %+v (%v), want narrator #1 + reply #2 -> #1", inB, err)
 	}
 }
 
@@ -341,14 +259,14 @@ func TestOperatorReplyOpIDReplayKeepsOriginalThread(t *testing.T) {
 	ctx := context.Background()
 	key := core.NewHubKey(fakeServer, hub)
 	parent, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{
-		Epic: "session:e", HubKey: key, Kind: store.InboxNarrator, Subject: "merge?", Body: "merge it?",
-		By: "agy-05", DedupeKey: "narrator:pending-1", Delivery: "tok-parent-1",
+		Epic: "session:e", HubKey: key, Kind: store.InboxAttention, Subject: attentionWaiting, Body: "merge it?",
+		By: "agy-05", DedupeKey: "attention:pending-1", Delivery: "tok-parent-1",
 	}, time.Now())
 	if err != nil || parent.Seq != 1 || parent.Thread != "" {
 		t.Fatalf("pending parent: %+v %v", parent, err)
 	}
 	req := HubSendRequest{Hub: hub, ReplyTo: 1, Body: "yes, merge", OpID: "reply-thread-1"}
-	first, err := e.SendToNarrator(ctx, userEnv, req)
+	first, err := e.SendToLead(ctx, userEnv, req)
 	if err != nil || first.MsgID == "" || !strings.HasPrefix(first.Thread, "hub/") {
 		t.Fatalf("first reply while parent thread empty: %+v %v", first, err)
 	}
@@ -358,7 +276,7 @@ func TestOperatorReplyOpIDReplayKeepsOriginalThread(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	replay, err := e.SendToNarrator(ctx, userEnv, req)
+	replay, err := e.SendToLead(ctx, userEnv, req)
 	if err != nil || !replay.Replayed || replay.MsgID != first.MsgID || replay.Thread != first.Thread {
 		t.Fatalf("replayed reply: %+v (%v), want msg_id=%q thread=%q", replay, err, first.MsgID, first.Thread)
 	}
@@ -429,11 +347,11 @@ func TestOperatorSendOpIDCorruptSidecarWithOrphanChildFailsClosed(t *testing.T) 
 			close(bp.release)
 			e.AMQ = bp
 			req := HubSendRequest{Hub: hub, Session: "session:e", Body: "go", OpID: "op-corrupt-orphan"}
-			if res, err := e.SendToNarrator(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
-				t.Fatalf("SendToNarrator retry on %s sidecar: got res=%+v err=%v, want failed_precondition", tc.name, res, err)
+			if res, err := e.SendToLead(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
+				t.Fatalf("SendToLead retry on %s sidecar: got res=%+v err=%v, want failed_precondition", tc.name, res, err)
 			}
 			if got := bp.calls.Load(); got != 0 {
-				t.Fatalf("SendToNarrator retry on %s sidecar auto-resent %d time(s), want 0", tc.name, got)
+				t.Fatalf("SendToLead retry on %s sidecar auto-resent %d time(s), want 0", tc.name, got)
 			}
 
 			if oerr := releaseOrphan(); oerr != nil {
@@ -445,12 +363,12 @@ func TestOperatorSendOpIDCorruptSidecarWithOrphanChildFailsClosed(t *testing.T) 
 			}
 
 			// Subsequent retry reconciles the orphan's relay and repairs the sidecar.
-			reconciled, err := e.SendToNarrator(ctx, userEnv, req)
+			reconciled, err := e.SendToLead(ctx, userEnv, req)
 			if err != nil || !reconciled.Replayed || reconciled.Seq != entry.Seq || reconciled.MsgID != ids[0] {
-				t.Fatalf("post-orphan SendToNarrator retry: got %+v (%v), want reconciled msg_id=%s", reconciled, err, ids[0])
+				t.Fatalf("post-orphan SendToLead retry: got %+v (%v), want reconciled msg_id=%s", reconciled, err, ids[0])
 			}
 			if got := bp.calls.Load(); got != 0 {
-				t.Errorf("post-orphan SendToNarrator called AMQ Post %d time(s), want 0", got)
+				t.Errorf("post-orphan SendToLead called AMQ Post %d time(s), want 0", got)
 			}
 			if d, ok, derr := e.Store.HubInboxDelivery(hub, "tok-op-corrupt-orphan"); derr != nil || !ok || d.State != store.DeliveryDelivered || d.MsgID != ids[0] {
 				t.Errorf("repaired operator sidecar: %+v ok=%v err=%v", d, ok, derr)
@@ -459,21 +377,26 @@ func TestOperatorSendOpIDCorruptSidecarWithOrphanChildFailsClosed(t *testing.T) 
 	}
 }
 
-// F2b: When a narrator rotates after an attempt and the sidecar becomes
-// unreadable, SendToNarrator --op-id retry fails closed rather than sending a
-// duplicate relay to the new narrator.
-func TestOperatorSendOpIDCorruptSidecarAfterNarratorRotationFailsClosed(t *testing.T) {
+// F2b: When the lead changes after an attempt and the sidecar becomes
+// unreadable, SendToLead --op-id retry fails closed rather than sending a
+// duplicate relay to the new lead.
+func TestOperatorSendOpIDCorruptSidecarAfterLeadRotationFailsClosed(t *testing.T) {
 	e, hub := relayWorld(t)
 	ctx := context.Background()
 	real := e.AMQ
 	req := HubSendRequest{Hub: hub, Session: "session:e", Body: "pause slice 2", OpID: "op-rot-corrupt"}
-	first, err := e.SendToNarrator(ctx, userEnv, req)
+	first, err := e.SendToLead(ctx, userEnv, req)
 	if err != nil || first.MsgID == "" {
 		t.Fatalf("first relay: %+v %v", first, err)
 	}
-	// Narrator rotates from agy-05 to agy-07, and the delivery sidecar corrupts.
+	// The lead changes from agy-05 to agy-07, and the delivery sidecar corrupts.
 	leave(t, e, "agy-05")
-	put(t, e, seed{Handle: "agy-07", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:e", AdoptedAt: time.Now()})
+	put(t, e, seed{Handle: "agy-07", Kind: core.Agy, Role: implementerRole, SessionID: "session:e", AdoptedAt: time.Now()})
+	p := epicPolicy("session:e", fakeServer, "", "claude-02", time.Now())
+	p.LeadHandle = "agy-07"
+	if err := e.Store.PutSessionPolicy(p); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "agy-07"); err != nil {
 		t.Fatal(err)
 	}
@@ -489,13 +412,13 @@ func TestOperatorSendOpIDCorruptSidecarAfterNarratorRotationFailsClosed(t *testi
 	bp := &blockingPost{Queue: real, entered: make(chan struct{}), release: make(chan struct{})}
 	close(bp.release)
 	e.AMQ = bp
-	if res, err := e.SendToNarrator(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
-		t.Fatalf("retry after narrator rotation + corrupt sidecar: got res=%+v err=%v, want failed_precondition", res, err)
+	if res, err := e.SendToLead(ctx, userEnv, req); !isCode(err, fault.FailedPrecondition) {
+		t.Fatalf("retry after lead rotation + corrupt sidecar: got res=%+v err=%v, want failed_precondition", res, err)
 	}
 	if got := bp.calls.Load(); got != 0 {
-		t.Fatalf("retry auto-resent %d time(s) to rotated narrator, want 0", got)
+		t.Fatalf("retry auto-resent %d time(s) to the new lead, want 0", got)
 	}
 	if ids, _ := amq.IDs(e.Paths.Root(), "agy-07", amq.BoxUnread); len(ids) != 0 {
-		t.Errorf("rotated narrator agy-07 received duplicate relay %v", ids)
+		t.Errorf("new lead agy-07 received duplicate relay %v", ids)
 	}
 }

@@ -443,7 +443,7 @@ func (e Env) unlinkedEpic(session string) (core.SessionKey, bool, error) {
 }
 
 // cockpitSession is the view of the linked Epic epic, with its stored
-// hand-back, lifecycle, and grant. An Epic whose narrator has not written a
+// hand-back, lifecycle, and grant. An Epic whose watcher has not written a
 // view yet but whose lifecycle is recorded synthesizes a view from those
 // stored records alone.
 func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
@@ -463,7 +463,7 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 	}
 	v := SessionView{Schema: ViewSchema, Session: ViewSession{Server: epic.Server, SessionID: epic.SessionID, Epic: lc.Name}, Lifecycle: &lc,
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
-		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the narrator has not written the view yet"}},
+		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet"}},
 		Sources:      []string{"lifecycle.json"}}
 	if hb, ok, err := e.Store.HandBack(epic.SessionID); err != nil {
 		return nil, err

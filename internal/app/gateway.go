@@ -342,11 +342,11 @@ func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
 
 // refusedSend is refused for from's send to to, pointing a member that tried
 // to mail a personal agent at the path that reaches one: an Epic lead's
-// hand-back, which the Epic's narrator relays.
+// hand-back, which the Hub's inbox keeps and rings the personal agent for.
 func refusedSend(from, to core.Endpoint, d core.Decision) error {
 	err := refused(fmt.Sprintf("%s to %s", from.Handle, to.Handle), d)
 	if d.Reason == core.ReasonPersonalOnly && to.Role == core.PersonalRole && from.Role != core.PersonalRole {
-		return fmt.Errorf(`%w: report with "rex-amq-adapter epic handback @<file>" (an Epic lead's path; the Epic's narrator relays it to the personal agent)`, err)
+		return fmt.Errorf(`%w: report with "rex-amq-adapter epic handback @<file>" (an Epic lead's path; the Hub's inbox keeps it and rings the personal agent)`, err)
 	}
 	return err
 }
@@ -656,7 +656,7 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 
 // A personal agent of a Hub links the Epic to its Hub, so every personal
 // agent of the Hub shares it (core.LinkMatchesPersonal), naming itself the
-// narrator's preferred recipient; one of no Hub links its own session.
+// preferred one to ring; one of no Hub links its own session.
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {

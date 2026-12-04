@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/est7/rex-amq-adapter/internal/fault"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/rex"
@@ -249,6 +250,11 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 	}
 	if !core.RoleCaps(target.Role).Retirable {
 		return agent{}, fmt.Errorf("%w: %s is the session's %s agent, which retire does not close", ErrRefused, h, target.Role)
+	}
+	if lead, err := e.sessionLead(target); err != nil {
+		return agent{}, err
+	} else if lead {
+		return agent{}, fmt.Errorf("%w: %s leads its Epic, which retire does not close", ErrRefused, h)
 	}
 	return target, nil
 }

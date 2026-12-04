@@ -133,7 +133,6 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	if err := s.PutView(sViewSparse, app.SessionView{
 		Schema:       app.ViewSchema,
 		Session:      app.ViewSession{Server: srv, SessionID: sViewSparse, Epic: "epic-9f01"},
-		Narrator:     "agy-11",
 		Members:      []app.ViewMember{},
 		Obligations:  []app.ViewObligation{},
 		Activity:     []app.ViewMessage{},
@@ -149,7 +148,6 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	if err := s.PutView(sViewFull, app.SessionView{
 		Schema:    app.ViewSchema,
 		Session:   app.ViewSession{Server: srv, SessionID: sViewFull, Epic: "epic-9f02"},
-		Narrator:  "agy-12",
 		Narrative: &app.ViewNarrative{Text: "S1 in review", At: now},
 		Progress: &store.EpicProgress{
 			PlanComplete: true,
@@ -187,11 +185,10 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Session with view.json and no lifecycle.json at all (plain session read by narrator).
+	// Session with view.json and no lifecycle.json at all (a plain session read by its lead).
 	if err := s.PutView(sNoLifecycle, app.SessionView{
 		Schema:       app.ViewSchema,
 		Session:      app.ViewSession{Server: srv, SessionID: sNoLifecycle},
-		Narrator:     "agy-15",
 		Members:      []app.ViewMember{},
 		Obligations:  []app.ViewObligation{},
 		Activity:     []app.ViewMessage{},
@@ -204,10 +201,13 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 
 	// Register live agents for the in-pane ReadSessionView paths.
 	for _, a := range []testAgent{
-		{Handle: "agy-11", Kind: core.Agy, Role: core.NarratorRole, Server: srv, BlockID: "block:narr-sparse", SessionID: sViewSparse, WindowID: "window:1", AgentPID: 999991},
-		{Handle: "agy-15", Kind: core.Agy, Role: core.NarratorRole, Server: srv, BlockID: "block:narr-nolc", SessionID: sNoLifecycle, WindowID: "window:2", AgentPID: 999992},
+		{Handle: "agy-11", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-sparse", SessionID: sViewSparse, WindowID: "window:1", AgentPID: 999991},
+		{Handle: "agy-15", Kind: core.Agy, Role: "implementer", Server: srv, BlockID: "block:narr-nolc", SessionID: sNoLifecycle, WindowID: "window:2", AgentPID: 999992},
 	} {
 		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: a.SessionID, Server: srv, LeadRole: "implementer", LeadHandle: a.Handle}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -42,9 +42,9 @@ func panelWorld(t *testing.T) (Env, *fakeTerm) {
 		Crews:     func(string) crew.Library { return crew.Builtin() },
 		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
 	for i, r := range []seed{
-		{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, SessionID: "session:s", WindowID: "window:1"},
+		{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, SessionID: "session:s", WindowID: "window:1"},
 		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", SessionID: "session:s", WindowID: "window:1"},
-		{Handle: "pi-04", Kind: core.Pi, Role: core.NarratorRole, SessionID: "session:s", WindowID: "window:2"},
+		{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", SessionID: "session:s", WindowID: "window:2", Parent: "claude-01", Depth: 1},
 		{Handle: "pi-05", Kind: core.Pi, Role: core.PersonalRole, SessionID: "session:p", WindowID: "window:9"},
 	} {
 		r.AgentPID, r.AgentSessionID, r.AdoptedAt = 701+i, "harness-"+string(r.Handle), panelT0
@@ -61,13 +61,13 @@ func panelWorld(t *testing.T) (Env, *fakeTerm) {
 	return e, term
 }
 
-// panelStoredView is session:s's view.json as its narrator writes it at at,
+// panelStoredView is session:s's view.json as its lead records it at at,
 // with narrative text and one open obligation age seconds old.
 func panelStoredView(at time.Time, text string, age int64) SessionView {
 	return SessionView{Schema: ViewSchema, AsOf: ViewCursor{At: at, Pulse: "pulse-" + at.Format(time.RFC3339Nano)},
-		Session: ViewSession{Server: fakeServer, SessionID: "session:s", Epic: "auth-refresh"}, Narrator: "pi-04",
+		Session:   ViewSession{Server: fakeServer, SessionID: "session:s", Epic: "auth-refresh"},
 		Narrative: &ViewNarrative{Text: text, At: panelT0},
-		Members:   []ViewMember{{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, Live: true}},
+		Members:   []ViewMember{{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, Live: true}},
 		Obligations: []ViewObligation{{Ref: "o1", Thread: "p2p/x", Kind: "request", Subject: "build it", OwedBy: "claude-02", OwedTo: "claude-01",
 			State: "open", AgeSeconds: age, Provenance: "adapter"}},
 		Activity: []ViewMessage{}, ControlPlane: []ViewMessage{}, CoverageGaps: []CoverageGap{}, Sources: []string{"records"}}
@@ -353,7 +353,7 @@ func TestPanelCockpitInAPersonalSession(t *testing.T) {
 	ep := cockpit[0].(map[string]any)
 	if ep["session_id"] != "session:s" || ep["name"] != "auth-refresh" || ep["has_view"] != true || field(ep, "narrative", "text") != "quiet" ||
 		field(ep, "hand_back", "seq") != float64(1) || field(ep, "lifecycle", "state") != store.EpicOpened ||
-		ep["active_members"] != float64(2) || ep["open_attention"] != float64(2) || ep["open_obligations"] != float64(1) {
+		ep["active_members"] != float64(3) || ep["open_attention"] != float64(2) || ep["open_obligations"] != float64(1) {
 		t.Errorf("linked Epic %v", ep)
 	}
 	if fmt.Sprint(p["attention"]) != "map[pi-05:[]]" {

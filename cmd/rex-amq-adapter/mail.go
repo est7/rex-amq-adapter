@@ -181,7 +181,7 @@ func mailSend(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	if in.DryRun() {
-		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{To: to, Control: in.Str("control"), HasReminder: hasReminder})
+		p, err := m.env.PreviewPostWithOptions(m.loc, app.PostPreviewOptions{To: to, HasReminder: hasReminder})
 		return cli.Result{Data: map[string]any{"dry_run": true, "would": p, "subject": in.Str("subject"), "body_bytes": len(body)}}, err
 	}
 	var sent map[string]any

@@ -658,7 +658,7 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 	if err != nil {
 		return false
 	}
-	rule, err := e.leadRuleOf(rec.Endpoint().Session(), recs)
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
 	if err != nil {
 		return false
 	}

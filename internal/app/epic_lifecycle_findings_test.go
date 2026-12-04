@@ -156,8 +156,7 @@ func TestFinding1OpenOpIDNeverCreatesDuplicateSessionAfterClose(t *testing.T) {
 		}
 
 		// Retrying o1 MUST still adopt its own live session:epic-1.
-		adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-		adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+		adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 		retry1, err := openWithin(e, loc, req1, 2*time.Second)
 		if err != nil || !retry1.Replayed || retry1.SessionID != "session:epic-1" {
 			t.Fatalf("o1 retry: %+v err=%v, want replayed session:epic-1", retry1, err)

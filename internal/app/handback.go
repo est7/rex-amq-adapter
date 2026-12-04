@@ -71,10 +71,17 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	if err != nil {
 		return h, false, err
 	}
-	defer unlock()
 	h, changed, err = e.recordHandBack(ctx, rec, r)
-	if ierr := e.noteHandBackInHub(ctx, rec.SessionID); ierr != nil {
+	kept, ierr := e.noteHandBackInHub(ctx, rec.SessionID)
+	if ierr != nil {
 		err = errors.Join(err, fmt.Errorf("the hand-back is stored; %w (run hand-back again)", ierr))
+	}
+	unlock()
+	// Off the lifecycle lock: ringing mails a personal agent. A retry that
+	// finds the entry kept rings again only if the first ring was not
+	// recorded (ringHub).
+	if kept != nil {
+		e.ringHub(ctx, *kept)
 	}
 	return h, changed, err
 }
@@ -139,7 +146,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 			}
 			prevRef = lc.HandBacks[len(lc.HandBacks)-1]
 		}
-		if err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef); err != nil {
+		if _, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef); err != nil {
 			return h, false, fmt.Errorf("the hand-back is not recorded, and the stored one stays: %w (run hand-back again)", err)
 		}
 	}

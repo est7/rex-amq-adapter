@@ -280,9 +280,10 @@ type EpicOpRecord struct {
 	ClosedLinks       []core.Link `json:"closed_links,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
-	OrchestratorBlock string      `json:"orchestrator_block,omitempty"`
-	NarratorBlock     string      `json:"narrator_block,omitempty"`
-	State             string      `json:"state"`
+	// LeadBlock is the lead's pane; its key keeps the name records were
+	// written under.
+	LeadBlock string `json:"orchestrator_block,omitempty"`
+	State     string `json:"state"`
 	// PriorSessions is every Rex session there was just before an open
 	// asked for its own (EpicCreating): a retry that finds the op without
 	// its session tells the one this op created from those.

@@ -24,7 +24,7 @@ func TestConsultAdmission(t *testing.T) {
 		if r := AdmitRole(f, "", ConsultantRole); r != ReasonSessionPure {
 			t.Errorf("%s: a consultant label or join admitted: %q", name, r)
 		}
-		for _, role := range []string{"implementer", OrchestratorRole, NarratorRole, ""} {
+		for _, role := range []string{"implementer", "reviewer", "architect", ""} {
 			if role == "" {
 				continue
 			}
@@ -63,7 +63,7 @@ func TestConsultAdmission(t *testing.T) {
 	if r := AdmitRole(hub, ConsultantRole, PersonalRole); r != ReasonRoleLocked {
 		t.Errorf("consultant -> personal: %q", r)
 	}
-	for _, from := range []string{PersonalRole, "implementer", NarratorRole} {
+	for _, from := range []string{PersonalRole, "implementer", "architect"} {
 		if r := AdmitConsultant(hub, from); r != ReasonRoleLocked {
 			t.Errorf("%s -> consultant from a receipt: %q", from, r)
 		}
@@ -101,7 +101,7 @@ func TestConsultGateway(t *testing.T) {
 		}
 	}
 	worker := Endpoint{Handle: "claude-05", Role: "implementer", Server: "s", SessionID: "hub-1"}
-	narr := Endpoint{Handle: "agy-06", Role: NarratorRole, Server: "s", SessionID: "epic"}
+	lead := Endpoint{Handle: "agy-06", Role: "implementer", Server: "s", SessionID: "epic", Lead: true}
 	otherHub := Endpoint{Handle: "pi-07", Role: PersonalRole, Server: "s", SessionID: "hub-9", Hub: "unix:///s|/elsewhere"}
 	outside := Endpoint{Handle: "user"}
 	keyless := cons
@@ -115,14 +115,14 @@ func TestConsultGateway(t *testing.T) {
 		"consultant to consultant":   {cons, cons2, send},
 		"consultant to worker":       {cons, worker, send},
 		"worker to consultant":       {worker, cons, send},
-		"consultant to narrator":     {cons, narr, send},
-		"narrator to consultant":     {narr, cons, Operation{Kind: OpControl, ControlRequestID: "x"}},
+		"consultant to lead":         {cons, lead, send},
+		"lead to consultant":         {lead, cons, Operation{Kind: OpSend, System: true}},
 		"other Hub's personal":       {otherHub, cons, send},
 		"self":                       {cons, cons, send},
 		"outside sender":             {outside, cons, send},
 		"system":                     {pers, cons, Operation{Kind: OpSend, System: true}},
 		"notify":                     {cons, cons, Operation{Kind: OpNotify, System: true}},
-		"control":                    {pers, cons, Operation{Kind: OpControl, ControlRequestID: "x"}},
+		"system reply":               {pers, cons, Operation{Kind: OpReply, System: true}},
 		"relay":                      {cons, cons, Operation{Kind: OpOperatorRelay, System: true, Hub: key}},
 		"unverified":                 {pers, cons, Operation{Kind: OpSend, Unverified: true}},
 		"two empty keys":             {keyless, keylessP, send},

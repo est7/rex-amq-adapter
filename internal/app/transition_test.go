@@ -78,7 +78,7 @@ func recordNamed(t *testing.T, e Env, h core.Handle) agent {
 	return agent{}
 }
 
-// One failed send must not leave an idle orchestrator unaware that its peer left:
+// One failed send must not leave an idle lead unaware that its peer left:
 // nothing else would ever tell it.
 func TestADepartureFinishesAfterItsMailFailed(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{})
@@ -87,7 +87,8 @@ func TestADepartureFinishesAfterItsMailFailed(t *testing.T) {
 	if err := os.WriteFile(fail, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	windowAgent(t, e, "claude-orch-01", core.Claude, core.OrchestratorRole)
+	windowAgent(t, e, "claude-orch-01", core.Claude, implementerRole)
+	putLead(t, e, "session:s", "claude-orch-01")
 	peer := windowAgent(t, e, "codex-reviewer-01", core.Codex, "reviewer")
 	amqThat(t, &e, fail, `*" send "*`)
 
@@ -287,9 +288,9 @@ func TestSupervisingAWindowHoldsTheLockBriefly(t *testing.T) {
 	}
 }
 
-// Pi has no Stop hook: settling is the end of its turn, so an orchestrator watcher that
-// gave up comes back there.
-func TestAPiOrchestratorsWatcherComesBackWhenItSettles(t *testing.T) {
+// Pi has no Stop hook: settling is the end of its turn, so a lead's watcher
+// that gave up comes back there.
+func TestAPiLeadsWatcherComesBackWhenItSettles(t *testing.T) {
 	term := &fakeTerm{state: "idle"}
 	e := realAmqEnv(t, term)
 	ctx := context.Background()
@@ -299,7 +300,8 @@ func TestAPiOrchestratorsWatcherComesBackWhenItSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.SelfBin = self
-	r := windowAgent(t, e, "pi-orch-01", core.Pi, core.OrchestratorRole)
+	r := windowAgent(t, e, "pi-orch-01", core.Pi, implementerRole)
+	putLead(t, e, "session:s", "pi-orch-01")
 	r.BlockID = block
 	if err := putSeed(e.Store, seedOf(r)); err != nil {
 		t.Fatal(err)
@@ -313,7 +315,7 @@ func TestAPiOrchestratorsWatcherComesBackWhenItSettles(t *testing.T) {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatal("settling did not start the orchestrator watcher")
+			t.Fatal("settling did not start the lead's watcher")
 		}
 	}
 }
@@ -357,9 +359,9 @@ func TestAwaitWaitsForTheAdoptionToFinish(t *testing.T) {
 	}
 }
 
-// An orchestrator owns its session's task, so it hears of a departure from any
+// An Epic's lead owns its session's task, so it hears of a departure from any
 // tab of the session and from none outside it.
-func TestAnOrchestratorHearsOfADepartureAnywhereInItsSession(t *testing.T) {
+func TestALeadHearsOfADepartureAnywhereInItsSession(t *testing.T) {
 	for _, c := range []struct {
 		name                    string
 		goalSession, goalWindow string
@@ -371,7 +373,8 @@ func TestAnOrchestratorHearsOfADepartureAnywhereInItsSession(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := realAmqEnv(t, &fakeTerm{})
-			orch := windowAgent(t, e, "claude-orch-01", core.Claude, core.OrchestratorRole)
+			orch := windowAgent(t, e, "claude-orch-01", core.Claude, implementerRole)
+			putLead(t, e, "session:s", "claude-orch-01")
 			orch.SessionID, orch.WindowID = c.goalSession, c.goalWindow
 			peer := windowAgent(t, e, "codex-reviewer-01", core.Codex, "reviewer")
 			peer.SessionID, peer.WindowID = c.peerSession, c.peerWindow
@@ -384,7 +387,7 @@ func TestAnOrchestratorHearsOfADepartureAnywhereInItsSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			if n := unreadOf(t, e, "claude-orch-01"); n != c.want {
-				t.Errorf("the orchestrator got %d messages, want %d", n, c.want)
+				t.Errorf("the lead got %d messages, want %d", n, c.want)
 			}
 		})
 	}

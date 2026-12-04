@@ -30,15 +30,15 @@ func withUnattendedEnv(cmd []string) []string {
 }
 
 // launchUnattended reports whether an agent of role launched or resumed in
-// session by caller runs unattended: never a personal agent; always an
-// orchestrator or narrator; otherwise when the session's Epic policy says so,
+// session by caller runs unattended: never a personal agent; otherwise when
+// the session's Epic policy says so,
 // or the caller or the departed agent (nil for a start) runs unattended. An
 // unreadable policy is an error, never an attended launch.
 func (e Env) launchUnattended(session, role string, caller agent, departed *agent) (bool, error) {
 	if role == core.PersonalRole {
 		return false, nil
 	}
-	if role == core.OrchestratorRole || role == core.NarratorRole || caller.Unattended || departed != nil && departed.Unattended {
+	if caller.Unattended || departed != nil && departed.Unattended {
 		return true, nil
 	}
 	p, _, err := e.Store.SessionPolicy(session)

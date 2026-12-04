@@ -459,15 +459,15 @@ func TestOperatorGuard(t *testing.T) {
 	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	epic := "session:epic"
-	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: core.OrchestratorRole, LeadHandle: "claude-02"}); err != nil {
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "claude-02"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutEpicLifecycle(store.EpicLifecycle{SessionID: epic, Server: "unix:///t.sock", State: store.EpicOpened}); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []testAgent{
-		{Handle: "claude-02", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:lead"},
-		{Handle: "claude-03", Kind: core.Claude, Role: core.NarratorRole, BlockID: "block:narrator"},
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", BlockID: "block:lead"},
+		{Handle: "claude-03", Kind: core.Claude, Role: "reviewer", BlockID: "block:reviewer"},
 		{Handle: "codex-04", Kind: core.Codex, Role: "implementer", BlockID: "block:worker"},
 		{Handle: "codex-05", Kind: core.Codex, BlockID: "block:norole"},
 		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub", AgentSessionID: "s-personal"},
@@ -483,13 +483,13 @@ func TestOperatorGuard(t *testing.T) {
 	self := func(c *cli.Command) bool { return c.Guard == cli.GuardOperatorOrSelf }
 	t.Setenv("REX_BLOCK", "block:worker")
 	refused("an Epic worker's pane", "operator_only", nil)
-	// The narrator of this Epic crashed: its record is gone from the live
+	// The reviewer of this Epic crashed: its record is gone from the live
 	// ones, and the session's records still make its no-role agent an Epic's.
 	if _, err := s.ReleaseLease("claude-03", 1, store.Departure{Reason: store.DepartSessionEnd, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("REX_BLOCK", "block:norole")
-	refused("a no-role agent of an Epic whose narrator crashed", "operator_only", nil)
+	refused("a no-role agent of an Epic whose reviewer crashed", "operator_only", nil)
 	t.Setenv("REX_BLOCK", "block:worker")
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "nested-claude-p")
 	refused("an unadopted session nested in a worker's pane", "operator_only", nil)
@@ -658,7 +658,7 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if err := s.PutLink(core.Link{Hub: key, Epic: core.SessionKey{Server: "unix:///t.sock", SessionID: "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"}}); err != nil {
 		t.Fatal(err)
 	}
-	for i, kind := range []string{store.InboxHandBack, store.InboxNarrator} {
+	for i, kind := range []string{store.InboxHandBack, store.InboxAttention} {
 		if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", HubKey: key, Kind: kind, By: "agy-01", DedupeKey: fmt.Sprint("k", i)}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -675,8 +675,8 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if code != 0 || json.Unmarshal(env.Data, &page) != nil || page.Hub != hub || len(page.Items) != 2 || page.NextSince != 2 {
 		t.Fatalf("hub inbox: exit %d %s %+v", code, env.Data, env.Error)
 	}
-	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--since", "1", "--kind", "narrator"); code != 0 || !strings.Contains(string(env.Data), `"seq":2`) || strings.Contains(string(env.Data), `"seq":1,`) {
-		t.Errorf("--since 1 --kind narrator: exit %d %s", code, env.Data)
+	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--since", "1", "--kind", "attention"); code != 0 || !strings.Contains(string(env.Data), `"seq":2`) || strings.Contains(string(env.Data), `"seq":1,`) {
+		t.Errorf("--since 1 --kind attention: exit %d %s", code, env.Data)
 	}
 	check(t, []want{
 		{[]string{"hub", "inbox", "--hub", hub, "--epic", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec4"}, 3, "permission_denied"},
@@ -684,19 +684,5 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	})
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("hub inbox asked Rex or amq")
-	}
-}
-
-// mail send declares --op-id (a narrator's mail to personal): checked as
-// an op id before anything runs, and carried to the caller's lookup.
-func TestMailSendTakesAnOpID(t *testing.T) {
-	isolate(t)
-	stubTools(t)
-	check(t, []want{
-		{[]string{"mail", "send", "--to", "personal", "--subject", "s", "--body", "b", "--op-id", "a\tb"}, 2, "invalid_input"},
-		{[]string{"mail", "send", "--to", "personal", "--subject", "s", "--body", "b", "--op-id", "hb-1"}, 5, "failed_precondition"},
-	})
-	if spec := registry().Find("mail", "send"); spec == nil || !slices.ContainsFunc(spec.Flags, func(f cli.Flag) bool { return f.Name == "op-id" && f.Kind == cli.KindOpID }) {
-		t.Errorf("mail send does not declare --op-id")
 	}
 }

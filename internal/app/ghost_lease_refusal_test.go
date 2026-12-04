@@ -495,7 +495,7 @@ func TestAgyPreInvocationSurfacesRefusalsAndLogsDiagnostics(t *testing.T) {
 			[]byte("---json\n{\"schema\":1,\"id\":\"2026-12-04T00-00-00.000Z_pid1_aaaa0001\",\"from\":\"claude-01\",\"to\":[\"agy-20\"],\"thread\":\"t1\",\"subject\":\"hi\",\"created\":\"2026-12-04T00:00:00Z\",\"kind\":\"status\"}\n---\nhello\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:lead", SessionID: "session:epic", WindowID: "window:lead", AgentPID: os.Getpid(), AdoptedAt: e.Now().Add(-time.Minute)})
+		put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, BlockID: "block:lead", SessionID: "session:epic", WindowID: "window:lead", AgentPID: os.Getpid(), AdoptedAt: e.Now().Add(-time.Minute)})
 
 		diag := captureDiagnostics(t)
 		r0, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, Location{Block: "block:own"}, HookInput{ConversationID: "conv-own", InvocationNum: &zero})
@@ -784,38 +784,6 @@ func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) 
 	if ghost := recordNamed(t, e, "agy-79"); !ghost.Live() {
 		t.Fatalf("unrelated dead ghost agy-79 was reaped even though admission outcome did not change: %+v", ghost)
 	}
-
-	// Review R2 S3: explicit PersonalRole in a PolicyHub with a dead narrator
-	// (StandObserver) already succeeds with identical role and HubKey, so the
-	// dead observer must not be reaped solely to clear Conflict().
-	t.Run("explicit personal in PolicyHub does not reap dead narrator observer", func(t *testing.T) {
-		e2, term2, hubDir2 := hubWorld(t)
-		deadNarr := spawnDeadPID(t)
-		liveAgy2 := sbAgent(t)
-
-		term2.mu.Lock()
-		term2.windows["block:new"] = "window:new"
-		term2.sessions["window:new"] = "session:hub"
-		term2.label = core.PersonalRole + " | hub"
-		term2.closed = append(term2.closed, "block:narr")
-		term2.fgs["block:new"] = rex.Process{PID: liveAgy2.Process.Pid, Name: "agy", Cwd: hubDir2}
-		term2.mu.Unlock()
-		e2.Ancestors = agyAncestors(liveAgy2.Process.Pid)
-
-		putHub(t, e2, "session:hub", core.NewHubKey(fakeServer, hubDir2))
-		put(t, e2, seed{Handle: "codex-90", Kind: core.Codex, Role: core.NarratorRole, BlockID: "block:narr", SessionID: "session:hub", WindowID: "window:narr", AgentPID: deadNarr, AgentSessionID: "conv-narr", AdoptedAt: e2.Now().Add(-time.Hour)})
-
-		a2, err := e2.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-personal"})
-		if err != nil {
-			t.Fatalf("Adopt failed: %v", err)
-		}
-		if a2.Agent.Role != core.PersonalRole {
-			t.Fatalf("role = %q, want %q", a2.Agent.Role, core.PersonalRole)
-		}
-		if narr := recordNamed(t, e2, "codex-90"); !narr.Live() {
-			t.Fatalf("dead narrator codex-90 was reaped even though personal admission already succeeded: %+v", narr)
-		}
-	})
 }
 
 // Review finding S4: a valid consult authenticated by ancestry alone (without

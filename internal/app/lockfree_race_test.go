@@ -239,60 +239,6 @@ func TestAnEpicCreatedJustBeforeItsOpenerGivesUpStillGetsItsPolicy(t *testing.T)
 	}
 }
 
-// A departed personal agent's narrator mail is delivered again once, even
-// when a departure's finisher and another one try it at the same time with
-// no lifecycle lock held.
-func TestTwoFinishersRedeliverANarratorMessageOnce(t *testing.T) {
-	e, term, hubDir := hubWorld(t)
-	key := core.NewHubKey(fakeServer, hubDir)
-	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
-	p1 := recordOf(t, e, handleIn(t, e, "block:a"))
-	put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:p2", SessionID: "session:p2", AgentPID: os.Getpid(), AdoptedAt: time.Now()})
-	putHub(t, e, "session:p2", key)
-	put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: core.NarratorRole, BlockID: "block:n", SessionID: "session:e", AdoptedAt: time.Now()})
-	for _, h := range []string{"claude-02", "agy-05"} {
-		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := e.Store.PutLink(core.Link{Hub: key, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p2"}, PreferredPersonal: "claude-02", Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := managedSend(t, e, "block:n", "send", "--to", "personal", "--kind", "status", "--subject", "hand-back ready", "--body", "done"); err != nil {
-		t.Fatal(err)
-	}
-	left, err := e.releaseLease(recordOf(t, e, "claude-02"), store.Departure{Reason: "block_gone", At: time.Now(), Unfinished: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The first send waits until the second finisher has had its chance.
-	entered, proceed := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	e.AMQ = hookQueue{
-		Queue: e.AMQ,
-		beforePost: func(verb string, _ []string) error {
-			if verb == "send" {
-				once.Do(func() {
-					close(entered)
-					<-proceed
-				})
-			}
-			return nil
-		},
-	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _ = e.redeliverFrom(context.Background(), left) }()
-	<-entered
-	go func() { defer wg.Done(); _ = e.redeliverFrom(context.Background(), left) }()
-	time.Sleep(200 * time.Millisecond)
-	close(proceed)
-	wg.Wait()
-	if ids, _ := amq.Unread(e.Paths.Root(), string(p1.Handle)); len(ids) != 1 {
-		t.Fatalf("%s holds %d copies, want 1", p1.Handle, len(ids))
-	}
-}
-
 // A departure that retired the waker and then could not take the lifecycle
 // lock (its hook ran out of time) leaves the lease live: the waker comes back
 // with it, so the agent is not left deaf.

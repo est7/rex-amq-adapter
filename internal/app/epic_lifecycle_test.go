@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -113,17 +112,16 @@ func openWithin(e Env, loc Location, r EpicRequest, d time.Duration) (EpicResult
 	return e.OpenEpic(ctx, loc, r)
 }
 
-// An `epic --op-id` whose first run timed out with the narrator not yet
-// adopted left one session, recorded partial_start under the op id before
-// any wait. Its retry starts nothing: it reconciles that session (relinking
-// it when the first run died before the link), sees both agents adopted, and
-// moves the lifecycle to opened. The same op id for another request is
+// An `epic --op-id` whose first run timed out with the lead not yet adopted
+// left one session, recorded partial_start under the op id before any wait.
+// Its retry starts nothing: it reconciles that session (relinking it when
+// the first run died before the link), sees the lead adopted, and moves the
+// lifecycle to opened. The same op id for another request is
 // refused, and a session Rex no longer has is reported, not replaced.
 func TestOpenEpicOpIDReconcilesPartialStartWithoutADuplicate(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
 	req := EpicRequest{Name: "login revamp", Dir: dir, Goal: goal, OpID: "me:board:epic-7#open"}
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
 	first, err := openWithin(e, loc, req, 600*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +130,7 @@ func TestOpenEpicOpIDReconcilesPartialStartWithoutADuplicate(t *testing.T) {
 		t.Fatalf("first run %+v", first)
 	}
 	op, ok, err := e.Store.EpicOp(store.EpicOpOpen, req.OpID)
-	if err != nil || !ok || op.SessionID != "session:epic-1" || op.State != store.EpicPartialStart || op.NarratorBlock != "block:epic-1-1" || op.OrchestratorBlock != "block:epic-1-2" || op.PersonalHandle != "claude-01" {
+	if err != nil || !ok || op.SessionID != "session:epic-1" || op.State != store.EpicPartialStart || op.LeadBlock != "block:epic-1-1" || op.PersonalHandle != "claude-01" {
 		t.Fatalf("op record %+v %v %v", op, ok, err)
 	}
 	lc, ok, err := e.Store.EpicLifecycle("session:epic-1")
@@ -145,12 +143,12 @@ func TestOpenEpicOpIDReconcilesPartialStartWithoutADuplicate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	again, err := openWithin(e, loc, req, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !again.Replayed || !again.Ready() || again.SessionID != first.SessionID || again.LifecycleState != store.EpicOpened || again.Narrator.Handle != "claude-02" {
+	if !again.Replayed || !again.Ready() || again.SessionID != first.SessionID || again.LifecycleState != store.EpicOpened || again.Lead.Handle != "claude-03" {
 		t.Fatalf("retry %+v", again)
 	}
 	if len(term.sessions_) != 1 {
@@ -194,8 +192,7 @@ func mustLinks(t *testing.T, e Env) []core.Link {
 // waits for the first to record it, then reconciles it.
 func TestOpenEpicOpIDRunsAtOnceCreateOneSession(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	term.sessionStarted = func(string, []string) { time.Sleep(200 * time.Millisecond) }
 	req := EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, OpID: "op-1"}
 	var wg sync.WaitGroup
@@ -217,20 +214,19 @@ func TestOpenEpicOpIDRunsAtOnceCreateOneSession(t *testing.T) {
 	}
 }
 
-// Without an op id an Epic's lifecycle is still recorded: opened once both
-// agents are adopted, with no op record; an invalid op id is usage and
+// Without an op id an Epic's lifecycle is still recorded: opened once its
+// lead is adopted, with no op record; an invalid op id is usage and
 // starts nothing.
 func TestOpenEpicRecordsItsLifecycleWithoutAnOpID(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	e.Crews = func(string) crew.Library { return crew.Load("") }
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Crew: "pair"}, 5*time.Second)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Crew: "dev"}, 5*time.Second)
 	if err != nil || res.LifecycleState != store.EpicOpened || res.Replayed || res.OpID != "" {
 		t.Fatalf("result %+v %v", res, err)
 	}
 	lc, ok, err := e.Store.EpicLifecycle(res.SessionID)
-	if err != nil || !ok || lc.State != store.EpicOpened || lc.OpenOpID != "" || lc.Crew != "pair" || lc.Server != fakeServer {
+	if err != nil || !ok || lc.State != store.EpicOpened || lc.OpenOpID != "" || lc.Crew != "dev" || lc.Server != fakeServer {
 		t.Fatalf("lifecycle %+v %v %v", lc, ok, err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.Paths.Extensions(), "epic-ops")); len(entries) != 0 {
@@ -390,16 +386,14 @@ func breakOpRecord(t *testing.T, e Env, term *fakeTerm, opID string) (repair fun
 // epicPanes are the panes of a session that looks like an Epic's.
 func epicPanes(dir string) []rex.Pane {
 	return []rex.Pane{
-		{Label: core.NarratorRole + core.PaneSeparator + "x", Dir: dir},
-		{Label: core.OrchestratorRole + core.PaneSeparator + "x", Dir: dir},
+		{Label: implementerRole + core.PaneSeparator + "x", Dir: dir},
 	}
 }
 
 // An `epic --op-id` records its intent, with the sessions Rex has, before it
 // asks Rex for its own. When the record of the session it got then fails
 // (or the run dies), its retry finds that session in Rex, the one new since
-// then that is labelled for the Epic and holds its narrator and
-// orchestrator, and reconciles it: no second session, even beside an older
+// then that is labelled for the Epic and holds its lead, and reconciles it: no second session, even beside an older
 // Epic of the same name.
 func TestOpenEpicOpIDFindsItsSessionAfterTheRecordFails(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
@@ -422,9 +416,7 @@ func TestOpenEpicOpIDFindsItsSessionAfterTheRecordFails(t *testing.T) {
 	if err != nil || !ok || op.State != store.EpicCreating || op.SessionID != "" || !slices.Contains(op.PriorSessions, "session:epic-1") || slices.Contains(op.PriorSessions, "session:epic-2") {
 		t.Fatalf("the intent %+v %v %v", op, ok, err)
 	}
-	for i, h := range []core.Handle{"claude-02", "claude-03"} {
-		put(t, e, seed{Handle: h, Kind: core.Claude, Role: []string{core.NarratorRole, core.OrchestratorRole}[i], BlockID: fmt.Sprintf("block:epic-2-%d", i+1), SessionID: "session:epic-2", AdoptedAt: time.Now()})
-	}
+	put(t, e, seed{Handle: "claude-03", Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-2-1", SessionID: "session:epic-2", AdoptedAt: time.Now()})
 	again, err := openWithin(e, loc, req, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +428,7 @@ func TestOpenEpicOpIDFindsItsSessionAfterTheRecordFails(t *testing.T) {
 		t.Fatalf("retry %+v", again)
 	}
 	op, _, _ = e.Store.EpicOp(store.EpicOpOpen, req.OpID)
-	if op.SessionID != "session:epic-2" || op.NarratorBlock != "block:epic-2-1" || op.OrchestratorBlock != "block:epic-2-2" || op.State != store.EpicOpened || op.PriorSessions != nil {
+	if op.SessionID != "session:epic-2" || op.LeadBlock != "block:epic-2-1" || op.State != store.EpicOpened || op.PriorSessions != nil {
 		t.Fatalf("op record after the retry %+v", op)
 	}
 	if links := mustLinks(t, e); len(links) != 1 || links[0].Epic.SessionID != "session:epic-2" {
@@ -500,7 +492,7 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	term.killed = append(term.killed, "session:epic-1") // only the shell is new
-	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "does not hold one narrator and one orchestrator") {
+	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "does not hold one implementer") {
 		t.Fatalf("a session that is not an Epic's: %v", err)
 	}
 	if len(term.sessions_) != 3 || len(mustLinks(t, e)) != 0 {

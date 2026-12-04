@@ -544,8 +544,8 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unread int) core.Sta
 	// an orchestrator hears this from its own role prompt. The Goal and
 	// Grant lines end it, where a lead's brief tells it to look.
 	var tail []string
-	if a.Agent.Role != core.OrchestratorRole && core.RoleCaps(a.Agent.Role).Announced {
-		tail = append(tail, core.OrchestratorNotice(a.Mates))
+	if core.RoleCaps(a.Agent.Role).Announced {
+		tail = append(tail, core.LeadNotice(a.Mates))
 	}
 	tail = append(tail, e.obligationNotice(a.Agent))
 	g, lead := e.leadGrant(a.Agent)

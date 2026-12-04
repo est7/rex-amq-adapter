@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/est7/rex-amq-adapter/internal/fault"
 	"slices"
 	"strings"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"

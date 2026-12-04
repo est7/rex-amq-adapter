@@ -30,11 +30,10 @@ func (l leadRule) holds(rec agent) bool {
 }
 
 // leadRuleOf is the lead rule of session key, from its policy. A session
-// whose policy names no lead role (one opened before policies recorded it,
-// or one no Epic opened) falls back to the rule the adapter used then: its
-// orchestrator, live or departed, else its crew's lead (a pair crew's
-// implementer); recs is read for that only, and loaded when nil.
-func (e Env) leadRuleOf(key core.SessionKey, recs []agent) (leadRule, error) {
+// whose policy names no lead role (one no Epic opened) is led as an Epic of
+// its recorded crew would be (epicLead), and by nobody without a crew: a
+// hand-started agent in an ad-hoc session leads nothing.
+func (e Env) leadRuleOf(key core.SessionKey) (leadRule, error) {
 	if key.SessionID == "" {
 		return leadRule{}, nil
 	}
@@ -48,21 +47,23 @@ func (e Env) leadRuleOf(key core.SessionKey, recs []agent) (leadRule, error) {
 	if ok && p.LeadRole != "" {
 		return leadRule{role: p.LeadRole, handle: p.LeadHandle}, nil
 	}
-	if recs == nil {
-		if recs, err = e.agents(); err != nil {
-			return leadRule{}, err
-		}
-	}
-	for _, r := range recs {
-		if r.Role == core.OrchestratorRole && r.Server == key.Server && r.SessionID == key.SessionID {
-			return leadRule{role: core.OrchestratorRole}, nil
-		}
-	}
 	c, _, err := e.Store.SessionCrew(key.SessionID)
 	if err != nil {
 		return leadRule{}, err
 	}
+	if c.Crew == "" {
+		return leadRule{}, nil
+	}
 	return leadRule{role: epicLead(c.Crew)}, nil
+}
+
+// leadPeer is peerOf(rec), marked Lead when rec leads its session; a rule
+// that cannot be read marks nobody.
+func (e Env) leadPeer(rec agent) core.Peer {
+	lead, _ := e.sessionLead(rec)
+	p := peerOf(rec)
+	p.Lead = lead
+	return p
 }
 
 // sessionLead reports whether rec leads its session (leadRule).
@@ -70,7 +71,7 @@ func (e Env) sessionLead(rec agent) (bool, error) {
 	if rec.Parent != "" || !placed(rec) {
 		return false, nil
 	}
-	rule, err := e.leadRuleOf(rec.Endpoint().Session(), nil)
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
 	if err != nil {
 		return false, fmt.Errorf("tell whether %s leads its session: %w", rec.Handle, err)
 	}

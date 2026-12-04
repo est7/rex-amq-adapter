@@ -173,9 +173,9 @@ func TestASummonedResumeFindsItsMailboxMade(t *testing.T) {
 	}
 }
 
-// An Epic's two agents start with reserved handles whose mailboxes exist
-// when the session is created, and their first hooks take them.
-func TestAnEpicsAgentsStartWithTheirMailboxesMade(t *testing.T) {
+// An Epic's lead starts with a reserved handle whose mailbox exists when
+// the session is created, and its first hook takes it.
+func TestAnEpicsLeadStartsWithItsMailboxMade(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	fake := &amq.Fake{}
 	e.AMQ = fake
@@ -191,12 +191,11 @@ func TestAnEpicsAgentsStartWithTheirMailboxesMade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal})
-	if len(made) != 2 || !made[0] || !made[1] {
+	if len(made) != 1 || !made[0] {
 		t.Fatalf("mailboxes made when the session started: %v (commands %q)", made, cmds)
 	}
-	narr, lead := reservedIn(t, e, cmds[0]), reservedIn(t, e, cmds[1])
-	if narr == lead || narr == "" || lead == "" {
-		t.Fatalf("reserved %q and %q", narr, lead)
+	if lead := reservedIn(t, e, cmds[0]); lead == "" {
+		t.Fatalf("reserved %q", lead)
 	}
 }
 

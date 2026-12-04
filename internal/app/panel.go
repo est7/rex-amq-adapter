@@ -31,7 +31,7 @@ type PanelProjection struct {
 	SessionLabel string `json:"session_label"`
 	// Crew is the crew the session claimed, if any.
 	Crew *PanelCrew `json:"crew,omitempty"`
-	// Attention is, for each live agent of the session, narrator or not,
+	// Attention is, for each live agent of the session,
 	// what waits on someone in its pane (Env.attention): turn_error@<ts>,
 	// waiting_on_the_human@<ts>, stalled@<ts>; [] when nothing does.
 	Attention map[core.Handle][]string `json:"attention"`

@@ -349,12 +349,9 @@ func hubFlagDir(flag string) (string, error) {
 	return dir, nil
 }
 
-// epicSelf reports whether rec is an Epic's own lead or narrator: the
-// readers of its own session's view and grant beside the Operator.
+// epicSelf reports whether rec is an Epic's own lead: the reader of its own
+// session's view and grant beside the Operator.
 func (e Env) epicSelf(rec agent) (bool, error) {
-	if rec.Role == core.NarratorRole && placed(rec) {
-		return true, nil
-	}
 	return e.sessionLead(rec)
 }
 

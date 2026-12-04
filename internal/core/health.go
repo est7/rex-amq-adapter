@@ -149,14 +149,14 @@ func ErrorRecipient(rec Peer, peers []Peer, crewLead, code string, isFlagged fun
 		}
 	}
 
-	// 4. Session's live orchestrator.
-	if rec.Role == OrchestratorRole {
+	// 4. Session's live lead (Peer.Lead).
+	if rec.Lead {
 		noteSkipped(rec)
 	}
 	for _, p := range peers {
-		if p.Handle != rec.Handle && p.Role == OrchestratorRole {
+		if p.Handle != rec.Handle && p.Lead {
 			if !flagged(p.Handle) {
-				return p, "the session's orchestrator", true
+				return p, "the session's lead", true
 			}
 			noteSkipped(p)
 		}

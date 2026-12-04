@@ -87,7 +87,7 @@ func f14World(t *testing.T, o f14Owner, pid int) (Env, *fakeTerm, agent) {
 	e := realAmqEnv(t, term)
 	now := time.Now().UTC()
 	owner := seed{Handle: core.Handle(string(o.kind) + "-07"), Kind: o.kind, Server: "unix:///fake.sock", BlockID: block, SessionID: "session:s", WindowID: "window:1",
-		AgentPID: pid, AgentSessionID: "owner-session", AdoptedAt: now, FirstAdoptedAt: now, Role: core.OrchestratorRole}
+		AgentPID: pid, AgentSessionID: "owner-session", AdoptedAt: now, FirstAdoptedAt: now, Role: implementerRole}
 	add(t, e, owner)
 	mail(t, e.Paths.Root(), string(owner.Handle), "inbox/new", "m1", "claude-09", "for the owner")
 	planted := recordNamed(t, e, owner.Handle)

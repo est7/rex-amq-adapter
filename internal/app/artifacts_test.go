@@ -19,7 +19,7 @@ import (
 )
 
 // artifactWorld is a design Epic (session:d) led by architect claude-10,
-// with a council architect it summoned, codex-11, and a narrator; its
+// with a council architect it summoned, codex-11, and a reviewer, agy-12; its
 // lifecycle and Hub link belong to the Hub of personal agents claude-01
 // (linked) and claude-09 (another Hub). Each agent's pane is its block.
 func artifactWorld(t *testing.T) (Env, string) {
@@ -34,7 +34,7 @@ func artifactWorld(t *testing.T) (Env, string) {
 	put(t, e,
 		seed{Handle: "claude-10", Kind: core.Claude, Role: architectRole, SessionID: "session:d", AdoptedAt: now},
 		seed{Handle: "codex-11", Kind: core.Codex, Role: architectRole, SessionID: "session:d", Parent: "claude-10", Depth: 1, AdoptedAt: now},
-		seed{Handle: "agy-12", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:d", AdoptedAt: now},
+		seed{Handle: "agy-12", Kind: core.Agy, Role: "reviewer", SessionID: "session:d", Parent: "claude-10", Depth: 1, AdoptedAt: now},
 	)
 	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hubDir), Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p1"},
 		PreferredPersonal: "claude-01", Epic: core.SessionKey{Server: fakeServer, SessionID: "session:d"}}); err != nil {
@@ -239,7 +239,7 @@ func TestHandbackArtifacts(t *testing.T) {
 		{"the user", outsideRex, true},
 		{"the lead", in("claude-10"), false},
 		{"a council architect", in("codex-11"), false},
-		{"the narrator", in("agy-12"), false},
+		{"a reviewer", in("agy-12"), false},
 		{"another Hub's personal", in("claude-09"), false},
 	} {
 		ms, err := e.Artifacts(ctx, c.getenv, "session:d", 0)
@@ -476,7 +476,7 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	for _, c := range []struct {
 		who core.Handle
 		ok  bool
-	}{{"claude-10", true}, {"agy-12", true}, {"claude-01", true}, {"codex-11", false}, {"claude-09", false}} {
+	}{{"claude-10", true}, {"agy-12", false}, {"claude-01", true}, {"codex-11", false}, {"claude-09", false}} {
 		g, err := e.ReadGrant(Location{Block: "block:" + string(c.who)}, "session:d")
 		if c.ok != (err == nil) || c.ok && !g.ContractSHA256OK {
 			t.Errorf("%s: %+v %v", c.who, g, err)
@@ -485,8 +485,8 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	if err := e.notarize("session:x", personalOperator("claude-01"), epicGrant{asked: "another"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ReadGrant(Location{Block: "block:agy-12"}, "session:x"); !errors.Is(err, ErrRefused) {
-		t.Errorf("the narrator reading another session's grant: %v", err)
+	if _, err := e.ReadGrant(Location{Block: "block:claude-10"}, "session:x"); !errors.Is(err, ErrRefused) {
+		t.Errorf("the lead reading another session's grant: %v", err)
 	}
 	if g, err := e.ReadGrantAsOperator(outsideRex, "session:d"); err != nil || !g.ContractSHA256OK || g.Asked != "design it" {
 		t.Fatalf("the user: %+v %v", g, err)

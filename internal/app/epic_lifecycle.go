@@ -222,11 +222,10 @@ func fill[T comparable](dst *T, v T) {
 // reconcileOpen is a retry of the `epic --op-id` op recorded: it starts
 // nothing. It finds the Epic session the first run created, links it again,
 // records the session's unattended policy and crew if the first run could
-// not, waits as the first run did for both agents, and moves the lifecycle
-// on.
+// not, waits as the first run did for its lead, and moves the lifecycle on.
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
 	res := EpicResult{SessionID: op.SessionID, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
-		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.OrchestratorBlock}}, Narrator: EpicAgent{Block: op.NarratorBlock}}
+		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock}}}
 	lc, ok, err := e.Store.EpicLifecycle(op.SessionID)
 	if err != nil {
 		return res, err
@@ -263,7 +262,7 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	}
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
 	state := store.EpicPartialStart
-	if res.Lead.Status == core.StartupAdopted && res.Narrator.Status == core.StartupAdopted {
+	if res.Lead.Status == core.StartupAdopted {
 		state = store.EpicOpened
 	}
 	if lc, err := e.lockedAdvanceEpic(ctx, seed, state, &op); err != nil {
@@ -482,24 +481,14 @@ func (e Env) creatingOpenForClose(ctx context.Context, on Terminal, epic core.Se
 // before close kills it, so a later retry reconciles that closed/vanished
 // session instead of creating a second one. The caller holds LockEpicLifecycle.
 func (e Env) bindCreatingOpen(ctx context.Context, on Terminal, op *store.EpicOpRecord, session string) error {
-	if op.NarratorBlock == "" || op.OrchestratorBlock == "" {
+	if op.LeadBlock == "" {
 		crewName := ""
 		if p, ok, err := e.Store.SessionPolicy(session); err == nil && ok {
 			crewName = p.Crew
 		}
 		if blocks, err := on.ListBlocks(ctx, session); err == nil {
-			lead := epicLead(crewName)
-			var narrators, leads []string
-			for _, b := range blocks {
-				switch core.Role(b.Label) {
-				case core.NarratorRole:
-					narrators = append(narrators, b.ID)
-				case lead:
-					leads = append(leads, b.ID)
-				}
-			}
-			if len(narrators) == 1 && len(leads) == 1 {
-				op.NarratorBlock, op.OrchestratorBlock = narrators[0], leads[0]
+			if leads := leadBlocks(blocks, epicLead(crewName)); len(leads) == 1 {
+				op.LeadBlock = leads[0]
 			}
 		}
 	}
@@ -534,8 +523,8 @@ func (e Env) openOpIDForSession(session string) (string, error) {
 // adoptCreated settles an open op whose first run asked Rex for its session
 // and ended before recording which (store.EpicCreating). The session it
 // created is the one Rex has now and did not have then (op.PriorSessions),
-// labelled name, holding the Epic's narrator and its lead (epicLead: an
-// orchestrator, or a pair Epic's implementer), and not another open's Epic
+// labelled name, holding one pane of the Epic's lead (epicLead), and not
+// another open's Epic
 // (recorded in that op, or in a lifecycle it opened): that one is recorded
 // in op, and its lifecycle moved to partial_start, and found is true. With
 // none in Rex, persisted lifecycles and session policies are checked for
@@ -581,19 +570,11 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 		return false, fmt.Errorf("list the blocks of %s, the session --op-id %q created: %w", fresh[0], op.OpID, err)
 	}
 	lead := epicLead(seed.Crew)
-	var narrators, leads []string
-	for _, b := range blocks {
-		switch core.Role(b.Label) {
-		case core.NarratorRole:
-			narrators = append(narrators, b.ID)
-		case lead:
-			leads = append(leads, b.ID)
-		}
+	leads := leadBlocks(blocks, lead)
+	if len(leads) != 1 {
+		return false, fmt.Errorf("--op-id %q: Rex has a new session %s labelled %q, but it does not hold one %s, so it may not be this op's Epic; nothing was started", op.OpID, fresh[0], name, lead)
 	}
-	if len(narrators) != 1 || len(leads) != 1 {
-		return false, fmt.Errorf("--op-id %q: Rex has a new session %s labelled %q, but it does not hold one narrator and one %s, so it may not be this op's Epic; nothing was started", op.OpID, fresh[0], name, lead)
-	}
-	op.SessionID, op.NarratorBlock, op.OrchestratorBlock, op.PriorSessions = fresh[0], narrators[0], leads[0], nil
+	op.SessionID, op.LeadBlock, op.PriorSessions = fresh[0], leads[0], nil
 	seed.SessionID = fresh[0]
 	if _, err := e.advanceEpic(seed, store.EpicPartialStart, op); err != nil {
 		return false, fmt.Errorf("record %s, the session --op-id %q created: %w", fresh[0], op.OpID, err)
@@ -626,19 +607,28 @@ func (e Env) ensureSessionCrew(ctx context.Context, session, crewName string, by
 	return e.Store.PutSessionCrew(session, store.SessionCrew{Crew: crewName, ClaimedBy: by, ClaimedAt: e.Now().UTC()})
 }
 
-// awaitEpicAgents waits, until ctx ends, for the Epic's two agents to be
-// adopted, and fills in how each startup ended.
+// awaitEpicAgents waits, until ctx ends, for the Epic's lead to be adopted,
+// and fills in how its startup ended.
 func (e Env) awaitEpicAgents(ctx context.Context, res *EpicResult) []error {
 	var errs []error
-	for _, a := range []*EpicAgent{&res.Lead.EpicAgent, &res.Narrator} {
-		s, err := e.AwaitStartup(ctx, a.Block)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("await %s: %w", a.Block, err))
-			continue
-		}
-		a.Startup = s
+	a := &res.Lead.EpicAgent
+	s, err := e.AwaitStartup(ctx, a.Block)
+	if err != nil {
+		return append(errs, fmt.Errorf("await %s: %w", a.Block, err))
 	}
+	a.Startup = s
 	return errs
+}
+
+// leadBlocks are the blocks whose label names role.
+func leadBlocks(blocks []rex.Block, role string) []string {
+	var out []string
+	for _, b := range blocks {
+		if core.Role(b.Label) == role {
+			out = append(out, b.ID)
+		}
+	}
+	return out
 }
 
 // finishClose kills the Epic's session (one already gone is not an error),

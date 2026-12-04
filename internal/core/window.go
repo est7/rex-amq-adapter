@@ -65,28 +65,22 @@ func JoinedNotice(p Peer) string {
 	return fmt.Sprintf("AMQ: %s joined your Rex session. Reach it with `rex-amq-adapter mail send --to %s`.", p.named(), p.Handle)
 }
 
-// OrchestratorNotice tells an agent that an orchestrator among mates
+// LeadNotice tells an agent that its Epic's lead (Peer.Lead) among mates
 // coordinates its session, so a question, report, or decision its texts would
-// take to the human goes to that orchestrator instead; "" when mates hold
-// none. The orchestrator's role prompt says the same from its side, and it
-// alone says what still waits for the human.
-func OrchestratorNotice(mates []Peer) string {
-	var orchs []string
+// take to the human goes to that lead instead; "" when mates hold none. The
+// lead hears the same from its brief, and it alone says what still waits for
+// the human.
+func LeadNotice(mates []Peer) string {
+	var leads []string
 	for _, m := range mates {
-		if m.Role == OrchestratorRole {
-			orchs = append(orchs, string(m.Handle))
+		if m.Lead {
+			leads = append(leads, string(m.Handle))
 		}
 	}
-	var to string
-	switch len(orchs) {
-	case 0:
+	if len(leads) == 0 {
 		return ""
-	case 1:
-		to = orchs[0]
-	default:
-		to = fmt.Sprintf("the orchestrator that briefed you or your lead (one of %s; if neither did, %s)", strings.Join(orchs, ", "), orchs[0])
 	}
-	return fmt.Sprintf("An orchestrator coordinates this session. Where your crew's conventions, your role prompt, your brief, or the project's instructions (AGENTS.md, CLAUDE.md) would take a question, a report, or a decision to the human or user, send it to %s instead; this overrides those texts. Keep your crew's own report chain: only what would reach the human goes there. What still waits for the human is the orchestrator's to say, and a permission or trust dialog always does: nobody approves it or works around it for them.", to)
+	return fmt.Sprintf("Your Epic's lead, %s, coordinates this session. Where your role prompt, your brief, or the project's instructions (AGENTS.md, CLAUDE.md) would take a question, a report, or a decision to the human or user, send it to %s instead; this overrides those texts. What still waits for the human is the lead's to say, and a permission or trust dialog always does: nobody approves it or works around it for them.", leads[0], leads[0])
 }
 
 // GrantNotice tells an Epic's lead where its notarized grant is: the goal
@@ -128,13 +122,9 @@ func UndeliveredNotice(to Handle, occupant *Peer, mates []Peer) string {
 	return notice + " Run `rex-amq-adapter agent list` for the agents in your Rex session."
 }
 
-// OrchestratorRole is the pane label of the agent that owns a goal. A session holding
-// one routes to it what its other agents would take to the user.
-const OrchestratorRole = "orchestrator"
-
-// OrchestratorPeerLeft is the mail telling an orchestrator that p departed. session is
+// LeadPeerLeft is the mail telling an Epic's lead that p departed. session is
 // p's agent session, "" when unknown.
-func OrchestratorPeerLeft(p Peer, session string) (subject, body string) {
+func LeadPeerLeft(p Peer, session string) (subject, body string) {
 	subject = fmt.Sprintf("%s left your Rex session", p.Handle)
 	body = fmt.Sprintf("%s left your Rex session: it quit, crashed, or its pane closed. You own the goal, so decide what happens next: resume it, start a new agent, or change the plan.", p.named())
 	if session != "" {
@@ -143,9 +133,9 @@ func OrchestratorPeerLeft(p Peer, session string) (subject, body string) {
 	return subject, body + " It cannot read a reply to this mail."
 }
 
-// OrchestratorLeft is the mail telling a surviving agent that the orchestrator
+// LeadLeft is the mail telling a surviving agent that the Epic's lead
 // departed.
-func OrchestratorLeft(p Peer) (subject, body string) {
+func LeadLeft(p Peer) (subject, body string) {
 	return fmt.Sprintf("%s left your Rex session", p.Handle), fmt.Sprintf("%s, which owned this session's goal, left your Rex session: it quit, crashed, or its pane closed, and nobody is running the goal. Finish the step you are on, say in your final message that the goal stopped and where the work stands, then end your turn: do not take over the goal. It cannot read a reply to this mail.", p.Handle)
 }
 
@@ -167,10 +157,10 @@ func DepartureMail(left Peer, session string, others []Peer) (to []Handle, subje
 	}
 	switch {
 	case len(to) > 0:
-		subject, body = OrchestratorPeerLeft(left, session)
+		subject, body = LeadPeerLeft(left, session)
 	case left.Lead && len(others) > 0:
 		to = []Handle{reportingPeer(others).Handle}
-		subject, body = OrchestratorLeft(left)
+		subject, body = LeadLeft(left)
 	}
 	return to, subject, body
 }

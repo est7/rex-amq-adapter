@@ -18,26 +18,30 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// viewWorld is Epic session:a (an orchestrator, an implementer, a reviewer,
-// and its narrator), a personal agent linked to it in session:p, and an
-// unlinked one in session:q, on a real amq.
+// viewWorld is Epic session:a (its lead claude-01, an implementer, and a
+// reviewer), a personal agent linked to it in session:p, and an unlinked one
+// in session:q, on a real amq.
 func viewWorld(t *testing.T) Env {
 	t.Helper()
 	e := realAmqEnv(t, &fakeTerm{sessionLabel: "auth-refresh"})
 	put(t, e,
-		seed{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, SessionID: "session:a"},
+		seed{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, SessionID: "session:a"},
 		seed{Handle: "claude-02", Kind: core.Claude, Role: "implementer", SessionID: "session:a", Task: "token refresh"},
 		seed{Handle: "codex-03", Kind: core.Codex, Role: "reviewer", SessionID: "session:a"},
-		seed{Handle: "pi-04", Kind: core.Pi, Role: core.NarratorRole, SessionID: "session:a"},
 		seed{Handle: "pi-05", Kind: core.Pi, Role: core.PersonalRole, SessionID: "session:p"},
 		seed{Handle: "pi-06", Kind: core.Pi, Role: core.PersonalRole, SessionID: "session:q"},
 	)
-	for _, h := range []string{"claude-01", "claude-02", "codex-03", "pi-04", "pi-05", "pi-06"} {
+	for _, h := range []string{"claude-01", "claude-02", "codex-03", "pi-05", "pi-06"} {
 		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), h); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:a"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := epicPolicy("session:a", fakeServer, "", "pi-05", e.Now())
+	p.LeadHandle = "claude-01"
+	if err := e.Store.PutSessionPolicy(p); err != nil {
 		t.Fatal(err)
 	}
 	return e
@@ -88,10 +92,10 @@ func refs(ms []ViewMessage) []string {
 	return out
 }
 
-// The narrator's refresh reads envelopes and open obligations (tier 1) and
-// the orchestrator's control-plane bodies by id (tier 2) into view.json
+// The lead's refresh reads envelopes and open obligations (tier 1) and
+// the lead's control-plane bodies by id (tier 2) into view.json
 // under the extension area, moving no mail and writing no receipt. Peer mail
-// that bypassed the orchestrator and mail without the adapter's provenance
+// that bypassed the lead and mail without the adapter's provenance
 // are coverage gaps, never read.
 func TestSessionViewTwoTierRefresh(t *testing.T) {
 	e := viewWorld(t)
@@ -109,7 +113,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-02"}, ""); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a worker refreshed the view: %v", err)
 	}
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, "implementer done; review pending on codex-03"); err != nil {
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "implementer done; review pending on codex-03"); err != nil {
 		t.Fatal(err)
 	}
 	if after := mailTree(t, e); after != before {
@@ -130,7 +134,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 	if err := json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Schema != ViewSchema || v.Session.Epic != "auth-refresh" || v.Narrator != "pi-04" || v.AsOf.Pulse == "" || v.AsOf.LastMessage == "" || v.AsOf.At.IsZero() {
+	if v.Schema != ViewSchema || v.Session.Epic != "auth-refresh" || v.AsOf.Pulse == "" || v.AsOf.LastMessage == "" || v.AsOf.At.IsZero() {
 		t.Fatalf("header: %+v %+v", v.Session, v.AsOf)
 	}
 	if v.Narrative == nil || v.Narrative.Text != "implementer done; review pending on codex-03" {
@@ -168,14 +172,14 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 		t.Fatalf("activity %v limits %+v", refs(v.Activity), v.Limits)
 	}
 
-	// A refresh without a summary keeps the narrator's last one.
-	if v2, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, ""); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
+	// A refresh without a summary keeps the lead's last one.
+	if v2, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, ""); err != nil || v2.Narrative == nil || v2.Narrative.Text != v.Narrative.Text {
 		t.Fatalf("narrative not kept: %+v %v", v2.Narrative, err)
 	}
 }
 
-// The view is the narrator's, its orchestrator's, and a linked personal
-// agent's to read; a worker and an unlinked personal agent are refused.
+// The view is its lead's and a linked personal agent's to read; a worker
+// and an unlinked personal agent are refused.
 func TestSessionViewReadAccess(t *testing.T) {
 	e := viewWorld(t)
 	noOpenObligations(e) // access is the point here, not obligations
@@ -183,7 +187,7 @@ func TestSessionViewReadAccess(t *testing.T) {
 	if _, err := e.ReadSessionView(ctx, Location{Block: "block:pi-05"}, ""); !errors.Is(err, ErrNoView) {
 		t.Fatalf("before any refresh: %v", err)
 	}
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, "quiet"); err != nil {
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "quiet"); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -191,7 +195,6 @@ func TestSessionViewReadAccess(t *testing.T) {
 		session string
 		ok      bool
 	}{
-		{"pi-04", "", true},
 		{"claude-01", "", true},
 		{"pi-05", "", true},
 		{"pi-05", "session:a", true},
@@ -199,7 +202,7 @@ func TestSessionViewReadAccess(t *testing.T) {
 		{"pi-06", "session:a", false},
 		{"pi-06", "", false},
 		{"claude-02", "", false},
-		{"pi-04", "session:q", false},
+		{"claude-01", "session:q", false},
 	} {
 		b, err := e.ReadSessionView(ctx, Location{Block: "block:" + string(c.who)}, c.session)
 		if c.ok != (err == nil) {
@@ -217,10 +220,10 @@ func TestSessionViewReadAccess(t *testing.T) {
 	}
 }
 
-// The narrator reads the body of a message of its session by id, peer mail
+// The lead reads the body of a message of its session by id, peer mail
 // included, without a receipt; mail without the adapter's provenance, from
 // another session, or that names a path outside a mailbox is a gap, unread.
-func TestSessionViewNarratorReadsByID(t *testing.T) {
+func TestSessionViewLeadReadsByID(t *testing.T) {
 	e := viewWorld(t)
 	ctx := context.Background()
 	peer := sendID(t, e, "claude-02", "--to", "codex-03", "--subject", "handoff", "--body", "PEER: the diff is on the branch")
@@ -229,10 +232,10 @@ func TestSessionViewNarratorReadsByID(t *testing.T) {
 	}
 	raw := unread(t, e, "claude-02")[0]
 	before := mailTree(t, e)
-	if _, err := e.ReadSessionMessages(ctx, Location{Block: "block:claude-01"}, []string{peer}); !errors.Is(err, ErrRefused) {
-		t.Fatalf("the orchestrator read by id as a narrator: %v", err)
+	if _, err := e.ReadSessionMessages(ctx, Location{Block: "block:claude-02"}, []string{peer}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("a worker read by id as the lead: %v", err)
 	}
-	r, err := e.ReadSessionMessages(ctx, Location{Block: "block:pi-04"}, []string{peer, raw, "../../config", "2026-01-01T00-00-00.000Z_pid1_00000000"})
+	r, err := e.ReadSessionMessages(ctx, Location{Block: "block:claude-01"}, []string{peer, raw, "../../config", "2026-01-01T00-00-00.000Z_pid1_00000000"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,25 +253,24 @@ func TestSessionViewNarratorReadsByID(t *testing.T) {
 	}
 }
 
-// The view carries the orchestrator's recorded hand-back whole, past the
-// excerpt limit, for the narrator, the orchestrator, and a linked personal
-// agent to read; a refresh after a new one shows the new one.
+// The view carries the lead's recorded hand-back whole, past the excerpt
+// limit, for the lead and a linked personal agent to read; a refresh after a new one shows the new one.
 func TestHandBackInTheViewWhole(t *testing.T) {
 	e := viewWorld(t)
 	noOpenObligations(e)
 	ctx := context.Background()
 	body := "## Review queue\n- https://github.com/est7/rex-amq-adapter/pull/18\n## Blocked on me\n- merge #18\n" + strings.Repeat("Found: 一行说明。", viewExcerpt)
-	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, "before"); err != nil {
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "before"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.RecordHandBack(ctx, Location{Block: "block:claude-01"}, body); err != nil {
 		t.Fatal(err)
 	}
 	written, _, _ := e.Store.ReadView("session:a")
-	// Read at once, before the narrator refreshes, then after.
-	for i, who := range []string{"pi-05", "pi-04", "claude-01", "pi-05"} {
+	// Read at once, before the lead refreshes, then after.
+	for i, who := range []string{"pi-05", "claude-01", "claude-01", "pi-05"} {
 		if i == 3 {
-			if _, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, ""); err != nil {
+			if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, ""); err != nil {
 				t.Fatal(err)
 			}
 		} else if after, _, _ := e.Store.ReadView("session:a"); string(after) != string(written) {
@@ -290,16 +292,16 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	if _, err := e.RecordHandBack(ctx, Location{Block: "block:claude-01"}, "Goal 2"); err != nil {
 		t.Fatal(err)
 	}
-	v, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, "")
+	v, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "")
 	if err != nil || v.HandBack == nil || v.HandBack.Body != "Goal 2" {
 		t.Fatalf("the next hand-back: %+v %v", v.HandBack, err)
 	}
 }
 
 // cockpitWorld is viewWorld with the personal agent pi-05 working in a hub
-// directory and linked to a second Epic, session:b, whose narrator has not
+// directory and linked to a second Epic, session:b, whose lead has not
 // written a view yet but whose lifecycle is recorded; pi-06 is linked to
-// session:c. The workers of session:a run as agent processes 701 to 704.
+// session:c. The agents of session:a run as agent processes 701 to 703.
 func cockpitWorld(t *testing.T) (Env, string) {
 	t.Helper()
 	e := viewWorld(t)
@@ -308,7 +310,7 @@ func cockpitWorld(t *testing.T) (Env, string) {
 	if err := os.MkdirAll(filepath.Join(hub, "work"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for h, pid := range map[core.Handle]int{"claude-01": 701, "claude-02": 702, "codex-03": 703, "pi-04": 704} {
+	for h, pid := range map[core.Handle]int{"claude-01": 701, "claude-02": 702, "codex-03": 703} {
 		r := recordOf(t, e, h)
 		rSeed := seedOf(r)
 		rSeed.AgentPID, rSeed.AgentSessionID = pid, "harness-"+string(h)
@@ -336,7 +338,7 @@ func cockpitWorld(t *testing.T) (Env, string) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := e.RefreshSessionView(context.Background(), Location{Block: "block:pi-04"}, "quiet"); err != nil {
+	if _, err := e.RefreshSessionView(context.Background(), Location{Block: "block:claude-01"}, "quiet"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.RecordHandBack(context.Background(), Location{Block: "block:claude-01"}, "## Review queue\nPR #3"); err != nil {
@@ -352,7 +354,7 @@ func cockpitEnv(vars map[string]string) func(string) string {
 	return func(k string) string { return vars[k] }
 }
 
-// A worker, the orchestrator, the narrator, a roleless agent, a harness
+// A worker, the lead, a roleless agent, a harness
 // session no hook adopted, an unattended shell, a child an agent started
 // with its environment stripped, and a shell that names no personal agent
 // are all refused the cockpit, with and without --session or a scope that
@@ -372,8 +374,8 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"a reviewer's tool shell", map[string]string{"CODEX_THREAD_ID": "harness-codex-03"}, nil, scoped, ErrRefused},
 		{"a reviewer's tool shell in the personal pane", map[string]string{"CODEX_THREAD_ID": "harness-codex-03", "REX_BLOCK": "block:pi-05"}, nil, scoped, ErrRefused},
 		{"a roleless agent", map[string]string{"REX_BLOCK": "block:claude-07"}, nil, scoped, ErrRefused},
-		{"the orchestrator", map[string]string{"REX_BLOCK": "block:claude-01"}, nil, scoped, ErrRefused},
-		{"the narrator", map[string]string{"PI_SESSION_ID": "harness-pi-04"}, nil, scoped, ErrRefused},
+		{"the lead", map[string]string{"REX_BLOCK": "block:claude-01"}, nil, scoped, ErrRefused},
+		{"the lead's tool shell", map[string]string{"CLAUDE_CODE_SESSION_ID": "harness-claude-01"}, []proc{{PID: 701}}, scoped, ErrRefused},
 		{"an unadopted claude -p", map[string]string{"CLAUDE_CODE_SESSION_ID": "nobody", "REX_BLOCK": "block:pi-05"}, nil, scoped, ErrRefused},
 		{"a reviewer's session beside the personal agent's", map[string]string{"PI_SESSION_ID": "harness-pi-05", "CODEX_THREAD_ID": "harness-codex-03"}, []proc{{PID: 705}}, scoped, ErrRefused},
 		{"an unattended shell", map[string]string{"ME_UNATTENDED": "1"}, nil, scoped[3:], ErrRefused},
@@ -444,7 +446,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 // The personal agent (even carrying an inherited ME_UNATTENDED=1), and the
 // human outside Rex naming it by handle or by hub, read the summary of its
 // linked Epics only, and one of them whole with --session: a view with its
-// stored hand-back and lifecycle, or for an Epic whose narrator has not
+// stored hand-back and lifecycle, or for an Epic whose lead has not
 // written one, its lifecycle alone. Reading moves no mail.
 func TestCockpitViewReadsOnlyThePersonalAgentsLinkedEpics(t *testing.T) {
 	e, hub := cockpitWorld(t)
@@ -537,32 +539,26 @@ func TestSessionViewStillRefusesWorkersAcrossEpics(t *testing.T) {
 	}
 }
 
-// In a pair Epic the implementer lead is the control plane: the narrator's
-// directive to it and its review traffic reach view.control_plane, while
-// mail between two workers it summoned stays a coverage gap, unread.
-func TestSessionViewPairEpicLeadIsTheControlPlane(t *testing.T) {
+// The lead is the control plane: its review traffic reaches
+// view.control_plane, while mail between two workers it summoned stays a
+// coverage gap, unread.
+func TestSessionViewLeadIsTheControlPlane(t *testing.T) {
 	e := viewWorld(t)
 	noOpenObligations(e)
 	ctx := context.Background()
-	if err := unplant(e.Store, "claude-01"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Store.PutSessionCrew("session:a", store.SessionCrew{Crew: pairCrew, ClaimedBy: "pi-05", ClaimedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, Role: "implementer", SessionID: "session:a", Parent: "claude-02", Depth: 1})
+	put(t, e, seed{Handle: "claude-07", Kind: core.Claude, Role: "implementer", SessionID: "session:a", Parent: "claude-01", Depth: 1})
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-07"); err != nil {
 		t.Fatal(err)
 	}
-	directive := sendID(t, e, "pi-04", "--to", "claude-02", "--control", "req-1", "--subject", "directive", "--body", "CONTROL: the user: also cover X")
-	review := sendID(t, e, "claude-02", "--to", "codex-03", "--kind", "review_request", "--subject", "review", "--body", "CONTROL: please review")
+	review := sendID(t, e, "claude-01", "--to", "codex-03", "--kind", "review_request", "--subject", "review", "--body", "CONTROL: please review")
+	report := sendID(t, e, "claude-07", "--to", "claude-01", "--kind", "status", "--subject", "done", "--body", "CONTROL: done")
 	peer := sendID(t, e, "codex-03", "--to", "claude-07", "--subject", "aside", "--body", "PEER: between workers")
-	v, err := e.RefreshSessionView(ctx, Location{Block: "block:pi-04"}, "")
+	v, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := refs(v.ControlPlane); !slices.Contains(got, directive) || !slices.Contains(got, review) || slices.Contains(got, peer) {
-		t.Fatalf("control plane %v: want the directive %s and the review %s, not the peer mail %s", got, directive, review, peer)
+	if got := refs(v.ControlPlane); !slices.Contains(got, report) || !slices.Contains(got, review) || slices.Contains(got, peer) {
+		t.Fatalf("control plane %v: want the report %s and the review %s, not the peer mail %s", got, report, review, peer)
 	}
 	if !slices.Contains(gapRefs(v.CoverageGaps, GapPeerBody), peer) {
 		t.Fatalf("worker-to-worker mail is not a gap: %+v", v.CoverageGaps)
@@ -570,14 +566,14 @@ func TestSessionViewPairEpicLeadIsTheControlPlane(t *testing.T) {
 }
 
 // epic messages caps and spills bodies itself (16 KiB, 0600 blob), so the
-// narrator's read by id returns each authorized body whole: a 20 KiB one
+// lead's read by id returns each authorized body whole: a 20 KiB one
 // is not cut to the view's excerpt first.
 func TestSessionMessagesAreWhole(t *testing.T) {
 	e := viewWorld(t)
 	ctx := context.Background()
 	long := "BIG:" + strings.Repeat("长文本 ", 20<<10/10)
 	id := sendID(t, e, "claude-02", "--to", "codex-03", "--subject", "big", "--body", long)
-	r, err := e.ReadSessionMessages(ctx, Location{Block: "block:pi-04"}, []string{id})
+	r, err := e.ReadSessionMessages(ctx, Location{Block: "block:claude-01"}, []string{id})
 	if err != nil || len(r.Messages) != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -589,7 +585,7 @@ func TestSessionMessagesAreWhole(t *testing.T) {
 	}
 }
 
-// Before the narrator writes view.json, cockpitSession still populates
+// Before the lead writes view.json, cockpitSession still populates
 // goal_path and grant_path from a notarized grant (matching withStored),
 // leaving goal_path empty for an asked-only grant and both empty when no grant
 // exists.

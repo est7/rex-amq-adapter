@@ -115,20 +115,20 @@ func TestSummonLeadSeatWithoutHarnessPassesOverItsOwn(t *testing.T) {
 	}
 }
 
-// The exemption is a read-only lead's: a pair Epic's lead implementer
+// The exemption is a read-only lead's: an Epic's lead implementer
 // summoning an implementer is a cycle, in another directory too.
-func TestSummonPairLeadOwnRoleIsACycle(t *testing.T) {
+func TestSummonImplementerLeadOwnRoleIsACycle(t *testing.T) {
 	e, term, loc := summonWorld(t)
 	rec, _, _ := e.agentAt(loc.Block)
 	rec.Role = implementerRole
 	add(t, e, seedOf(rec))
-	p := epicPolicy("session:s", "unix:///fake.sock", pairCrew, "claude-09", e.Now())
+	p := epicPolicy("session:s", "unix:///fake.sock", "", "claude-09", e.Now())
 	p.LeadHandle = rec.Handle
 	if err := e.Store.PutSessionPolicy(p); err != nil {
 		t.Fatal(err)
 	}
 	if lead, err := e.sessionLead(recordOf(t, e, rec.Handle)); err != nil || !lead {
-		t.Fatalf("the pair lead does not lead: %v %v", lead, err)
+		t.Fatalf("the lead does not lead: %v %v", lead, err)
 	}
 	for _, h := range []string{"", "codex"} {
 		res := summon(t, e, loc, implementerRole, func(r *SummonRequest) {

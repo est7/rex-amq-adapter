@@ -15,10 +15,10 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// epicLead maps each crew to the role that leads its Epic: a pair Epic's
-// implementer, a design Epic's architect, every other an orchestrator.
+// epicLead maps each crew to the role that leads its Epic: a design Epic's
+// architect, every other Epic's implementer, one of no crew included.
 func TestDesignLeadRoleOfEachCrew(t *testing.T) {
-	for c, want := range map[string]string{"pair": implementerRole, "design": architectRole, "dev": core.OrchestratorRole, "": core.OrchestratorRole} {
+	for c, want := range map[string]string{"pair": implementerRole, "design": architectRole, "dev": implementerRole, "": implementerRole} {
 		if got := epicLead(c); got != want {
 			t.Errorf("epicLead(%q) = %q, want %q", c, got, want)
 		}
@@ -30,7 +30,7 @@ func TestDesignLeadRoleOfEachCrew(t *testing.T) {
 // `lead` with its role in the result. The first architect nobody summoned
 // adopted in the session (a real hook) is recorded as lead_handle; from
 // then on that architect alone is the Epic's lead (sessionLead): it hears
-// its grant, takes the narrator's control mail, reads its view and grant,
+// its grant, takes the Operator's relayed word, reads its view and grant,
 // records the hand-back, keeps the watcher, and hears departures. A council
 // architect it summoned (Parent set) is refused all of it, and so is a
 // second architect nobody summoned, adopted after the lead.
@@ -38,7 +38,6 @@ func TestDesignLead(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
 	e.Crews = crew.Load
-	adoptPane(t, e, "block:epic-1-1", "agy-02", core.NarratorRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -48,12 +47,12 @@ func TestDesignLead(t *testing.T) {
 	short, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
 	res, err := e.OpenEpic(short, loc, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew})
 	cancelShort()
-	if res.SessionID != "session:epic-1" || res.Lead.Role != architectRole || res.Lead.Block != "block:epic-1-2" {
+	if res.SessionID != "session:epic-1" || res.Lead.Role != architectRole || res.Lead.Block != "block:epic-1-1" {
 		t.Fatalf("result %+v (%v)", res, err)
 	}
 	panes := term.sessions_[0].panes
-	if panes[1].Label != "architect | design it" {
-		t.Fatalf("the lead's pane %q", panes[1].Label)
+	if len(panes) != 1 || panes[0].Label != "architect | design it" {
+		t.Fatalf("the Epic's panes %+v", panes)
 	}
 	p, ok, err := e.Store.SessionPolicy(res.SessionID)
 	if err != nil || !ok || p.LeadRole != architectRole || p.LeadHandle != "" || p.Crew != designCrew {
@@ -63,17 +62,17 @@ func TestDesignLead(t *testing.T) {
 	// The lead's first hook: a real adoption in the lead's pane.
 	e.AMQ = &amq.Fake{}
 	term.mu.Lock()
-	term.label = panes[1].Label
-	term.windows["block:epic-1-2"] = "window:epic-1-2"
+	term.label = panes[0].Label
+	term.windows["block:epic-1-1"] = "window:epic-1-1"
 	term.mu.Unlock()
-	if _, err := e.Hook(ctx, EventSessionStart, core.Claude, Location{Block: "block:epic-1-2"}, HookInput{SessionID: "lead-session", AgentPID: term.fgPID}); err != nil {
+	if _, err := e.Hook(ctx, EventSessionStart, core.Claude, Location{Block: "block:epic-1-1"}, HookInput{SessionID: "lead-session", AgentPID: term.fgPID}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = e.Depart(context.Background(), Location{Block: "block:epic-1-2"}, HookInput{}) })
+	t.Cleanup(func() { _ = e.Depart(context.Background(), Location{Block: "block:epic-1-1"}, HookInput{}) })
 	term.mu.Lock()
 	term.label = ""
 	term.mu.Unlock()
-	lead, ok, err := e.agentAt("block:epic-1-2")
+	lead, ok, err := e.agentAt("block:epic-1-1")
 	if err != nil || !ok || lead.Role != architectRole || lead.Parent != "" {
 		t.Fatalf("the lead's record %+v %v %v", lead, ok, err)
 	}
@@ -100,7 +99,7 @@ func TestDesignLead(t *testing.T) {
 	for _, c := range []struct {
 		who  core.Handle
 		lead bool
-	}{{lead.Handle, true}, {"codex-04", false}, {"agy-05", false}, {"pi-06", false}, {"agy-02", false}} {
+	}{{lead.Handle, true}, {"codex-04", false}, {"agy-05", false}, {"pi-06", false}} {
 		rec := recordOf(t, e, c.who)
 		got, err := e.sessionLead(rec)
 		if err != nil || got != c.lead {
@@ -121,39 +120,35 @@ func TestDesignLead(t *testing.T) {
 		if _, err := e.PreviewHandBack(at, "x"); c.lead != (err == nil) {
 			t.Errorf("%s previewing a hand-back: %v", c.who, err)
 		}
-		// The Epic's own narrator reads its grant too (epicSelf).
-		if _, err := e.ReadGrant(at, ""); (c.lead || rec.Role == core.NarratorRole) != (err == nil) {
+		if _, err := e.ReadGrant(at, ""); c.lead != (err == nil) {
 			t.Errorf("%s reading the grant: %v", c.who, err)
 		}
-		if c.who != "agy-02" {
-			if _, err := e.viewReader(ctx, at, ""); c.lead != (err == nil) {
-				t.Errorf("%s reading the view: %v", c.who, err)
-			}
+		if _, err := e.viewReader(ctx, at, ""); c.lead != (err == nil) {
+			t.Errorf("%s reading the view: %v", c.who, err)
 		}
 		if g := e.grantNotice(rec); c.lead != strings.Contains(g, "Grant: "+e.Paths.GrantPath(res.SessionID)) {
 			t.Errorf("%s grant notice %q", c.who, g)
 		}
 	}
 
-	// The narrator's control mail reaches the lead alone.
-	narr, err := e.endpointOf("agy-02")
-	if err != nil {
-		t.Fatal(err)
-	}
-	control := core.Operation{Kind: core.OpControl, ControlRequestID: "req-design-1"}
+	// The Operator's relay reaches the lead alone, under a Hub the Epic is
+	// linked to.
+	hub := core.NewHubKey(fakeServer, "/hub")
+	links := []core.Link{{Hub: hub, Epic: core.SessionKey{Server: fakeServer, SessionID: res.SessionID}}}
+	relay := core.Operation{Kind: core.OpOperatorRelay, ControlRequestID: "hub:1", System: true, Hub: hub}
 	for _, h := range []core.Handle{lead.Handle, "codex-04", "agy-05"} {
 		to, err := e.endpointOf(h)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d := core.CanExchange(narr, to, control, nil); d.Allow != (h == lead.Handle) {
-			t.Errorf("narrator control to %s: %+v", h, d)
+		if d := core.CanExchange(to, to, relay, links); d.Allow != (h == lead.Handle) {
+			t.Errorf("the Operator's relay to %s: %+v", h, d)
 		}
 	}
 
 	// The lead keeps the session's watcher and runs its watchdog; a council
 	// architect does neither.
-	rule, err := e.leadRuleOf(core.SessionKey{Server: fakeServer, SessionID: res.SessionID}, nil)
+	rule, err := e.leadRuleOf(core.SessionKey{Server: fakeServer, SessionID: res.SessionID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,30 +174,34 @@ func TestDesignLead(t *testing.T) {
 	}
 }
 
-// A session whose policy predates lead_role (or that no Epic opened) keeps
-// the rule the adapter used then: its orchestrator leads, and in a pair
-// crew with no orchestrator, live or departed, its implementer; a Hub
-// session is led by nobody.
+// A session whose policy names no lead role (one written before policies
+// had one, or none at all) is led as an Epic of its recorded crew would be:
+// a design crew's architect, any other crew's implementer, nobody without a
+// crew; a Hub session by nobody. A policy the previous adapter wrote, naming
+// lead_role orchestrator, still reads: its orchestrator leads.
 func TestDesignLeadLegacyFallback(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{})
 	now := time.Now()
 	// A policy written before policies had a kind or a lead role.
 	writeFile(t, filepath.Join(e.Paths.SessionDir("session:old"), "policy.json"), `{"session_id":"session:old","unattended":true}`)
-	for session, c := range map[string]string{"session:pair": pairCrew, "session:had-orch": pairCrew} {
+	writeFile(t, filepath.Join(e.Paths.SessionDir("session:orch"), "policy.json"), `{"kind":"epic","session_id":"session:orch","server":"`+fakeServer+`","lead_role":"orchestrator","lead_handle":"claude-40","unattended":true,"created_at":"2026-11-01T00:00:00Z"}`)
+	for session, c := range map[string]string{"session:dev": "dev", "session:design": designCrew} {
 		if err := e.Store.PutSessionCrew(session, store.SessionCrew{Crew: c, ClaimedBy: "claude-01", ClaimedAt: now}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	putHub(t, e, "session:hub", core.HubKey("hub:/x"))
 	put(t, e,
-		seed{Handle: "claude-01", Role: core.OrchestratorRole, SessionID: "session:old", AdoptedAt: now},
-		seed{Handle: "claude-02", Role: core.OrchestratorRole, SessionID: "session:old", Parent: "claude-01", Depth: 1, AdoptedAt: now},
-		seed{Handle: "claude-10", Role: implementerRole, SessionID: "session:pair", AdoptedAt: now},
-		seed{Handle: "claude-20", Role: implementerRole, SessionID: "session:had-orch", AdoptedAt: now},
-		seed{Handle: "claude-21", Role: core.OrchestratorRole, SessionID: "session:had-orch", AdoptedAt: now, DepartedAt: &now},
-		seed{Handle: "claude-30", Role: core.OrchestratorRole, SessionID: "session:hub", AdoptedAt: now},
+		seed{Handle: "claude-01", Role: implementerRole, SessionID: "session:old", AdoptedAt: now},
+		seed{Handle: "claude-10", Role: implementerRole, SessionID: "session:dev", AdoptedAt: now},
+		seed{Handle: "claude-11", Role: implementerRole, SessionID: "session:dev", Parent: "claude-10", Depth: 1, AdoptedAt: now},
+		seed{Handle: "claude-20", Role: architectRole, SessionID: "session:design", AdoptedAt: now},
+		seed{Handle: "claude-21", Role: implementerRole, SessionID: "session:design", AdoptedAt: now},
+		seed{Handle: "claude-30", Role: implementerRole, SessionID: "session:hub", AdoptedAt: now},
+		seed{Handle: "claude-40", Role: "orchestrator", SessionID: "session:orch", AdoptedAt: now},
+		seed{Handle: "claude-41", Role: implementerRole, SessionID: "session:orch", AdoptedAt: now},
 	)
-	for h, want := range map[core.Handle]bool{"claude-01": true, "claude-02": false, "claude-10": true, "claude-20": false, "claude-30": false} {
+	for h, want := range map[core.Handle]bool{"claude-01": false, "claude-10": true, "claude-11": false, "claude-20": true, "claude-21": false, "claude-30": false, "claude-40": true, "claude-41": false} {
 		if got, err := e.sessionLead(recordOf(t, e, h)); err != nil || got != want {
 			t.Errorf("sessionLead(%s) = %v %v, want %v", h, got, err, want)
 		}
@@ -221,14 +220,13 @@ func TestDesignBrief(t *testing.T) {
 			e, term, loc, goal := openEpicWorld(t)
 			dir := filepath.Dir(goal)
 			e.Crews = crew.Load
-			adoptPane(t, e, "block:epic-1-1", "agy-02", core.NarratorRole)
-			adoptPane(t, e, "block:epic-1-2", "claude-03", architectRole)
+			adoptPane(t, e, "block:epic-1-1", "claude-03", architectRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "design it", Dir: dir, Goal: goal, Crew: designCrew, Harness: harness, Asked: "design the cache"}); err != nil {
 				t.Fatal(err)
 			}
-			cmd := term.sessions_[0].panes[1].Command
+			cmd := term.sessions_[0].panes[0].Command
 			brief := cmd[len(cmd)-1]
 			for _, forbidden := range []string{"/goal", "run-goal", "Execute the goal contract"} {
 				if strings.Contains(brief, forbidden) {
@@ -257,7 +255,7 @@ func TestDesignBrief(t *testing.T) {
 		t.Errorf("brief on the user's words: %q", b)
 	}
 	// Every other crew's lead still runs the goal on a claude harness.
-	if b := orchestratorBrief(core.Claude, epicGrant{goal: "/g.md"}, "dev", "/repo"); !strings.HasPrefix(b, "/goal Load skill run-goal") {
+	if b := leadBrief(core.Claude, epicGrant{goal: "/g.md"}, "dev", "/repo"); !strings.HasPrefix(b, "/goal Load skill run-goal") {
 		t.Errorf("a dev lead's brief: %q", b)
 	}
 }

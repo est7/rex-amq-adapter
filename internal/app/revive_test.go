@@ -21,7 +21,7 @@ import (
 // Conversation ids of the revive world's agents, shaped as Pi writes them.
 const (
 	orchSID    = "01a1f23a-0000-7000-8000-00000000000a"
-	narrSID    = "01a1f23a-0000-7000-8000-00000000000b"
+	revSID     = "01a1f23a-0000-7000-8000-00000000000b"
 	workerSID  = "01a1f23a-0000-7000-8000-00000000000c"
 	retiredSID = "01a1f23a-0000-7000-8000-00000000000d"
 	reviveSess = "session:epic"
@@ -30,8 +30,8 @@ const (
 )
 
 // reviveWorld is an Epic (session:epic, linked to the personal agent
-// claude-01 in session:me) right after a Rex restart: its orchestrator
-// (block:o) and narrator (block:n) still hold leases of processes that are
+// claude-01 in session:me) right after a Rex restart: its lead (block:o)
+// and the reviewer it summoned (block:n) still hold leases of processes that are
 // gone, its implementer (block:w) was parked agent_gone, and a reviewer
 // (block:r) was retired before the restart. Every block shows an idle fish
 // prompt. A command typed into a block adopts the Pi conversation it
@@ -66,16 +66,16 @@ func newReviveWorld(t *testing.T) *reviveWorld {
 	t.Cleanup(func() { Diagnostics = old })
 	w := &reviveWorld{t: t, e: e, term: term, dir: workDir(t, e, "app"), diag: &diag,
 		env:  map[string]string{"REX_BLOCK": "block:me", "REX_SERVER": fakeServer},
-		sids: map[string]string{"block:o": orchSID, "block:n": narrSID, "block:w": workerSID, "block:r": retiredSID}}
+		sids: map[string]string{"block:o": orchSID, "block:n": revSID, "block:w": workerSID, "block:r": retiredSID}}
 	long := time.Now().Add(-time.Hour)
 	put(t, e,
 		seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AgentPID: os.Getpid(), AdoptedAt: time.Now()},
-		seed{Handle: "pi-01", Kind: core.Pi, Role: core.OrchestratorRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Unattended: true, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
-		seed{Handle: "pi-02", Kind: core.Pi, Role: core.NarratorRole, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: narrSID, Cwd: w.dir, Unattended: true, AdoptedAt: long},
+		seed{Handle: "pi-01", Kind: core.Pi, Role: implementerRole, BlockID: "block:o", SessionID: reviveSess, WindowID: "window:o", AgentPID: deadPID, AgentSessionID: orchSID, Cwd: w.dir, Unattended: true, Launched: true, Model: "anthropic/claude-opus", Effort: "high", AdoptedAt: long},
+		seed{Handle: "pi-02", Kind: core.Pi, Role: "reviewer", Parent: "pi-01", Depth: 1, BlockID: "block:n", SessionID: reviveSess, WindowID: "window:n", AgentPID: deadPID, AgentSessionID: revSID, Cwd: w.dir, Unattended: true, AdoptedAt: long},
 		parkedFor(seed{Handle: "pi-03", Kind: core.Pi, Role: "implementer", BlockID: "block:w", SessionID: reviveSess, WindowID: "window:w", AgentPID: deadPID, AgentSessionID: workerSID, Cwd: w.dir, Unattended: true, AdoptedAt: long}, "agent_gone"),
 		parkedFor(seed{Handle: "pi-04", Kind: core.Pi, Role: "reviewer", BlockID: "block:r", SessionID: reviveSess, WindowID: "window:r", AgentPID: deadPID, AgentSessionID: retiredSID, Cwd: w.dir, Unattended: true, AdoptedAt: long}, store.DepartRetired),
 	)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: core.OrchestratorRole, LeadHandle: "pi-01", Unattended: true, CreatedAt: long}); err != nil {
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: reviveSess, Server: fakeServer, LeadRole: implementerRole, LeadHandle: "pi-01", Unattended: true, CreatedAt: long}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: reviveSess, Server: fakeServer, Name: "login revamp", Dir: w.dir, PersonalHandle: "claude-01", State: store.EpicOpened, UpdatedAt: long}); err != nil {
@@ -178,12 +178,12 @@ func byHandle(res ReviveResult) map[core.Handle]ReviveAgent {
 	return m
 }
 
-// A revive resumes the lead, the narrator, and the implementer that died
+// A revive resumes the lead, its reviewer, and the implementer that died
 // with the server, each in its own block under the same handle and its
 // latest conversation, and leaves the retired reviewer down. Run again it
 // finds them live and types nothing (already_live), and the same op id
 // replays; the op id for another request is refused.
-func TestReviveResumesLeadNarratorAndWorkerInPlaceAndIsIdempotent(t *testing.T) {
+func TestReviveResumesLeadReviewerAndWorkerInPlaceAndIsIdempotent(t *testing.T) {
 	w := newReviveWorld(t)
 	res, err := w.revive(ReviveRequest{OpID: "me:revive#1", Asked: "把 Epic 恢复起来"})
 	if err != nil {
@@ -209,7 +209,7 @@ func TestReviveResumesLeadNarratorAndWorkerInPlaceAndIsIdempotent(t *testing.T) 
 	if _, ok := got["pi-04"]; ok || recordOf(t, w.e, "pi-04").Live() || len(w.writes("block:r")) != 0 {
 		t.Errorf("the retired reviewer was revived: %+v", got["pi-04"])
 	}
-	if a := got["pi-01"]; a.AgentSessionID != orchSID || a.Kind != core.Pi || a.Role != core.OrchestratorRole || a.Cwd != w.dir {
+	if a := got["pi-01"]; a.AgentSessionID != orchSID || a.Kind != core.Pi || a.Role != implementerRole || a.Cwd != w.dir {
 		t.Errorf("the lead's row: %+v", a)
 	}
 
@@ -659,7 +659,7 @@ func TestReviveFindsATabWhoseReplyWasLost(t *testing.T) {
 	if _, err := w2.revive(ReviveRequest{Timeout: 30 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w2.term.NewWindow(context.Background(), reviveSess, "x", core.PaneLabel("pi-01", core.OrchestratorRole, ""), w2.dir, nil); err != nil {
+	if _, _, err := w2.term.NewWindow(context.Background(), reviveSess, "x", core.PaneLabel("pi-01", implementerRole, ""), w2.dir, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := w2.revive(ReviveRequest{Timeout: 30 * time.Millisecond})

@@ -368,8 +368,8 @@ func TestDecideStartup(t *testing.T) {
 }
 
 func TestDepartureMailGoesToTheOrchestratorOrItsReportingPeer(t *testing.T) {
-	orch := Peer{Handle: "claude-02", Kind: Claude, Role: OrchestratorRole, Lead: true}
-	goal2 := Peer{Handle: "codex-02", Kind: Codex, Role: OrchestratorRole, Lead: true}
+	orch := Peer{Handle: "claude-02", Kind: Claude, Role: "implementer", Lead: true}
+	goal2 := Peer{Handle: "codex-02", Kind: Codex, Role: "implementer", Lead: true}
 	pi := Peer{Handle: "pi-01", Kind: Pi}
 	agy := Peer{Handle: "agy-01", Kind: Agy}
 	claude := Peer{Handle: "claude-01", Kind: Claude}
@@ -538,33 +538,30 @@ func TestAPaneThatShowsSomethingElse(t *testing.T) {
 	}
 }
 
-func TestOrchestratorNoticeNamesEveryOrchestratorAndAFallback(t *testing.T) {
-	if OrchestratorNotice([]Peer{{Handle: "codex-01", Role: "reviewer"}}) != "" {
-		t.Fatal("a session without an orchestrator got its notice")
+// The lead notice names the Epic's lead, whatever its role, and sends what
+// would go to the human there; a session without a lead gets none.
+func TestLeadNoticeNamesTheLead(t *testing.T) {
+	if LeadNotice([]Peer{{Handle: "codex-01", Role: "reviewer"}, {Handle: "agy-02", Role: "implementer"}}) != "" {
+		t.Fatal("a session without a lead got its notice")
 	}
-	one := OrchestratorNotice([]Peer{{Handle: "codex-01", Role: "reviewer"}, {Handle: "agy-02", Role: OrchestratorRole}})
-	if !strings.Contains(one, "send it to agy-02 instead") || !strings.Contains(one, "overrides those texts") {
-		t.Fatalf("one orchestrator: %q", one)
-	}
-	for _, want := range []string{"the orchestrator's to say", "nobody approves it or works around it", "report chain"} {
-		if !strings.Contains(one, want) {
-			t.Errorf("the notice lacks %q: %q", want, one)
+	for _, role := range []string{"implementer", "architect"} {
+		n := LeadNotice([]Peer{{Handle: "codex-01", Role: "reviewer"}, {Handle: "agy-02", Role: role, Lead: true}})
+		for _, want := range []string{"Your Epic's lead, agy-02,", "send it to agy-02 instead", "overrides those texts", "the lead's to say", "nobody approves it or works around it"} {
+			if !strings.Contains(n, want) {
+				t.Errorf("%s lead: the notice lacks %q: %q", role, want, n)
+			}
 		}
-	}
-	two := OrchestratorNotice([]Peer{{Handle: "agy-02", Role: OrchestratorRole}, {Handle: "claude-03", Role: OrchestratorRole}})
-	if !strings.Contains(two, "one of agy-02, claude-03; if neither did, agy-02") {
-		t.Fatalf("two orchestrators: %q", two)
 	}
 }
 
 // startParts is a start notice's fixed parts as a hook composes them: the
 // identity and mail line with five mates and unread mail, the task line,
-// and the orchestrator's routing line.
+// and the lead's routing line.
 func startParts(role string) (head, tail string) {
-	mates := []Peer{{Handle: "claude-01", Kind: Claude, Role: OrchestratorRole}, {Handle: "codex-03", Kind: Codex, Role: "implementer"}, {Handle: "codex-04", Kind: Codex, Role: "qa"}, {Handle: "claude-05", Kind: Claude, Role: "writer"}, {Handle: "claude-06", Kind: Claude, Role: "architect"}}
+	mates := []Peer{{Handle: "claude-01", Kind: Claude, Role: "implementer", Lead: true}, {Handle: "codex-03", Kind: Codex, Role: "implementer"}, {Handle: "codex-04", Kind: Codex, Role: "qa"}, {Handle: "claude-05", Kind: Claude, Role: "writer"}, {Handle: "claude-06", Kind: Claude, Role: "architect"}}
 	bin := "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
 	head = SessionNotice("codex-02", role, bin, 1) + " " + MatesNotice(mates) + "\n" + TaskNotice("codex-02", role, bin+" agent title", "review guidance")
-	return head, OrchestratorNotice(mates)
+	return head, LeadNotice(mates)
 }
 
 // Claude Code replaces a hook's context longer than ContextCap with a file

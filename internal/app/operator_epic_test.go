@@ -27,8 +27,7 @@ var theUser = Operator{}
 func TestTheUserOpensAnEpicLinkedToAHub(t *testing.T) {
 	e, _, _, goal := openEpicWorld(t)
 	hub := physical(t, t.TempDir())
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res, err := e.OpenEpicFor(ctx, theUser, EpicRequest{Name: "login", Dir: filepath.Dir(goal), Goal: goal, Asked: "run it", Hub: hub, OpID: "me:board:1#open"})
@@ -64,8 +63,7 @@ func TestTheUserOpensAnEpicLinkedToAHub(t *testing.T) {
 
 func TestTheUserOpensAnEpicUnlinkedWithNoHub(t *testing.T) {
 	e, _, _, goal := openEpicWorld(t)
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res, err := e.OpenEpicFor(ctx, Operator{Harness: core.Claude}, EpicRequest{Name: "login", Dir: filepath.Dir(goal), Asked: "run it"})
@@ -218,8 +216,7 @@ func TestLegacyOpHashesReplayAndAreRewritten(t *testing.T) {
 	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:me", Server: fakeServer, HubKey: core.NewHubKey(fakeServer, physical(t, t.TempDir()))}); err != nil {
 		t.Fatal(err)
 	}
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req := EpicRequest{Name: "login", Dir: filepath.Dir(goal), Goal: goal, Asked: "run it", OpID: "legacy-open"}
@@ -297,8 +294,7 @@ func TestTheUsersCloseReplayHonoursDryRunAndHub(t *testing.T) {
 func TestOpenEpicRetryStaysOnItsServer(t *testing.T) {
 	e, term, _, goal := openEpicWorld(t)
 	hub := physical(t, t.TempDir())
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req := EpicRequest{Name: "login", Dir: filepath.Dir(goal), Asked: "run it", Hub: hub, OpID: "srv-1"}

@@ -41,10 +41,9 @@ const HubInboxMaxLine = 2 << 20
 
 // Kinds of inbox entry.
 const (
-	InboxHandBack = "handback" // a lead handed back (its seq and digest)
-	InboxNarrator = "narrator" // a narrator's mail to its Hub's personal agent
-	InboxOperator = "operator" // the Operator's message to a narrator
-	InboxReply    = "reply"    // a personal agent's reply to a narrator
+	InboxHandBack  = "handback"  // a lead handed back (its seq and digest)
+	InboxOperator  = "operator"  // the Operator's message to an Epic's lead
+	InboxAttention = "attention" // a wait on the user, or the lead's departure
 )
 
 // DeliveryState is what became of an inbox entry kept before its amq
@@ -87,10 +86,6 @@ type HubInboxEntry struct {
 	InReplyTo int64       `json:"in_reply_to,omitempty"`
 	By        core.Handle `json:"by"`
 	DedupeKey string      `json:"dedupe_key"`
-	// RequestHash is the sha256 digest of the immutable normalized request
-	// that created an --op-id narrator entry, separate from amq-assigned
-	// Thread or dynamically selected live recipients; "" when unset.
-	RequestHash string `json:"request_hash,omitempty"`
 	// Delivery is the immutable durable correlation token of an entry kept
 	// before its amq delivery; "" for none. Separate from DeliveryState and
 	// never cleared on read.

@@ -234,7 +234,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		}
 	}
 	peers, byHandle, crewLead := e.sessionPeersForError(rec)
-	to, why, found := core.ErrorRecipient(peerOf(rec), peers, crewLead, code, func(h core.Handle) bool {
+	to, why, found := core.ErrorRecipient(e.leadPeer(rec), peers, crewLead, code, func(h core.Handle) bool {
 		cand, ok := byHandle[h]
 		return ok && e.flagged(cand)
 	})
@@ -268,6 +268,10 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 	if err != nil {
 		return nil, nil, ""
 	}
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
+	if err != nil {
+		return nil, nil, ""
+	}
 	byHandle := make(map[core.Handle]agent, len(recs))
 	var peers []core.Peer
 	for _, r := range recs {
@@ -275,7 +279,7 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 			continue
 		}
 		byHandle[r.Handle] = r
-		peers = append(peers, peerOf(r))
+		peers = append(peers, leadPeerOf(r, rule))
 	}
 	crewLead := ""
 	if name := e.sessionCrew(rec.SessionID, rec.Role); name != "" && e.Crews != nil {

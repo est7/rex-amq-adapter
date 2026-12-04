@@ -101,8 +101,8 @@ func hubReply(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return hubMessage(c, in, app.HubSendRequest{ReplyTo: seq})
 }
 
-// hubMessage sends the Operator's message to an Epic's narrator
-// (app.SendToNarrator).
+// hubMessage sends the Operator's message to an Epic's lead
+// (app.SendToLead).
 func hubMessage(c *cli.Ctx, in cli.Input, r app.HubSendRequest) (cli.Result, error) {
 	body, err := cli.ReadBody(in.Str("body"), c.Stdin)
 	if err != nil {
@@ -116,7 +116,7 @@ func hubMessage(c *cli.Ctx, in cli.Input, r app.HubSendRequest) (cli.Result, err
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
 	r.Hub, r.Body, r.OpID, r.DryRun = in.Str("hub"), body, in.Str("op-id"), in.DryRun()
-	res, err := env.SendToNarrator(ctx, c.Getenv, r)
+	res, err := env.SendToLead(ctx, c.Getenv, r)
 	if err != nil {
 		return cli.Result{}, err
 	}

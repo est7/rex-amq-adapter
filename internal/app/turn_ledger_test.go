@@ -138,12 +138,13 @@ func frozenAgyWorld(t *testing.T, submit bool) (Env, *frozenAgyTerm, agent, Sess
 		Notify:         func(string, string) {},
 	}
 	orchRec := seed{
-		Handle: "orch-01", Kind: core.Claude, Role: core.OrchestratorRole,
+		Handle: "orch-01", Kind: core.Claude, Role: implementerRole,
 		Server: "unix:///fake.sock", BlockID: "block:g", SessionID: "session:s", WindowID: "window:1",
 		AgentPID: os.Getpid(), AgentSessionID: "sid-g",
 		AdoptedAt: *now, FirstAdoptedAt: *now,
 	}
 	plant(t, e, orchRec)
+	putLead(t, e, "session:s", "orch-01")
 	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "orch-01"); err != nil {
 		t.Fatal(err)
 	}

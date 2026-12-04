@@ -123,19 +123,18 @@ func TestResolveOperatorAllowlist(t *testing.T) {
 	}
 }
 
-// The guard's self admission is an Epic's own lead or narrator, and nobody
-// else: a worker of the same Epic stays refused.
-func TestOperatorGateAdmitsTheEpicsOwnLeadAndNarrator(t *testing.T) {
+// The guard's self admission is an Epic's own lead, and nobody else: a
+// worker of the same Epic stays refused.
+func TestOperatorGateAdmitsTheEpicsOwnLead(t *testing.T) {
 	e := operatorWorld(t)
 	put(t, e,
-		seed{Handle: "claude-02", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:lead", SessionID: "session:epic", AgentPID: 702},
-		seed{Handle: "claude-03", Kind: core.Claude, Role: core.NarratorRole, BlockID: "block:narrator", SessionID: "session:epic", AgentPID: 703},
+		seed{Handle: "claude-02", Kind: core.Claude, Role: implementerRole, BlockID: "block:lead", SessionID: "session:epic", AgentPID: 702},
 		seed{Handle: "codex-04", Kind: core.Codex, Role: "implementer", BlockID: "block:worker", SessionID: "session:epic", AgentPID: 704},
 	)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:epic", Server: fakeServer, LeadRole: core.OrchestratorRole, LeadHandle: "claude-02"}); err != nil {
+	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:epic", Server: fakeServer, LeadRole: implementerRole, LeadHandle: "claude-02"}); err != nil {
 		t.Fatal(err)
 	}
-	for block, admitted := range map[string]bool{"block:lead": true, "block:narrator": true, "block:worker": false} {
+	for block, admitted := range map[string]bool{"block:lead": true, "block:worker": false} {
 		getenv := func(k string) string { return map[string]string{"REX_BLOCK": block}[k] }
 		if err := e.OperatorGate(getenv, false); operatorReason(err) != GuardOperatorOnly {
 			t.Errorf("%s as the Operator: %v", block, err)
