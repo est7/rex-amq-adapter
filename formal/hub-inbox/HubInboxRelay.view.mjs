@@ -1,4 +1,4 @@
-export const title = "Hub inbox write and --op-id crash recovery";
+export const title = "Operator relay to the lead: --op-id crash recovery";
 
 const totalInFlight = (v) => (v.amqInFlight?.t1 ?? 0) + (v.amqInFlight?.t2 ?? 0);
 const totalInbox = (v) => (v.amqInbox?.t1 ?? 0) + (v.amqInbox?.t2 ?? 0);
@@ -23,10 +23,7 @@ export const state = (v) => {
   const inflight = totalInFlight(v);
   const delivered = totalInbox(v);
 
-  if (v.everSettledHubOnly && inflight + delivered > 0) {
-    return "Bug: Hub-only sent to AMQ";
-  }
-  if (inflight + delivered > 1 || (v.amqOutbox ?? 0) > 1) {
+  if (inflight + delivered > 1) {
     return "Bug: duplicate AMQ delivery";
   }
   if (isMissingAttemptMarker(v)) {
@@ -55,7 +52,7 @@ export const state = (v) => {
     }
     return "Kept, delivery pending";
   }
-  if (v.callerPc === "ready_hub_only" || v.callerPc === "ready_to_attempt") {
+  if (v.callerPc === "ready_to_attempt") {
     return "Kept, delivery pending";
   }
   if (v.callerPc === "attempt_marked") {
@@ -71,12 +68,10 @@ export const state = (v) => {
     return "AMQ delivered, recording sidecar";
   }
   if (v.sidecarCorrupt) {
-    if (v.sidecar === "hub_only") return "Hub-only (corrupt sidecar)";
     if (v.sidecar === "delivered") return "Delivered (corrupt sidecar)";
     if (inflight > 0) return "Orphan AMQ running (corrupt sidecar)";
     return "Attempted (corrupt sidecar)";
   }
-  if (v.sidecar === "hub_only") return "Settled Hub-only";
   if (v.sidecar === "delivered") return "Settled delivered";
   if (v.sidecar === "attempted") {
     if (inflight > 0) return "Attempted (orphan AMQ running)";
@@ -90,16 +85,14 @@ export const group = (v) => {
   const inflight = totalInFlight(v);
   const delivered = totalInbox(v);
   if (
-    (v.everSettledHubOnly && inflight + delivered > 0) ||
     inflight + delivered > 1 ||
-    (v.amqOutbox ?? 0) > 1 ||
     isUnauthorizedAutoResend(v) ||
     isMissingAttemptMarker(v)
   ) {
     return "Violation";
   }
   if (v.inboxEntry === "none") return "Initial";
-  if (v.sidecar === "delivered" || v.sidecar === "hub_only") {
+  if (v.sidecar === "delivered") {
     return v.sidecarCorrupt ? "Fault" : "Settled";
   }
   if (v.sidecarCorrupt) return "Fault";
@@ -119,14 +112,9 @@ export const step = (action, from, to) => {
     case "AppendTornCrash":
       return "writer crashes mid-line";
     case "AppendFirstLive":
-    case "AppendFirstHubOnly":
       return "keep in Hub inbox";
     case "RetryConflictRefused":
       return "refuse conflicting op-id reuse";
-    case "NoteNarratorHubOnly":
-      return "record Hub-only sidecar";
-    case "NoteNarratorHubOnlySidecarFail":
-      return "Hub-only sidecar write fails";
     case "NoteAttemptMark":
       return "record attempt marker";
     case "NoteAttemptFail":
@@ -178,8 +166,6 @@ export const step = (action, from, to) => {
       return "retry refuses unreadable sidecar";
     case "RetryAllowPendingLive":
       return "retry proceeds to AMQ send";
-    case "RetryAllowPendingHubOnly":
-      return "retry settles Hub-only";
     case "Done":
       return "quiescent";
     default:

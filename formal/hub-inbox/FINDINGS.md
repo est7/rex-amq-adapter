@@ -1,5 +1,19 @@
 # Formal Verification Findings: Hub Inbox, Relay & Personal Failover
 
+## Current status
+
+The narrator was retired: the Epic's lead runs it, the Operator's `hub send` /
+`hub reply` relay goes straight to the lead (`SendToLead`), and the Hub inbox
+keeps hand-backs and attention rows without an op id or a delivery sidecar.
+With it went narrator-to-personal mail, its Hub-only settlement, and personal
+failover redelivery, so `PersonalFailover.tla` and the narrator configurations
+of `HubInboxRelay.tla` were removed. `HubInboxRelay.tla` now models the
+Operator relay alone, in two configurations (`HubInboxRelay.cfg`, intact
+sidecars; `HubInboxRelaySidecarFault.cfg`, unreadable sidecars), and both pass.
+F2b below still holds for that relay; F1 and F2a describe retired code and
+stay as history.
+
+
 Last verified against product commit `7f1a99d94224f9fbe102ed1ece5491334226d271` (originally discovered on `f7382c1505acc9a7f3ee5de73959371fe91d3a10`).
 
 All three findings discovered on `f7382c15` (F1, F2a, F2b) have been fixed in Go with `-race` regression tests, and both TLA+ models (`HubInboxRelay.tla` and `PersonalFailover.tla`) have been synced 1-to-1 to the fixed code without weakening any safety or liveness property. All five TLC configurations in `./formal/hub-inbox/check.sh` now pass cleanly.

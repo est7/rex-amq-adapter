@@ -26,7 +26,7 @@ This project-local verification skill pairs two complementary checks:
 - **Model files**:
   - `formal/doorbell-confirm/DoorbellConfirm.tla`
   - `formal/doorbell-confirm/DoorbellConfirm.cfg` (full in-adapter verification across `Roles = {"worker", "stealth"}`, `Profiles = {"agy", "codex"}`, `OSCModes = {"normal", "frozen_working", "absent"}`, `AllowPaneTitle = TRUE`, `AllowDrain = TRUE`, `AllowUserEditDuringErase = FALSE`)
-  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `narrator`/`personal`/`consultant` frozen-OSC verification)
+  - `formal/doorbell-confirm/DoorbellConfirmStealth.cfg` (dedicated Stealth/unsupervised-role `personal`/`consultant` frozen-OSC verification)
   - `formal/doorbell-confirm/DoorbellConfirmChart.cfg` (compact frozen-OSC `agy` slice under the 500-state chart budget)
   - `formal/doorbell-confirm/DoorbellConfirmUnfencedErase.cfg` (explicit external Rex-server RPC gap config with `AllowUserEditDuringErase = TRUE`; intentionally exposes the residual `CaptureVT -> SendKeys("ctrl+u")` IPC boundary)
   - `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (plain-English view labels for statechart rendering)
@@ -199,7 +199,7 @@ When a check fails, do **not** weaken the property to make it pass:
     `codex` exercises `OSCWorkingIsTurn = true`, which also represents `claude` and `pi`'s OSC rule).
   - `OSCModes = {"normal", "frozen_working", "absent"}`.
   - `Roles = {"worker", "stealth"}` in `DoorbellConfirm.cfg` (verifies both supervised non-stealth
-    Epic peers and Stealth/unsupervised roles `narrator` / `personal` / `consultant`).
+    Epic peers and Stealth/unsupervised roles `personal` / `consultant`).
   - `AllowUserEditDuringErase = FALSE` in `DoorbellConfirm.cfg`, `DoorbellConfirmStealth.cfg`, and
     `DoorbellConfirmChart.cfg` (still allows user typing in `pre_erase_timeout` between `confirm`'s
     timeout capture and `eraseIfOurs`'s pre-erase capture; assumes user quiescence only across the

@@ -1,5 +1,10 @@
 # Findings: Adopt, Lease, and Quarantine Fencing
 
+Note: the narrator and its `OpControl` were retired after this finding. The
+model now names the same fence through the Operator's `OpOperatorRelay` to the
+Epic's lead (`OperatorRelay`, role `"lead"`); the race and its fix below are
+unchanged.
+
 Sync commit verified: `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` (`fix/s4-epic-lifecycle-and-link`, unchanged on quarantine/adopt/summon surface since `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec`).
 
 ## Finding 1: `quarantineFenced` re-judges with a stale pre-lock `reader` endpoint after an in-place role, lead, or Hub transition

@@ -107,7 +107,7 @@ VARIABLES
     \* ---------------------------------------------------------------------
     rexSessions,     \* SUBSET Sessions currently alive in Rex
     everAllocated,   \* SUBSET Sessions ever allocated in Rex (deterministic fresh pick)
-    sessionIsEpic,   \* [Sessions -> BOOLEAN] (holds 1 narrator + 1 lead)
+    sessionIsEpic,   \* [Sessions -> BOOLEAN] (holds the Epic's lead)
 
     \* ---------------------------------------------------------------------
     \* Persistent Store state on disk

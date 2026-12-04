@@ -94,15 +94,12 @@ run_tlc() {
 
 failures=0
 
-run_tlc "hub-inbox-narrator-intact" "HubInboxRelay.tla" "HubInboxRelay.cfg" || failures=$((failures + 1))
-run_tlc "hub-inbox-operator-intact" "HubInboxRelay.tla" "HubInboxRelayOperator.cfg" || failures=$((failures + 1))
-run_tlc "hub-inbox-narrator-sidecar-fault" "HubInboxRelay.tla" "HubInboxRelaySidecarFault.cfg" || failures=$((failures + 1))
-run_tlc "hub-inbox-operator-sidecar-fault" "HubInboxRelay.tla" "HubInboxRelayOperatorSidecarFault.cfg" || failures=$((failures + 1))
-run_tlc "personal-failover" "PersonalFailover.tla" "PersonalFailover.cfg" || failures=$((failures + 1))
+run_tlc "hub-inbox-operator-intact" "HubInboxRelay.tla" "HubInboxRelay.cfg" || failures=$((failures + 1))
+run_tlc "hub-inbox-operator-sidecar-fault" "HubInboxRelay.tla" "HubInboxRelaySidecarFault.cfg" || failures=$((failures + 1))
 
 if [[ $failures -ne 0 ]]; then
   echo "hub-inbox formal check FAILED: ${failures} configuration(s) violated properties (see formal/hub-inbox/FINDINGS.md)." >&2
   exit 1
 fi
 
-echo "hub-inbox formal check PASSED: all 5 configurations verified cleanly."
+echo "hub-inbox formal check PASSED: all 2 configurations verified cleanly."
