@@ -148,3 +148,14 @@ type HubRefusal struct {
 
 func (r *HubRefusal) Error() string { return ErrHubRefused.Error() + ": " + r.Reason }
 func (r *HubRefusal) Unwrap() error { return ErrHubRefused }
+
+// refusedHub reports err's admission refusal and logs it: the refused pane's
+// hooks run with no identity, and hooks.log is where the user finds why.
+func refusedHub(err error) (*HubRefusal, bool) {
+	var hr *HubRefusal
+	if !errors.As(err, &hr) {
+		return nil, false
+	}
+	fmt.Fprintf(Diagnostics, "%v\n", hr)
+	return hr, true
+}

@@ -4,6 +4,7 @@ export const state = (v) => {
   if (v.badRelease) return "Bug: bad release (I4)";
   if (v.stoleLiveInc) return "Bug: stole live incumbent";
   if (v.staleEvict) return "Bug: stale probe evicted occupant";
+  if (v.reapedLiveGhost) return "Bug: ghost reap evicted live agent";
   if (v.supersededLabelStart) return "Bug: superseded reconcile started label write";
   if (v.supersededFinish) return "Bug: superseded reconcile finished adoption";
   if (v.staleFinish) return "Bug: finished after move";
@@ -30,6 +31,7 @@ export const group = (v) => {
     v.badRelease ||
     v.stoleLiveInc ||
     v.staleEvict ||
+    v.reapedLiveGhost ||
     v.supersededLabelStart ||
     v.supersededFinish ||
     v.staleFinish

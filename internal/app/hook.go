@@ -190,8 +190,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		// identity, and why.
 		return Reply{Notice: dup.Error()}, nil
 	}
-	var hr *HubRefusal
-	if errors.As(err, &hr) {
+	if hr, ok := refusedHub(err); ok {
 		// Refused admission (C25): no identity, and the agent hears why.
 		return Reply{Notice: hr.Notice}, nil
 	}
@@ -251,19 +250,19 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		case !hasMailbox && errors.Is(err, ErrStartedInPane):
 			return Reply{}, nil
 		case !hasMailbox && errors.Is(err, ErrHubRefused):
-			// Refused admission (C25): told why at each prompt it submits.
-			var hr *HubRefusal
-			if hook == EventPrompt && errors.As(err, &hr) {
+			// Refused admission (C25): logged to hooks.log, and told why at
+			// each prompt or Antigravity turn start.
+			if hr, ok := refusedHub(err); ok && refusalSurfaced(hook, in) {
 				return Reply{Notice: hr.Notice}, nil
 			}
 			return Reply{}, nil
 		case errors.As(err, new(*DuplicateSessionError)):
 			// A refused process is not the record's agent, whatever the
 			// record's fit: it reads none of its mail. It hears why at each
-			// prompt it submits; any other hook says nothing (a Stop that
-			// spoke would keep the turn going).
+			// prompt or Antigravity turn start; any other hook says nothing
+			// (a Stop that spoke would keep the turn going).
 			dup, _ := refusedDuplicate(err)
-			if hook == EventPrompt {
+			if refusalSurfaced(hook, in) {
 				return Reply{Notice: dup.Error()}, nil
 			}
 			return Reply{}, nil
@@ -309,6 +308,18 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		e.recordTurn(ctx, rec, core.TurnIdle, in, false)
 	}
 	return r, err
+}
+
+// refusalSurfaced reports whether hook is a turn-start point where an adoption
+// refusal (HubRefusal, DuplicateSessionError) should be returned as a Notice:
+// UserPromptSubmit, or Antigravity's PreInvocation at turn start
+// (invocationNum == 0, or omitted on older payloads). Mid-turn model calls
+// (invocationNum > 0), PostToolUse, and Stop stay silent.
+func refusalSurfaced(hook string, in HookInput) bool {
+	if hook == EventPrompt {
+		return true
+	}
+	return hook == EventPreInvocation && (in.InvocationNum == nil || *in.InvocationNum == 0)
 }
 
 // recordTurnIdleAt writes Phase=idle for the pane's live agent when the hook

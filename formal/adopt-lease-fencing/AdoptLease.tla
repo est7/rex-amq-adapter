@@ -66,12 +66,13 @@ VARIABLES
     badRelease,           \* Ghost: TRUE if stale-epoch ReleaseLease or mismatched releaseBound succeeded
     stoleLiveInc,         \* Ghost: TRUE if Commit stole a live provably-alive incumbent in another block
     staleEvict,           \* Ghost: TRUE if Commit evicted a newer occupant not matching probe
+    reapedLiveGhost,      \* Ghost: TRUE if Commit reaped a ghost lease whose process was still alive
     supersededLabelStart, \* Ghost: TRUE if labelPane started RenameBlock when !sameBinding at adopt.go:564
     supersededFinish,     \* Ghost: TRUE if finishAdoption completed when !sameBinding at adopt.go:622
     staleFinish           \* Ghost: TRUE if finishAdoption completed after Place/Fence moved
 
 vars == <<identities, leases, procAlive, blockSess, paneLock, paneLabel, adopter, departSnap,
-          departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+          departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
           supersededLabelStart, supersededFinish, staleFinish>>
 
 -----------------------------------------------------------------------------
@@ -176,6 +177,7 @@ InitAdopter(a) ==
      probedOcc  |-> NoSnap,
      holderSnap |-> NoSnap,
      holderGone |-> FALSE,
+     ghostSnap  |-> NoSnap,
      committed  |-> NoSnap,
      attempts   |-> 0]
 
@@ -194,6 +196,7 @@ Init ==
     /\ badRelease           = FALSE
     /\ stoleLiveInc         = FALSE
     /\ staleEvict           = FALSE
+    /\ reapedLiveGhost      = FALSE
     /\ supersededLabelStart = FALSE
     /\ supersededFinish     = FALSE
     /\ staleFinish          = FALSE
@@ -202,7 +205,7 @@ Init ==
 TermAdopter(a, terminalPC) ==
     [adopter[a] EXCEPT !.pc = terminalPC, !.probedOcc = NoSnap,
                        !.holderSnap = NoSnap, !.holderGone = FALSE,
-                       !.committed = NoSnap, !.attempts = 0]
+                       !.ghostSnap = NoSnap, !.committed = NoSnap, !.attempts = 0]
 
 -----------------------------------------------------------------------------
 (* Phase 1: Start & Probe (adopt.go:134 probeAdoption, NO lock)            *)
@@ -212,12 +215,12 @@ StartAdopt(a, blk, conv) ==
     /\ adopter[a].pc = "idle"
     /\ procAlive[adopter[a].proc]
     /\ (a = "a1" => blk = "b1" /\ conv = "c1")
-    /\ (a = "a2" => (blk = "b1" /\ conv = "c2") \/ (blk = "b2" /\ conv = "c1"))
+    /\ (a = "a2" => (blk = "b1" /\ conv = "c2") \/ (blk = "b2" /\ conv = "c1") \/ (blk = "b2" /\ conv = "c2"))
     /\ adopter' = [adopter EXCEPT ![a] =
           [@ EXCEPT !.pc = "probing", !.block = blk, !.conv = conv,
                     !.sess = blockSess[blk], !.attempts = 1]]
     /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
 \* Same process p1 switches conversation in b1 (/clear: c1 -> c2), keeping its epoch
@@ -232,28 +235,36 @@ StartClear ==
           [@ EXCEPT !.pc = "probing", !.block = "b1", !.conv = "c2",
                     !.sess = blockSess["b1"], !.attempts = 1]]
     /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
-\* probeAdoption (adopt.go:134-228): reads agents, occupant in block, and
-\* holderGone verdict when heldElsewhere (all without LockLifecycle).
+\* probeAdoption (adopt.go:134-228): reads agents, occupant in block,
+\* holderGone verdict when heldElsewhere, and any provably dead ghost lease
+\* in the target session (all without LockLifecycle).
 ProbeAdoption(a) ==
     /\ adopter[a].pc = "probing"
-    /\ LET blk  == adopter[a].block
-           p    == adopter[a].proc
-           conv == adopter[a].conv
-           occH == LiveIn(blk)
-           occS == IF occH # NONE THEN SnapOf(occH) ELSE NoSnap
-           ownH == ResolveIdentity(blk, p, conv)
-           held == HeldElsewhere(ownH, p)
-           hSnap == IF held THEN SnapOf(ownH) ELSE NoSnap
-           hGone == IF held THEN ~procAlive[leases[ownH].proc] ELSE FALSE
+    /\ LET blk    == adopter[a].block
+           p      == adopter[a].proc
+           conv   == adopter[a].conv
+           occH   == LiveIn(blk)
+           occS   == IF occH # NONE THEN SnapOf(occH) ELSE NoSnap
+           ownH   == ResolveIdentity(blk, p, conv)
+           held   == HeldElsewhere(ownH, p)
+           hSnap  == IF held THEN SnapOf(ownH) ELSE NoSnap
+           hGone  == IF held THEN ~procAlive[leases[ownH].proc] ELSE FALSE
            curSess == blockSess[blk]
+           ghostH == IF \E h \in Handles :
+                           h # ownH /\ leases[h].live /\ leases[h].sess = curSess /\ ~procAlive[leases[h].proc]
+                     THEN CHOOSE h \in Handles :
+                           h # ownH /\ leases[h].live /\ leases[h].sess = curSess /\ ~procAlive[leases[h].proc]
+                     ELSE NONE
+           gSnap  == IF ghostH # NONE THEN SnapOf(ghostH) ELSE NoSnap
        IN adopter' = [adopter EXCEPT ![a] =
              [@ EXCEPT !.pc = "probed", !.sess = curSess,
-                       !.probedOcc = occS, !.holderSnap = hSnap, !.holderGone = hGone]]
+                       !.probedOcc = occS, !.holderSnap = hSnap, !.holderGone = hGone,
+                       !.ghostSnap = gSnap]]
     /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
 -----------------------------------------------------------------------------
@@ -279,21 +290,25 @@ CommitAdoption(a) ==
            incStale == held /\ (~hSnap.present \/ ~SamePlacement(ownH, hSnap))
            \* adopt.go:288 incumbent still alive -> DuplicateSessionError
            incAlive == held /\ ~incStale /\ ~adopter[a].holderGone
+           gSnap  == adopter[a].ghostSnap
+           gH     == gSnap.handle
+           \* adopt.go admitWithGhostReap: probed ghost still live but placement changed -> errStaleProbe
+           ghostStale == gSnap.present /\ gH # ownH /\ leases[gH].live /\ ~SamePlacement(gH, gSnap)
        IN
-       IF occStale \/ incStale THEN
+       IF occStale \/ incStale \/ ghostStale THEN
           /\ IF adopter[a].attempts < MaxAttempts
              THEN adopter' = [adopter EXCEPT ![a] =
                     [@ EXCEPT !.pc = "probing", !.probedOcc = NoSnap,
                               !.holderSnap = NoSnap, !.holderGone = FALSE,
-                              !.committed = NoSnap, !.attempts = @ + 1]]
+                              !.ghostSnap = NoSnap, !.committed = NoSnap, !.attempts = @ + 1]]
              ELSE adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "failed")]
           /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish>>
        ELSE IF incAlive THEN
           /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "refused")]
           /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish>>
        ELSE
           LET targetH == IF ownH # NONE THEN ownH ELSE FreeHandle
@@ -324,7 +339,9 @@ CommitAdoption(a) ==
                               epoch    |-> ep,
                               adopting |-> adoptingFlag,
                               labelOK  |-> FALSE]
-                 repH == IF occH # NONE /\ occH # targetH THEN occH ELSE NONE
+                 reapH == IF gSnap.present /\ gH # targetH /\ leases[gH].live /\ SamePlacement(gH, gSnap)
+                          THEN gH ELSE NONE
+                 repH == IF occH # NONE /\ occH # targetH /\ occH # reapH THEN occH ELSE NONE
                  commitSnap == [present   |-> TRUE,
                                 handle    |-> targetH,
                                 block     |-> blk,
@@ -337,18 +354,19 @@ CommitAdoption(a) ==
              IN
              /\ identities' = [h \in Handles |->
                     IF h = targetH THEN newId
-                    ELSE IF h = repH THEN [identities[h] EXCEPT !.lastEpoch = leases[h].epoch]
+                    ELSE IF h = reapH \/ h = repH THEN [identities[h] EXCEPT !.lastEpoch = leases[h].epoch]
                     ELSE identities[h]]
              /\ leases' = [h \in Handles |->
                     IF h = targetH THEN newLease
-                    ELSE IF h = repH THEN EmptyLease
+                    ELSE IF h = reapH \/ h = repH THEN EmptyLease
                     ELSE leases[h]]
              /\ adopter' = [adopter EXCEPT ![a] =
                     [@ EXCEPT !.pc = "reconcile_label", !.probedOcc = NoSnap,
                               !.holderSnap = NoSnap, !.holderGone = FALSE,
-                              !.committed = commitSnap]]
+                              !.ghostSnap = NoSnap, !.committed = commitSnap]]
              /\ stoleLiveInc' = (stoleLiveInc \/ (held /\ procAlive[leases[ownH].proc]))
              /\ staleEvict' = (staleEvict \/ (repH # NONE /\ (~pOcc.present \/ ~SamePlacement(repH, pOcc))))
+             /\ reapedLiveGhost' = (reapedLiveGhost \/ (reapH # NONE /\ procAlive[leases[reapH].proc]))
              /\ UNCHANGED <<procAlive, blockSess, paneLock, paneLabel, departSnap, departsDone, movesDone,
                             badRelease, supersededLabelStart, supersededFinish, staleFinish>>
 
@@ -368,14 +386,14 @@ ReconcileLabelStart(a) ==
        /\ IF ~SameBinding(h, c) THEN
              /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "superseded")]
              /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                             supersededLabelStart, supersededFinish, staleFinish>>
           ELSE
              /\ paneLock' = [paneLock EXCEPT ![c.block] = a]
              /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_label_rpc"]]
              /\ supersededLabelStart' = (supersededLabelStart \/ ~SameBinding(h, c))
              /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLabel, departSnap,
-                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                            departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                             supersededFinish, staleFinish>>
 
 \* labelPane step 2a (adopt.go:567): RenameBlock RPC succeeds (LabelErr == nil)
@@ -396,7 +414,7 @@ ReconcileLabelDone(a) ==
        /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
        /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
        /\ UNCHANGED <<identities, procAlive, blockSess, departSnap,
-                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                       supersededLabelStart, supersededFinish, staleFinish>>
 
 \* labelPane step 2b (adopt.go:31-33,494,552,567): RenameBlock RPC fails with a
@@ -411,7 +429,7 @@ ReconcileLabelFail(a) ==
        /\ paneLock' = [paneLock EXCEPT ![c.block] = NONE]
        /\ adopter' = [adopter EXCEPT ![a] = [@ EXCEPT !.pc = "reconcile_finish"]]
        /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLabel, departSnap,
-                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                      departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                       supersededLabelStart, supersededFinish, staleFinish>>
 
 \* admitHeld + finishAdoption (adopt.go:588-632):
@@ -428,7 +446,7 @@ ReconcileFinishAdoption(a) ==
           /\ staleFinish' = (staleFinish \/ ~SamePlacement(h, c))
           /\ supersededFinish' = (supersededFinish \/ ~SameBinding(h, c))
           /\ UNCHANGED <<identities, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart>>
        ELSE IF SameBinding(h, c) THEN
           /\ IF adopter[a].attempts < MaxAttempts
@@ -436,12 +454,12 @@ ReconcileFinishAdoption(a) ==
                     [@ EXCEPT !.pc = "probing", !.committed = NoSnap, !.attempts = @ + 1]]
              ELSE adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "failed")]
           /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish>>
        ELSE
           /\ adopter' = [adopter EXCEPT ![a] = TermAdopter(a, "superseded")]
           /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, departSnap,
-                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                         departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish>>
 
 -----------------------------------------------------------------------------
@@ -455,7 +473,7 @@ ProcessDies(p) ==
     /\ \E h \in Handles : leases[h].live /\ leases[h].proc = p
     /\ procAlive' = [procAlive EXCEPT ![p] = FALSE]
     /\ UNCHANGED <<identities, leases, blockSess, paneLock, paneLabel, adopter, departSnap,
-                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict,
+                   departsDone, movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
 \* followMoves -> Store.Moved (discovery.go:142, identity.go:439, UNDER LockLifecycle)
@@ -471,7 +489,7 @@ MoveBlockSession(h) ==
        /\ blockSess' = [blockSess EXCEPT ![blk] = "s2"]
        /\ movesDone' = movesDone + 1
        /\ UNCHANGED <<procAlive, paneLock, paneLabel, adopter, departSnap, departsDone,
-                      badRelease, stoleLiveInc, staleEvict,
+                      badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                       supersededLabelStart, supersededFinish, staleFinish>>
 
 \* Depart / SessionEnd reads binding outside LockLifecycle (lifecycle.go:132-184)
@@ -484,7 +502,7 @@ SnapshotDepart(h) ==
                       conv |-> identities[h].currentConv]
     /\ departsDone' = departsDone + 1
     /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, adopter,
-                   movesDone, badRelease, stoleLiveInc, staleEvict,
+                   movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
 \* releaseBound -> ReleaseLease (lifecycle.go:209, identity.go:405, UNDER LockLifecycle)
@@ -503,11 +521,11 @@ CommitDepart ==
           /\ departSnap' = cleared
           /\ badRelease' = (badRelease \/ ~SameBinding(h, snap) \/ leases[h].epoch # departSnap.epoch)
           /\ UNCHANGED <<procAlive, blockSess, paneLock, paneLabel, adopter, departsDone, movesDone,
-                         stoleLiveInc, staleEvict, supersededLabelStart, supersededFinish, staleFinish>>
+                         stoleLiveInc, staleEvict, reapedLiveGhost, supersededLabelStart, supersededFinish, staleFinish>>
        ELSE
           /\ departSnap' = cleared
           /\ UNCHANGED <<identities, leases, procAlive, blockSess, paneLock, paneLabel, adopter, departsDone,
-                         movesDone, badRelease, stoleLiveInc, staleEvict,
+                         movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish>>
 
 \* ForgetIdentity (identity.go:473): refuses live handle; deletes departed identity.
@@ -516,7 +534,7 @@ ForgetDepartedIdentity(h) ==
     /\ ~leases[h].live
     /\ identities' = [identities EXCEPT ![h] = EmptyId]
     /\ UNCHANGED <<leases, procAlive, blockSess, paneLock, paneLabel, adopter, departSnap, departsDone,
-                   movesDone, badRelease, stoleLiveInc, staleEvict,
+                   movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                    supersededLabelStart, supersededFinish, staleFinish>>
 
 Done ==
@@ -566,6 +584,8 @@ I4_EpochMonotonicAndSafeRelease ==
 IncumbentWins == ~stoleLiveInc
 
 StaleProbeNeverEvictsNewerOccupant == ~staleEvict
+
+GhostReapNeverEvictsLiveAgent == ~reapedLiveGhost
 
 \* labelPane never starts a RenameBlock RPC if sameBinding already failed under LockPane.
 SupersededNeverStartsLabelWrite == ~supersededLabelStart
