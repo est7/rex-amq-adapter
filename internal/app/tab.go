@@ -80,7 +80,7 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 	}
 	want, agents := "", 0
 	for _, r := range recs {
-		if !r.Live() || !slices.Contains(blocks, r.BlockID) {
+		if !r.Live() || (s.server != "" && r.Server != s.server) || !slices.Contains(blocks, r.BlockID) {
 			continue
 		}
 		agents++

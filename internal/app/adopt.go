@@ -775,9 +775,9 @@ func sameGhost(now, probed agent) bool {
 // it verifies Probe judged the contesting standings and that every probed
 // ghost still holds its exact probed state (sameGhost), compares original and
 // ghost-filtered admission in memory, and only releases ghosts on disk when
-// clearing them unblocks admission, changes the admitted role/Hub result, or
-// clears a policy conflict — preserving C25's zero-mutation refusal guarantee
-// and leaving non-blocking ghosts for Collect.
+// clearing them unblocks admission or changes the admitted role/Hub result —
+// preserving C25's zero-mutation refusal guarantee and leaving non-blocking
+// ghosts for Collect.
 func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, isConsult bool, at time.Time) (string, core.HubKey, []agent, error) {
 	f, _, err := e.sessionFacts(session, recs, h)
 	if err != nil {

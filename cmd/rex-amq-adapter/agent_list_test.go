@@ -653,8 +653,8 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 
 		// Control: caller-based command (agent env) fails with stale_lease.
 		envCode, envRes := machine(t, "agent", "env")
-		if envCode != 3 || envRes.Error == nil || envRes.Error.Code != "no_identity" || envRes.Error.Details["reason"] != "stale_lease" || envRes.Error.NextAction == nil || *envRes.Error.NextAction != "rex-amq-adapter agent collect" {
-			t.Fatalf("control agent env = code %d err %+v, want exit 3 no_identity stale_lease", envCode, envRes.Error)
+		if envCode != 3 || envRes.Error == nil || envRes.Error.Code != "no_identity" || envRes.Error.Details["reason"] != "stale_lease" || envRes.Error.Details["lease_session"] != "session:1" || envRes.Error.NextAction != nil {
+			t.Fatalf("control agent env = code %d err %+v, want exit 3 no_identity stale_lease with lease_session=session:1 and nil next_action", envCode, envRes.Error)
 		}
 		if strings.Contains(envRes.Error.Message, "is live as") {
 			t.Fatalf("control agent env falsely claims live: %q", envRes.Error.Message)
@@ -662,8 +662,8 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 
 		// Control: Operator-gated command (epic list) fails closed with stale_lease (not "is live as").
 		opCode, opRes := machine(t, "epic", "list")
-		if opCode != 6 || opRes.Error == nil || opRes.Error.Code != "guard_denied" || opRes.Error.Details["reason"] != "operator_only" || opRes.Error.Details["stale_lease"] != true || opRes.Error.NextAction == nil || *opRes.Error.NextAction != "rex-amq-adapter agent collect" {
-			t.Fatalf("control epic list = code %d err %+v, want exit 6 guard_denied operator_only stale_lease", opCode, opRes.Error)
+		if opCode != 6 || opRes.Error == nil || opRes.Error.Code != "guard_denied" || opRes.Error.Details["reason"] != "operator_only" || opRes.Error.Details["stale_lease"] != true || opRes.Error.Details["lease_session"] != "session:1" || opRes.Error.NextAction != nil {
+			t.Fatalf("control epic list = code %d err %+v, want exit 6 guard_denied operator_only stale_lease with lease_session=session:1 and nil next_action", opCode, opRes.Error)
 		}
 		if strings.Contains(opRes.Error.Message, "is live as") {
 			t.Fatalf("control epic list falsely claims live: %q", opRes.Error.Message)
@@ -770,6 +770,79 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 		code, env := machine(t, "agent", "collect", "--dry-run")
 		if code != 4 || env.Error == nil || env.Error.Code != "not_found" {
 			t.Fatalf("closed REX_BLOCK collect = code %d err %+v, want exit 4 not_found", code, env.Error)
+		}
+	})
+
+	t.Run("stale lease in another Rex session does not advertise bare agent collect as next_action", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := putAgent(whoStore(), testAgent{
+			Handle: "agy-elsewhere", Kind: core.Agy, Role: core.PersonalRole, Server: "unix:///test.sock", WindowID: "window:9", BlockID: "block:closed",
+			SessionID: "session:2", AgentPID: gone.Process.Pid, AgentSessionID: "conv-other-session",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-other-session")
+
+		envCode, envRes := machine(t, "agent", "env")
+		if envCode != 3 || envRes.Error == nil || envRes.Error.Code != "no_identity" || envRes.Error.Details["reason"] != "stale_lease" || envRes.Error.Details["lease_session"] != "session:2" || envRes.Error.NextAction != nil {
+			t.Fatalf("cross-session agent env = code %d err %+v, want exit 3 no_identity stale_lease with lease_session=session:2 and nil next_action", envCode, envRes.Error)
+		}
+		if !strings.Contains(envRes.Error.Message, "session:2") || !strings.Contains(envRes.Error.Hint, "recorded Rex session") {
+			t.Fatalf("cross-session agent env message/hint missing session scoping guidance: msg=%q hint=%q", envRes.Error.Message, envRes.Error.Hint)
+		}
+
+		opCode, opRes := machine(t, "epic", "list")
+		if opCode != 6 || opRes.Error == nil || opRes.Error.Code != "guard_denied" || opRes.Error.Details["reason"] != "operator_only" || opRes.Error.Details["stale_lease"] != true || opRes.Error.Details["lease_session"] != "session:2" || opRes.Error.NextAction != nil {
+			t.Fatalf("cross-session epic list = code %d err %+v, want exit 6 guard_denied stale_lease with lease_session=session:2 and nil next_action", opCode, opRes.Error)
+		}
+		if !strings.Contains(opRes.Error.Message, "session:2") || !strings.Contains(opRes.Error.Hint, "recorded Rex session") {
+			t.Fatalf("cross-session epic list message/hint missing session scoping guidance: msg=%q hint=%q", opRes.Error.Message, opRes.Error.Hint)
+		}
+
+		// Bare agent collect inside session:1 stays scoped to session:1 and leaves session:2 untouched.
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect in session:1 = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		if !whoRecord(t, "agy-elsewhere").Live() {
+			t.Fatal("session:1 agent collect wrongly reaped a lease belonging to session:2")
+		}
+	})
+
+	t.Run("inside Rex session collect does not rewrite a colliding block ID on another Rex server", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		// Seed a live agent on another Rex server sharing BlockID "block:mate"
+		// with test.sock's session:1 layout, placed in a distinct session/window.
+		whoAgent(t, testAgent{
+			Handle: "pi-other-server", BlockID: "block:mate", Server: "unix:///elsewhere.sock",
+			SessionID: "session:2", WindowID: "window:9", AgentPID: os.Getpid(),
+		})
+		beforeID, ok, err := whoStore().IdentityOf("pi-other-server")
+		if err != nil || !ok {
+			t.Fatalf("seed identity: ok=%v err=%v", ok, err)
+		}
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-unadopted")
+
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		got := whoRecord(t, "pi-other-server")
+		if !got.Live() || got.Server != "unix:///elsewhere.sock" || got.SessionID != "session:2" || got.WindowID != "window:9" {
+			t.Fatalf("other server's colliding block was rewritten by test.sock collect: %+v", got)
+		}
+		afterID, ok, err := whoStore().IdentityOf("pi-other-server")
+		if err != nil || !ok {
+			t.Fatalf("after identity: ok=%v err=%v", ok, err)
+		}
+		if afterID.Fence != beforeID.Fence {
+			t.Fatalf("other server's fence changed from %+v to %+v", beforeID.Fence, afterID.Fence)
 		}
 	})
 }

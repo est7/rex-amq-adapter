@@ -52,14 +52,14 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 		if errors.As(err, &dup) {
 			t.Fatalf("dead local lease must not be *DuplicateSessionError: %v", err)
 		}
-		if stale.Handle != "agy-61" || stale.Block != "block:old" || stale.PID != dead || stale.Reason != "agent_gone" {
+		if stale.Handle != "agy-61" || stale.Block != "block:old" || stale.RexSession != "session:old" || stale.PID != dead || stale.Reason != "agent_gone" {
 			t.Fatalf("stale fields = %+v", stale)
 		}
 		if strings.Contains(err.Error(), "is live as") {
 			t.Errorf("stale lease error falsely claims 'is live as': %q", err.Error())
 		}
 		f := Classify(err)
-		if f.Code != fault.NoIdentity || f.Details["reason"] != "stale_lease" || f.NextAction != "rex-amq-adapter agent collect" {
+		if f.Code != fault.NoIdentity || f.Details["reason"] != "stale_lease" || f.Details["lease_session"] != "session:old" || f.NextAction != "" || !strings.Contains(f.Hint, "recorded Rex session") {
 			t.Fatalf("Classify(stale) = %+v", f)
 		}
 	})
@@ -139,7 +139,7 @@ func TestResolveOperatorDistinguishesDeadStaleLeaseFromLiveDuplicateWithoutRexIO
 				t.Errorf("%s falsely claims 'is live as': %q", name, err.Error())
 			}
 			f, ok := fault.As(err)
-			if !ok || f.Details["stale_lease"] != true || f.NextAction != "rex-amq-adapter agent collect" {
+			if !ok || f.Details["stale_lease"] != true || f.Details["lease_session"] != "session:old" || f.NextAction != "" || !strings.Contains(f.Hint, "recorded Rex session") {
 				t.Errorf("%s fault details = %+v", name, f)
 			}
 		}

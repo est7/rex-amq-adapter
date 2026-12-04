@@ -41,15 +41,19 @@ func duplicateOf(session string, held agent) *DuplicateSessionError {
 // record for Handle in Block, but that lease's local process is already gone
 // (agent_gone or incarnation_gone) and has not yet been reaped or taken over.
 type StaleLeaseError struct {
-	Session string
-	Handle  core.Handle
-	Block   string
-	PID     int
-	Reason  string
+	Session    string
+	Handle     core.Handle
+	Block      string
+	RexSession string
+	PID        int
+	Reason     string
 }
 
 func (e *StaleLeaseError) Error() string {
-	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until it is adopted or reaped with `rex-amq-adapter agent collect`", e.Session, e.Handle, e.Block, e.PID, e.Reason)
+	if e.RexSession != "" {
+		return fmt.Sprintf("conversation %s has a stale lease as %s in %s (session %s, pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `rex-amq-adapter agent collect` runs in that Rex session or outside Rex", e.Session, e.Handle, e.Block, e.RexSession, e.PID, e.Reason)
+	}
+	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `rex-amq-adapter agent collect` runs in its Rex session or outside Rex", e.Session, e.Handle, e.Block, e.PID, e.Reason)
 }
 
 // staleLeaseOf is the refusal for a caller speaking for session whose lease
@@ -58,7 +62,7 @@ func staleLeaseOf(session string, held agent, reason string) *StaleLeaseError {
 	if session == "" {
 		session = held.Session()
 	}
-	return &StaleLeaseError{Session: session, Handle: held.Handle, Block: held.BlockID, PID: held.pid(), Reason: reason}
+	return &StaleLeaseError{Session: session, Handle: held.Handle, Block: held.BlockID, RexSession: held.SessionID, PID: held.pid(), Reason: reason}
 }
 
 // resolveIdentity finds the handle the agent of a hook already is, if any.

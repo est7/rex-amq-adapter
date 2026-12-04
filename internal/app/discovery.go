@@ -151,6 +151,9 @@ func (e Env) followMoves(ctx context.Context, s Session) error {
 	}
 	var errs []error
 	for _, r := range recs {
+		if r.Server != s.server {
+			continue
+		}
 		placed, ok := s.windowOf[r.BlockID]
 		if !ok || (r.WindowID == placed && r.SessionID == s.id) {
 			continue

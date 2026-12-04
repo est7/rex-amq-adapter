@@ -216,11 +216,14 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 	}
 	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
 		stale := staleLeaseOf(session, rec, reason)
-		return operatorRefused(GuardOperatorOnly, "%v", stale).
+		f := operatorRefused(GuardOperatorOnly, "%v", stale).
 			WithCause(errors.Join(ErrRefused, stale)).
 			With("stale_lease", true).
-			WithHint("the previous agent process exited before its lease was released; run the next action to reap it or wait for the next hook to adopt this pane").
-			WithNext("rex-amq-adapter agent collect")
+			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `rex-amq-adapter agent collect` in the lease's recorded Rex session or outside Rex")
+		if stale.RexSession != "" {
+			f.With("lease_session", stale.RexSession)
+		}
+		return f
 	}
 	dup := duplicateOf(session, rec)
 	return operatorRefused(GuardOperatorOnly, "%v", dup).
