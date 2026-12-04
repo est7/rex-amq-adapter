@@ -251,7 +251,7 @@ func TestStartNoticeBudget(t *testing.T) {
 	pr := recordOf(t, p, "claude-09")
 	pr.Task = strings.Repeat("x", 4000)
 	n = startNoticeOf(p, pr, many, 9)
-	if l := core.ContextLen(n); l > core.StartBudget || !strings.Contains(n, "3 linked Epics have pending hand-backs") || strings.Contains(n, "skill show peers") {
+	if l := core.ContextLen(n); l > core.StartBudget || !strings.Contains(n, "3 linked Epics have pending hand-backs") || strings.Contains(n, "skill show session") {
 		t.Errorf("personal notice (%d):\n%s", l, n)
 	}
 }

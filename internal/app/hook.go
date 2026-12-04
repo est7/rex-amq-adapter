@@ -651,7 +651,7 @@ func (e Env) briefing(ctx context.Context, a Adoption) core.Briefing {
 
 // briefingIn is rec's briefing as role in the crew named name ("" for none).
 func (e Env) briefingIn(ctx context.Context, rec agent, role, name string) core.Briefing {
-	b := core.Briefing{Role: role, Crew: name}
+	b := core.Briefing{Role: role, Crew: name, Harness: rec.Kind}
 	if e.Crews == nil {
 		return b
 	}

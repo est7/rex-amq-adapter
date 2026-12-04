@@ -102,8 +102,8 @@ the agent guide's topics (see Agent guide). Run it again after moving the binary
   it), comparing the hash Codex records in `config.toml`
   (`[hooks.state."<file>:<event>:<group>:<hook>"].trusted_hash`) without
   writing it; `epic open` and `agent summon --harness codex` refuse Codex with
-  `unapproved_hooks` (exit 3) before any pane, and `agent summon` of a reviewer, editor or
-  qa without `--harness` starts it in the next ready family instead.
+  `unapproved_hooks` (exit 3) before any pane, and `agent summon` of a reviewer
+  without `--harness` starts it in the next ready family instead.
 - **Claude Code** and **Antigravity** run hooks only in folders you trust, and every harness asks once per project. You create that trust; the adapter carries it. `rex-amq-adapter trust grant <dir>...` is your "yes, I trust this folder" for all four harnesses at once: the project's root (its git toplevel, or the main checkout of a linked worktree, by physical path) is recorded in the adapter's `trust.json`, `projects[<root>].hasTrustDialogAccepted` is set in `~/.claude.json` (under Claude's own `.lock`, every other key kept) and `trust_level = "trusted"` in Codex's `config.toml` (comments kept), and an Antigravity or Pi agent the adapter starts there gets it for its session (`agy --settings`, `pi --approve`), so their own files are never written. `rex-amq-adapter trust root add <dir>` declares a root (`trust root list` and `trust root remove` list and forget them; never `/` or your home directory): a project under it (by physical path, a repository with no `origin` too) is granted the first time an Epic or a summon needs it, unless you said no to it yourself (`trust_level = "untrusted"` in Codex, a `false` entry in Pi's `trust.json`), which only your own `trust grant` overrides. `epic open` and `agent summon` check every harness they would start before creating any Rex session or pane: a working directory that no longer exists is refused (Rex would open the pane in your home instead), and a project nothing trusts and no root covers is refused with `untrusted_folder`, naming the harnesses that would ask and the `trust grant` command that fixes it, so an unattended Epic never leaves a pane waiting on a trust dialog. Every grant is a line in `logs/trust.log`. `agent summon` also starts an Antigravity peer in a linked worktree of a repository you trust with `--settings`, extending that trust to the worktree for the peer's session, and `rex-amq-adapter trust check <dir> --fields settings` prints that value for a peer you start by hand. `trust grant` and `trust root add|remove` are yours alone: an agent, or a shell with `ME_UNATTENDED=1`, gets `guard_denied` (exit 6).
 - **Antigravity** peers start (and resume) with `agy --dangerously-skip-permissions --mode auto -i "<brief>"`;
   without the skip flag agy stops to ask before every `amq` command it runs,
@@ -132,7 +132,7 @@ already running is not stopped:
 
 Antigravity and Pi need nothing: each runs in its own pane's process.
 
-Crew roles (such as `orchestrator`) track Slices in each harness's native task
+Crew roles (such as an Epic's lead) track Slices in each harness's native task
 list rather than repository files. Two harnesses gate those tools behind a
 setting on current models; `install setup` turns both on (the `tasks` item) unless you
 set them off yourself, which it keeps unless `--force`, and `install remove` leaves
@@ -237,21 +237,23 @@ conventions, shared by every agent of the session, in any tab:
 
 | Built in | What it is |
 |---|---|
-| roles `implementer`, `reviewer`, `qa`, `architect`, `writer`, `editor` | work in any session |
-| role `orchestrator` | owns a goal and coordinates the agents that work on it (below) |
+| roles `implementer`, `reviewer`, `architect` | work in any session; an Epic's lead is an implementer, or a design Epic's an architect (below) |
 | role `personal` | in a Hub's Rex session, starts the user's Epics (a lead each) and consults, reads the Epics its Hub links and relays your words to their leads, and hands work to its Hub's other personal agents (below) |
 | role `consultant` | a read-only, interactive agent in a tab of the Hub session that `consult open` started; its prompt (`roles/consultant.md`) keeps it in the pane until the user concludes, then it mails one summary to its opener; it mails only its Hub's personal agents (below) |
-| crew `pair` | implementer builds, reviewer critiques the working-tree diff (or a Slice branch the brief names), until clean, in the review tiers below |
-| crew `ship` | `pair`, then QA runs the reviewed candidate and reports a verdict with evidence |
-| crew `dev` | an architect decomposes the goal into tasks for an implementer and reviewer |
-| crew `docs` | writers draft, an editor checks against the code; an optional architect partitions |
-| crew `design` | architects send sealed proposals to the lead (no session-transcript search, `nmem t` or `rex-history`, until the ledger is broadcast), debate a shared claim ledger, vote per claim, and report the agreed design and each split claim's crux |
+| crew `design` | architects send sealed proposals to the lead (no session-transcript search, `nmem t` or `rex-history`, until they are broadcast verbatim), debate through the lead, and close with one round in which each signs off on `spec.md`'s sha256 or dissents in at most five lines, kept verbatim in the report |
+
+These prompts are built into the binary and are their only source: a
+`roles/<role>.md` or a crew directory in `~/.config/rex-amq-adapter/crews/`
+or a project's `.agents/crews/` is not read (only `routing.toml` is, below).
+What a harness needs to know of itself (on agy, where scratch notes go and
+which tools wait for a human) is added to its agents' start notice by the
+adapter, for that harness only.
 
 ```bash
-rex-amq-adapter agent join pair    # claim crew pair for this Rex session and take its lead, implementer
+rex-amq-adapter agent join design  # claim crew design for this Rex session and take its lead, architect
 rex-amq-adapter agent summon reviewer --subject "review #42" --body "Review the implementer's fix for #42 when it hands off." --kind todo --asked "<your words>"
-rex-amq-adapter crew list          # every crew, its lead and members, and every role available here
-rex-amq-adapter crew show ship --role qa --text   # the briefing a QA agent in a ship session gets, and its routing, changing nothing
+rex-amq-adapter crew list          # every crew, its lead and members, and every role
+rex-amq-adapter crew show --role reviewer --text   # the briefing a reviewer gets, and its routing, changing nothing
 rex-amq-adapter crew list --json   # crews and roles as JSON
 ```
 
@@ -282,23 +284,22 @@ names an unknown harness refuses every launch and names the file. A model's
 family comes from its name (`claude`, `opus`, `sonnet`, `haiku` Anthropic;
 `gpt`, `o1`, `o3`, `o4` OpenAI; `gemini` Google), else from its harness.
 
-The agent you are already talking to can lead the crew itself: asked to "open
-a pair for #42", it runs `rex-amq-adapter agent join pair` where it stands, which
-claims crew `pair` for its Rex session, makes it the implementer (the crew's
-lead), relabels its pane `implementer(claude-01)`, and prints its briefing
-with the members still to start; it then starts the reviewer in a tab of its
-own. A session works as one crew: once other agents are in it, `agent join` refuses
-another, whose goal is another Epic. `agent join --role R` takes a role and leaves
-the crew alone.
+The agent you are already talking to can lead the crew itself: asked to
+"design #42 with a council", it runs `rex-amq-adapter agent join design` where
+it stands, which claims crew `design` for its Rex session, makes it the
+architect (the crew's lead), relabels its pane `architect(claude-01)`, and
+prints its briefing with the members still to start. A session works as one
+crew: once other agents are in it, `agent join` refuses another, whose goal
+is another Epic. `agent join --role R` takes a role and leaves the crew alone.
 
 Each agent gets a tab of its own unless you ask for a split. A tab nobody named
 (Rex's `Window 4c6fe88d`) or one `agent summon` opened follows its agent: while one
 agent is in it, beside any panes without an agent (a preview, a shell), it
 shows that agent's pane label, and it follows the agent's task and role. When
 a second agent joins it, it drops to the task that label named
-(`orchestrator(claude-03) | audit` becomes `audit`), so it does not read as
+(`implementer(claude-03) | audit` becomes `audit`), so it does not read as
 one member's tab; it follows its agent again once only one is left. A tab you
-renamed keeps your name. Tabs name no crew: a tab named `pair` is just a name.
+renamed keeps your name. Tabs name no crew: a tab named `design` is just a name.
 
 A session without an Epic's lead assumes you are watching: an agent that stops
 is yours to notice. In an Epic the lead (the one agent `epic open` starts,
@@ -310,9 +311,9 @@ Epic while its lead is live, and carries a watchdog for mail that cannot be deli
 
 Whether you stay is the brief's to say, not the role's: a lead handed a goal contract runs it with `run-goal` and follows its `MODE` (unattended when omitted).
 
-Review runs in one of two tiers, written into the `pair` conventions, the orchestrator's prompt, and the agent guide's `review` topic, after tstack's single-seat review loop (here `solo-loop`) and its `council`. By default (`solo-loop`) one reviewer of another model family reviews in at most 3 rounds (round 1 full, later rounds only changed code and open finding ids), extended to 5 only for security, permissions, auth, data loss, or state/concurrency while a `blocker` or `should` stays open with evidence, or when you ask; a round with only nits ends it, and the end of the budget is not approval. When you say "council" (a score after it, "council 9", is the bar), the author fixes known issues and runs the checks, then runs `rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject S --body B`: one seat per harness of `[role.reviewer].harness` (codex, agy, claude), each asked for `SCORE: <n>/10`. Rounds go on until every seat is satisfied or reaches your score; there is no other round cap and no default score. Nobody edits the checkout while a seat reads it, a missing seat is reported, never substituted, and the scores go in a `## Council review` table (seat by round, `no score` where a seat gave none) in the PR description, or the final reply without a PR. In both tiers the author fights scope creep, and an item still disputed after two replies (or the one-seat budget's end) comes to you with both sides in 2-3 lines.
+Review runs in one of two tiers, written into an Epic lead's brief and the agent guide's `epic` topic, after tstack's single-seat review loop (here `solo-loop`) and its `council`. By default (`solo-loop`) one reviewer of another model family reviews in at most 3 rounds (round 1 full, later rounds only changed code and open finding ids), extended to 5 only for security, permissions, auth, data loss, or state/concurrency while a `blocker` or `should` stays open with evidence, or when you ask; a round with only nits ends it, and the end of the budget is not approval. When you say "council" (a score after it, "council 9", is the bar), the author fixes known issues and runs the checks, then runs `rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject S --body B`: one seat per harness of `[role.reviewer].harness` (codex, agy, claude), each asked for `SCORE: <n>/10`. Rounds go on until every seat is satisfied or reaches your score; there is no other round cap and no default score. Nobody edits the checkout while a seat reads it, a missing seat is reported, never substituted, and the scores go in a `## Council review` table (seat by round, `no score` where a seat gave none) in the PR description, or the final reply without a PR. In both tiers the author fights scope creep, and an item still disputed after two replies (or the one-seat budget's end) comes to you with both sides in 2-3 lines.
 
-An agent reaches a peer that may not be running with `rex-amq-adapter agent summon <handle|role> --subject S --body B [--cwd DIR]` (`--council` for a review role: one seat per harness of its routing, the live ones mailed and the rest resumed or started, refused with nothing mailed or launched when any seat cannot be seated; `seats` in its JSON says what each got): a live agent of that handle or role gets the mail; a departed one of this session is resumed in a tab of its own (in the directory it ran in, which adoption now records; `--split` puts a started or resumed agent beside the caller instead, when you asked, never a personal agent) and its mail waits for it; with `--harness H` and no `--cwd`, only an agent of the role on `H` counts, so one on another harness, live or departed, gets no mail and is not resumed; with none, a new agent is started for the role with the message as its brief and told once adopted; a started agent runs on its role's routing (below); a reviewer, editor or qa starts, unless `--harness` names one, on the first harness of its routing whose model is another family than the caller's model, installed, and passes the preflight (the result's `harness` and `passed_over` say which and why), and is refused, naming each reason, when none is. The guards are the boundary: a personal agent, or any agent in a Hub session, never summons (it opens an Epic with `epic open`, and nothing is mailed or launched; exit 3); only a request kind summons; no handle or role already in the caller's summon chain, except that an Epic's depth-0 lead of a read-only role (a design Epic's architect) may seat peers of its own role, with `--council` or one at a time with `--harness` (never its own harness in its own directory, where it holds that seat; with no `--harness` the seat takes the first ready routed harness not seated there); depth 2 at most, the user's agents being 0; 6 live agents per session at most (`cap_reached`, exit 5); `--cwd` into a directory where a live agent of the role works is refused, except that a reviewer, editor or qa on another harness may share it (a council seats one per harness: a second `agent summon reviewer --cwd <worktree>` starts on a harness not yet seated there, or name one with `--harness`); a new agent only when the brief cites the user's grant file (`--grant`, which the caller checks; the adapter does not read it) or the caller quotes the user's own words asking for it (`--asked`, an attestation the log keeps); no start or resume when the caller's own summon chain cannot be traced back to the user. `--dry-run` reports whether it would deliver, resume, or start, on which harness, and what it passed over, and launches nothing. A launch carries a token in its environment (`REX_AMQ_SUMMON`) that binds its adoption to the summon; a start also carries the handle reserved for it (`REX_AMQ_RESERVATION`), whose mailbox is made before the pane opens, so the agent's first hook finds it ready. It holds its place in the cap until then; a resume starts with a fixed prompt that makes the agent drain its mailbox. The message keeps the kind the caller gave it. A summoned agent's identity carries its parent and depth, and the summon's JSON names the reached agent's `agent_session_id` and `cwd`; every summon is logged in `logs/summon.log` and listed in the summoner's hand-back.
+An agent reaches a peer that may not be running with `rex-amq-adapter agent summon <handle|role> --subject S --body B [--cwd DIR]` (`--council` for a review role: one seat per harness of its routing, the live ones mailed and the rest resumed or started, refused with nothing mailed or launched when any seat cannot be seated; `seats` in its JSON says what each got): a live agent of that handle or role gets the mail; a departed one of this session is resumed in a tab of its own (in the directory it ran in, which adoption now records; `--split` puts a started or resumed agent beside the caller instead, when you asked, never a personal agent) and its mail waits for it; with `--harness H` and no `--cwd`, only an agent of the role on `H` counts, so one on another harness, live or departed, gets no mail and is not resumed; with none, a new agent is started for the role with the message as its brief and told once adopted; a started agent runs on its role's routing (below); a reviewer starts, unless `--harness` names one, on the first harness of its routing whose model is another family than the caller's model, installed, and passes the preflight (the result's `harness` and `passed_over` say which and why), and is refused, naming each reason, when none is. The guards are the boundary: a personal agent, or any agent in a Hub session, never summons (it opens an Epic with `epic open`, and nothing is mailed or launched; exit 3); only a request kind summons; no handle or role already in the caller's summon chain, except that an Epic's depth-0 lead of a read-only role (a design Epic's architect) may seat peers of its own role, with `--council` or one at a time with `--harness` (never its own harness in its own directory, where it holds that seat; with no `--harness` the seat takes the first ready routed harness not seated there); depth 2 at most, the user's agents being 0; 6 live agents per session at most (`cap_reached`, exit 5); `--cwd` into a directory where a live agent of the role works is refused, except that a reviewer on another harness may share it (a council seats one per harness: a second `agent summon reviewer --cwd <worktree>` starts on a harness not yet seated there, or name one with `--harness`); a new agent only when the brief cites the user's grant file (`--grant`, which the caller checks; the adapter does not read it) or the caller quotes the user's own words asking for it (`--asked`, an attestation the log keeps); no start or resume when the caller's own summon chain cannot be traced back to the user. `--dry-run` reports whether it would deliver, resume, or start, on which harness, and what it passed over, and launches nothing. A launch carries a token in its environment (`REX_AMQ_SUMMON`) that binds its adoption to the summon; a start also carries the handle reserved for it (`REX_AMQ_RESERVATION`), whose mailbox is made before the pane opens, so the agent's first hook finds it ready. It holds its place in the cap until then; a resume starts with a fixed prompt that makes the agent drain its mailbox. The message keeps the kind the caller gave it. A summoned agent's identity carries its parent and depth, and the summon's JSON names the reached agent's `agent_session_id` and `cwd`; every summon is logged in `logs/summon.log` and listed in the summoner's hand-back.
 
 A personal agent runs Epics without working in them. Give an agent in a Rex
 session of its own (your `~/me`, say) the role with `rex-amq-adapter agent join
@@ -494,18 +495,12 @@ relayed; it is not your signature.
 
 ### Crew selection
 
-The personal agent's role prompt owns the choice of crew. It reads two
-numbers from the contract: S, the Slices it lists, and W, how many of them
-can run at once.
-
-| When | `epic open` gets |
-|---|---|
-| you want a design or architecture decision, several designs compete, or you name the design crew | `--crew design` |
-| one repository, W = 1, S <= 3, the architecture settled (each Slice has a branch and a DONE WHEN, or cites an approved spec), and no ship, dev, or docs crew asked for | `--crew pair` |
-| anything else (W >= 2, S >= 4, several subsystems still open) | no `--crew`: an implementer leads |
-
-A pair implementer leads up to 3 Slices of the contract one after another,
-each on `--lane 1` started `--from` the parent Slice's tip.
+The personal agent's role prompt owns the choice of crew: `--crew design`
+when you want a design or architecture decision, several designs compete, or
+you name the design crew; otherwise no `--crew`, and an implementer leads the
+contract's Slices, at most 3, one after another in the Epic's worktree. A
+contract with more Slices, or with Slices that must run at once, is split
+into Goals first.
 
 ### Hub
 
@@ -758,7 +753,7 @@ binary would write, as after a `brew upgrade`.
 
 An agent's start notice names its identity and its mail commands
 (`mail drain --include-body`), and a role that can start peers is told to
-run `skill show peers --text` first; a personal agent is not. One allocator fits the whole notice into 9,000 UTF-16 code units of the
+run `skill show session --text` first; a personal agent is not. One allocator fits the whole notice into 9,000 UTF-16 code units of the
 10,000 Claude Code takes from a hook, keeping the rest for join notes and
 the mail line; when the join notes queued during adoption and the mail line
 need more, the notice is composed within what they leave, so the whole hook

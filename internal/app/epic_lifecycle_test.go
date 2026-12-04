@@ -220,14 +220,14 @@ func TestOpenEpicOpIDRunsAtOnceCreateOneSession(t *testing.T) {
 // starts nothing.
 func TestOpenEpicRecordsItsLifecycleWithoutAnOpID(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
-	e.Crews = func(string) crew.Library { return crew.Load("") }
+	e.Crews = func(string) crew.Library { return testCrews() }
 	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Crew: "dev"}, 5*time.Second)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Crew: "ship"}, 5*time.Second)
 	if err != nil || res.LifecycleState != store.EpicOpened || res.Replayed || res.OpID != "" {
 		t.Fatalf("result %+v %v", res, err)
 	}
 	lc, ok, err := e.Store.EpicLifecycle(res.SessionID)
-	if err != nil || !ok || lc.State != store.EpicOpened || lc.OpenOpID != "" || lc.Crew != "dev" || lc.Server != fakeServer {
+	if err != nil || !ok || lc.State != store.EpicOpened || lc.OpenOpID != "" || lc.Crew != "ship" || lc.Server != fakeServer {
 		t.Fatalf("lifecycle %+v %v %v", lc, ok, err)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(e.Paths.Extensions(), "epic-ops")); len(entries) != 0 {

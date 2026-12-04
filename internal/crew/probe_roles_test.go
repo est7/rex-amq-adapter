@@ -35,7 +35,7 @@ func TestRoutingFirstHarnessMatchesBuiltinRolesOnly(t *testing.T) {
 		t.Fatal("missing shared built-in roles")
 	}
 
-	codexRoles := []string{"reviewer", "editor", "qa"}
+	codexRoles := []string{"reviewer"}
 	for _, r := range codexRoles {
 		if !slices.Contains(shared, r) {
 			t.Errorf("Codex-default role %q has no built-in roles/%s.md prompt", r, r)
@@ -75,43 +75,6 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		t.Errorf("architect prompt missing probe-before-asking rule: %s", arch.Text)
 	}
 
-	orch, ok, err := lib.Role("", "orchestrator")
-	if err != nil || !ok {
-		t.Fatalf("orchestrator role: ok=%v err=%v", ok, err)
-	}
-	if !strings.Contains(orch.Text, "Settle observable facts by experiment before escalating") {
-		t.Errorf("orchestrator prompt missing probe-before-escalating rule: %s", orch.Text)
-	}
-
-	// Peer lifetime: one read-only reviewer or qa serves the whole run, and a
-	// Slice writer outlives its Slice only until review and proposal finish.
-	for _, want := range []string{
-		"Keep one read-only `reviewer` or `qa` open across Slices",
-		"close a Slice's `implementer` only after its review and proposal finish",
-	} {
-		if !strings.Contains(orch.Text, want) {
-			t.Errorf("orchestrator prompt missing peer-lifetime rule %q: %s", want, orch.Text)
-		}
-	}
-	if strings.Contains(orch.Text, "Close an agent when its work is done") {
-		t.Errorf("orchestrator prompt still closes every agent as soon as its work is done: %s", orch.Text)
-	}
-	// F16: an orchestrator that may "do the work yourself" codes its Slices
-	// itself (3/3 agy orchestrators did); it delegates every Slice instead,
-	// and on agy never stops for a plan or feedback review.
-	if strings.Contains(orch.Text, "or do the work yourself") {
-		t.Errorf("orchestrator prompt still lets it do the work itself: %s", orch.Text)
-	}
-	for _, want := range []string{
-		"You never edit a Slice's code or tests yourself",
-		"its coding and rework go to an implementer (`rex-amq-adapter agent summon implementer --cwd <worktree>`)",
-		"never call `EnterPlanMode` or set `RequestFeedback: true`",
-	} {
-		if !strings.Contains(orch.Text, want) {
-			t.Errorf("orchestrator prompt missing delegation rule %q: %s", want, orch.Text)
-		}
-	}
-
 	design, ok, err := lib.Conventions("design")
 	if err != nil || !ok {
 		t.Fatalf("design conventions: ok=%v err=%v", ok, err)
@@ -119,36 +82,37 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	if !strings.Contains(design.Text, "safe, self-cleaning probes outside the repository") {
 		t.Errorf("design conventions missing disposable probe allowance: %s", design.Text)
 	}
-	// A pair Epic (epic --crew pair --goal) has no orchestrator: its
-	// implementer runs the goal, commits as it goes, and hands back.
-	pair, ok, err := lib.Conventions("pair")
-	if err != nil || !ok {
-		t.Fatalf("pair conventions: ok=%v err=%v", ok, err)
-	}
+	// The design crew keeps the seal, the verbatim broadcast, members mailing
+	// only the lead, the idle-seat drop, and one closing round bound to the
+	// spec's sha256; it no longer numbers claims, caps rounds, or votes.
 	for _, want := range []string{
-		"`rex-amq-adapter epic open <name> --cwd <dir> --crew pair --goal <file>`",
-		"leads the contract's Slices, at most 3, one after another",
-		"`--lane 1` worktree, a stacked Slice cut `--from <parent_tip>`",
-		"The contract replaces steps 2 to 4 and the working-tree review of the role prompt",
-		"committing green Checkpoints as it goes",
-		"`rex-amq-adapter agent summon reviewer --grant <file> --kind todo",
-		"`rex-amq-adapter epic handback @<file>`",
+		"Members mail only the lead",
+		"The lead writes and holds its own proposal",
+		"each relayed verbatim",
+		"One closing round",
+		"`sign-off <sha256>` or a dissent of at most five lines naming that path and sha256",
+		"The report includes every dissent verbatim",
+		"if it idles again, the lead drops it",
 	} {
-		if !strings.Contains(pair.Text, want) {
-			t.Errorf("pair conventions missing goal-mode rule %q: %s", want, pair.Text)
+		if !strings.Contains(design.Text, want) {
+			t.Errorf("design conventions lack %q: %s", want, design.Text)
+		}
+	}
+	for _, gone := range []string{"C1", "ledger", "Ledger", "third", "Vote", "vote"} {
+		if strings.Contains(design.Text, gone) {
+			t.Errorf("design conventions still have %q", gone)
 		}
 	}
 	// F15: a member's `nmem t` search during the seal surfaced the lead's
 	// unsent proposal from a live session summary.
 	if !strings.Contains(design.Text, "until then nobody searches session transcripts (`nmem t`, `rex-history`, transcript files)") {
-		t.Errorf("design conventions do not seal session transcripts before the Ledger: %s", design.Text)
+		t.Errorf("design conventions do not seal session transcripts before the broadcast: %s", design.Text)
 	}
 }
 
-// Opt 4 (§5.4): the personal prompt owns the crew table; the orchestrator
-// never re-plans a contract that lists its Slices; a design Epic's lead
-// chairs and drafts outside the repository; every built-in prompt teaches
-// v:2 commands only.
+// Opt 4 (§5.4): the personal prompt owns the crew choice; a design Epic's
+// lead chairs and drafts outside the repository; every built-in prompt
+// teaches v:2 commands only.
 func TestCrewSelectionAndLeadRules(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	lib := crew.Load("")
@@ -159,24 +123,16 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 		}
 		return p.Text
 	}
-	personal, orch, arch := role("personal"), role("orchestrator"), role("architect")
-	for _, want := range []string{"`--crew design`", "W = 1, S <= 3", "`--crew pair`", "W >= 2, S >= 4", "no `--crew`", "You own the crew choice"} {
+	personal, arch := role("personal"), role("architect")
+	for _, want := range []string{"`--crew design`", "no `--crew`", "at most 3", "You own the crew choice"} {
 		if !strings.Contains(personal, want) {
 			t.Errorf("personal prompt lacks %q", want)
-		}
-	}
-	for _, want := range []string{"the split is final", "never re-plan it", "Claude Code's advisor included", "its Slice entry verbatim plus the spec sections it cites", "spec-revision request"} {
-		if !strings.Contains(orch, want) {
-			t.Errorf("orchestrator prompt lacks %q", want)
 		}
 	}
 	for _, want := range []string{"`rex-amq-adapter agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`rex-amq-adapter epic handback @<report> --artifact"} {
 		if !strings.Contains(arch, want) {
 			t.Errorf("architect prompt lacks %q", want)
 		}
-	}
-	if !strings.Contains(orch, "full Slice roster (`S1..Sn`)") {
-		t.Errorf("orchestrator prompt lacks Slice roster guidance:\n%s", orch)
 	}
 	entries, err := lib.List()
 	if err != nil {

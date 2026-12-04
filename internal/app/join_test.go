@@ -25,7 +25,7 @@ func joinWorld(t *testing.T, tab string, mates ...string) (Env, *fakeTerm) {
 	}
 	term := &fakeTerm{state: "idle", windows: windows, tabs: map[string]string{"window:1": tab, "window:2": "elsewhere"}}
 	e := realAmqEnv(t, term)
-	e.Crews = func(string) crew.Library { return crew.Load("") }
+	e.Crews = func(string) crew.Library { return testCrews() }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	startPi(t, e, "block:a", "s1")
 	for i, b := range mates {

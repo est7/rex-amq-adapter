@@ -16,7 +16,7 @@ import (
 // topic at most 8 KiB, the index at most 1.5 KiB, in JSON and in --text).
 func TestSkillTopicSizes(t *testing.T) {
 	isolate(t)
-	want := []string{"identity", "task-label", "mail", "peers", "crews", "review", "epics", "summon", "rex", "rules"}
+	want := []string{"session", "mail", "epic"}
 	if got := guide.Names(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("topics %v, want %v", got, want)
 	}

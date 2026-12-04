@@ -21,13 +21,10 @@ func TestRoutingBuiltinMatchesTheChosenTable(t *testing.T) {
 		model, effort string
 	}
 	want := map[string][]h{
-		"orchestrator": {{core.Claude, "opus", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Codex, "gpt-6.1-sol", "high"}},
-		"architect":    {{core.Claude, "opus", "max"}, {core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}},
-		"implementer":  {{core.Claude, "opus", "high"}, {core.Codex, "gpt-6.1-sol", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}},
-		"reviewer":     {{core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Claude, "opus", "high"}},
-		"qa":           {{core.Codex, "gpt-6.1-sol", "high"}, {core.Agy, "gemini-4-carbon-medium", "medium"}, {core.Claude, "sonnet", "high"}},
-		"editor":       {{core.Codex, "gpt-6.1-sol", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Claude, "opus", "high"}},
-		"*":            {{core.Claude, "opus", "high"}, {core.Agy, "gemini-4-carbon-medium", "medium"}, {core.Codex, "gpt-6.1-sol", "medium"}},
+		"architect":   {{core.Claude, "opus", "max"}, {core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}},
+		"implementer": {{core.Claude, "opus", "high"}, {core.Codex, "gpt-6.1-sol", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}},
+		"reviewer":    {{core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Claude, "opus", "high"}},
+		"*":           {{core.Claude, "opus", "high"}, {core.Agy, "gemini-4-carbon-medium", "medium"}, {core.Codex, "gpt-6.1-sol", "medium"}},
 	}
 	lib := crew.Load("")
 	for role, hs := range want {
@@ -49,8 +46,9 @@ func TestRoutingBuiltinMatchesTheChosenTable(t *testing.T) {
 			t.Errorf("%s harnesses %v, want %v", role, r.Harnesses, kinds)
 		}
 	}
-	// A role with no table of its own, a built-in prompt or a custom one, takes "*".
-	for _, role := range []string{"writer", "explorer"} {
+	// A role with no table of its own, a built-in prompt, a retired role, or
+	// a custom one, takes "*".
+	for _, role := range []string{"personal", "orchestrator", "qa", "editor", "writer", "explorer"} {
 		if r, err := lib.Routing(role); err != nil || r.Role != crew.AnyRole || r.Harnesses[0] != core.Claude {
 			t.Errorf("%s: %+v %v", role, r, err)
 		}

@@ -39,7 +39,7 @@ func panelWorld(t *testing.T) (Env, *fakeTerm) {
 		sessions: map[string]string{"window:9": "session:p"}}
 	paths := store.Paths{Home: t.TempDir()}
 	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/rex-amq-adapter", Now: time.Now,
-		Crews:     func(string) crew.Library { return crew.Builtin() },
+		Crews:     func(string) crew.Library { return testCrews() },
 		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
 	for i, r := range []seed{
 		{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, SessionID: "session:s", WindowID: "window:1"},
@@ -533,11 +533,10 @@ func TestPanelDeepCallerHelper(t *testing.T) {
 	fmt.Printf("PANEL_DEEP_REFUSED: %v\n", err)
 }
 
-// A crew is resolved where epic resolved it: the Epic's recorded directory,
-// not the directory of the personal agent that claimed it; a session with no
-// Epic directory resolves from the claimant's. A crew the Epic's directory
-// does not define is not looked up elsewhere.
-func TestPanelCrewResolvesFromTheEpicDirectory(t *testing.T) {
+// The panel's crew is its built-in shape wherever the Epic or its claimant
+// works: a crew a project or a Hub directory defines is not read, so it
+// shows no lead or members.
+func TestPanelCrewIsTheBuiltInOne(t *testing.T) {
 	e, _ := panelWorld(t)
 	proj, hub := t.TempDir(), t.TempDir()
 	layer := func(dir, name, header string) crew.Library {
@@ -546,9 +545,9 @@ func TestPanelCrewResolvesFromTheEpicDirectory(t *testing.T) {
 	e.Crews = func(dir string) crew.Library {
 		switch dir {
 		case proj:
-			return append(layer(proj, "pair", "lead: reviewer\nmembers: reviewer, implementer, qa\n"), crew.Builtin()...)
+			return append(layer(proj, "design", "lead: reviewer\nmembers: reviewer, implementer\n"), crew.Builtin()...)
 		case hub:
-			return append(layer(hub, "hubonly", "lead: writer\nmembers: writer\n"), crew.Builtin()...)
+			return append(layer(hub, "hubonly", "lead: architect\nmembers: architect\n"), crew.Builtin()...)
 		}
 		return crew.Builtin()
 	}
@@ -564,9 +563,9 @@ func TestPanelCrewResolvesFromTheEpicDirectory(t *testing.T) {
 		name, crew, dir, lead string
 		members               []string
 	}{
-		{"the Epic's project override", "pair", proj, "reviewer", []string{"reviewer", "implementer", "qa"}},
-		{"the claimant's directory, with no Epic directory", "hubonly", "", "writer", []string{"writer"}},
-		{"a crew only the claimant's directory defines", "hubonly", proj, "", nil},
+		{"a project's override of a built-in crew", "design", proj, "architect", []string{"architect", "architect"}},
+		{"a crew only the claimant's directory defines", "hubonly", "", "", nil},
+		{"a crew only the Epic's directory would define", "hubonly", proj, "", nil},
 	} {
 		must(t, e.Store.PutSessionCrew("session:s", store.SessionCrew{Crew: c.crew, ClaimedBy: "pi-05", ClaimedAt: panelT0}))
 		lifecycle(c.dir)
