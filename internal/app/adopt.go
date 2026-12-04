@@ -356,7 +356,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	// process gone from another pane. It keeps its handle and is not
 	// departing anywhere.
 	moved := hasOwn && own.Live() && own.BlockID != loc.Block
-	handle := own.Handle
+	handle, launch := own.Handle, ""
 	if !hasOwn {
 		// A launcher's reservation names it, when it still holds; otherwise
 		// it is named afresh.
@@ -370,6 +370,8 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		}
 		if handle = reserved; !ok {
 			handle = core.NameHandle(kind, taken)
+		} else {
+			launch = store.LaunchID(in.Reservation)
 		}
 	}
 	// Where it runs, for admission and a later resume; and who summoned it,
@@ -456,7 +458,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		id = own.Identity
 		id.FirstAdoptedAt = own.InitialAdoptedAt()
 	} else {
-		id.Task = core.InitialTask(blk.Label)
+		id.Task, id.Launch = core.InitialTask(blk.Label), launch
 	}
 	id.Role = role
 	id = id.WithSession(in.SessionID)

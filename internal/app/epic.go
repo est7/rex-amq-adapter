@@ -441,7 +441,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
 		}
-		rec.State, rec.PriorSessions, rec.LeadHandle, rec.UpdatedAt = store.EpicCreating, prior, leadHandle, e.Now().UTC()
+		rec.State, rec.PriorSessions, rec.LeadHandle, rec.LeadLaunch, rec.UpdatedAt = store.EpicCreating, prior, leadHandle, store.LaunchID(leadRes), e.Now().UTC()
 		if err := e.Store.PutEpicOp(*rec); err != nil {
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err)

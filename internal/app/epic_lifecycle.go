@@ -581,15 +581,19 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 	return true, nil
 }
 
-// launchedBy is the sessions of candidates in which op's lead, under the
-// handle op reserved for it, holds its lease: the launch identity of an
-// open no record names.
+// launchedBy is the sessions of candidates in which op's own lead holds
+// its lease: the agent of the handle op reserved, adopted by this launch's
+// reservation (its identity's Launch is op's), not a later launch that
+// reused the handle. That is the launch identity of an open no record names.
 func (e Env) launchedBy(op store.EpicOpRecord, candidates []string) ([]string, error) {
-	if op.LeadHandle == "" {
+	if op.LeadHandle == "" || op.LeadLaunch == "" {
 		return nil, nil
 	}
 	l, ok, err := e.Store.LeaseOf(op.LeadHandle)
 	if err != nil || !ok {
+		return nil, err
+	}
+	if r, ok, err := e.agentOf(op.LeadHandle); err != nil || !ok || r.Launch != op.LeadLaunch {
 		return nil, err
 	}
 	if !slices.Contains(candidates, l.SessionID) || op.Server != "" && l.Server != "" && l.Server != op.Server {

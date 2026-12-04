@@ -471,7 +471,9 @@ func TestOpenEpicOpIDCreatesOnceWhenRexMadeNone(t *testing.T) {
 // session's policy was written binds no session by its label: with a
 // stranger of the same label beside it, and then alone while its lead has
 // not started, the retry refuses and creates nothing; once the lead holds
-// its lease under the handle the op reserved for it, the retry finds its own.
+// its lease under the handle the op reserved for it, adopted by that
+// launch's reservation (not a later launch that reused the handle), the
+// retry finds its own.
 func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
@@ -505,7 +507,13 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	if op.State != store.EpicCreating || op.LeadHandle == "" {
 		t.Fatalf("a refused retry recorded a session, or the op reserved no lead: %+v", op)
 	}
-	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now()})
+	// Its handle, reused by a later launch whose reservation took it once
+	// the op's expired unclaimed, is not its lead.
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: store.LaunchID("another launch")})
+	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
+		t.Fatalf("its handle under another launch: %v", err)
+	}
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
 	again, err := openWithin(e, loc, req, 100*time.Millisecond)
 	if !again.Replayed || again.SessionID != "session:epic-1" || len(term.sessions_) != 2 {
 		t.Fatalf("with its lead started: %+v (%v); sessions %d", again, err, len(term.sessions_))
@@ -614,7 +622,7 @@ func TestOpenEpicOpIDFindsTheSessionACreateThatFailedMade(t *testing.T) {
 	if res, err := openWithin(e, loc, req, 100*time.Millisecond); !isCode(err, fault.Conflict) || res.Replayed || len(term.sessions_) != 1 {
 		t.Fatalf("a retry before its lead started: %+v %v; sessions %d", res, err, len(term.sessions_))
 	}
-	adoptPane(t, e, "block:epic-1-1", op.LeadHandle, implementerRole)
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
 	again, _ := openWithin(e, loc, req, 100*time.Millisecond)
 	if !again.Replayed || again.SessionID != "session:epic-1" || len(term.sessions_) != 1 {
 		t.Fatalf("retry %+v; sessions %d", again, len(term.sessions_))
