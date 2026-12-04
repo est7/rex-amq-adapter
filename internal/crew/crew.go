@@ -11,9 +11,11 @@
 //	members: implementer, reviewer
 //	--- roles/<role>.md holds the role prompts used
 //
-// in any session. Directories are searched in order, the first file found wins
-// whole: the project's .agents/crews (from the agent's directory upwards),
-// the user's ~/.config/rex-amq-adapter/crews, then the prompts built in.
+// in any session. Every crew and prompt is built in: the binary is their one
+// source, so upgrading it updates what agents read. The project's
+// .agents/crews (from the agent's directory upwards) and the user's
+// ~/.config/rex-amq-adapter/crews set only routing.toml (routing.go); a
+// prompt file in either is not read.
 package crew
 
 import (
@@ -35,8 +37,7 @@ var builtin embed.FS
 const Conventions = "team-conventions.md"
 
 // notRoles are files in a crew directory that are not role prompts. A crew's
-// goal.md describes a mission (Runner's format); the orchestrator role's prompt is
-// roles/goal.md.
+// goal.md describes a mission (Runner's format).
 var notRoles = map[string]bool{Conventions: true, "goal.md": true, "readme.md": true}
 
 // Prompt is a prompt file's text and where it came from.
@@ -90,7 +91,7 @@ func (l Library) Crew(name string) (Crew, bool, error) {
 	if name == "" {
 		return Crew{}, false, nil
 	}
-	p, ok, err := l.find(path.Join(name, Conventions))
+	p, ok, err := l.prose().find(path.Join(name, Conventions))
 	if !ok || err != nil {
 		return Crew{}, ok, err
 	}
@@ -149,12 +150,24 @@ func (l Library) Role(crew, role string) (Prompt, bool, error) {
 	if role == "" {
 		return Prompt{}, false, nil
 	}
+	lib := l.prose()
 	if crew != "" && !notRoles[role+".md"] {
-		if p, ok, err := l.find(path.Join(crew, role+".md")); ok || err != nil {
+		if p, ok, err := lib.find(path.Join(crew, role+".md")); ok || err != nil {
 			return p, ok, err
 		}
 	}
-	return l.find(path.Join("roles", role+".md"))
+	return lib.find(path.Join("roles", role+".md"))
+}
+
+// prose is the layers prompts are read from: the built-in one alone.
+func (l Library) prose() Library {
+	var out Library
+	for _, layer := range l {
+		if layer.Dir == "" {
+			out = append(out, layer)
+		}
+	}
+	return out
 }
 
 func (l Library) find(name string) (Prompt, bool, error) {
@@ -187,12 +200,11 @@ type Entry struct {
 	Conventions bool
 }
 
-// List names every crew and shared role, with the layer each comes from. A
-// crew or role shadowed by a higher layer is listed once, from that layer.
+// List names every crew and shared role, all built in.
 func (l Library) List() ([]Entry, error) {
 	seen := map[string]bool{}
 	var out []Entry
-	for _, layer := range l {
+	for _, layer := range l.prose() {
 		dirs, err := fs.ReadDir(layer.FS, ".")
 		if err != nil {
 			return nil, err

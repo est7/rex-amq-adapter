@@ -182,25 +182,27 @@ func TestCrewCommands(t *testing.T) {
 		{[]string{"crew", "list", "a"}, 2, "usage"},
 		{[]string{"crew", "list", "-c", "."}, 2, "usage"},
 		{[]string{"crew", "show"}, 2, "usage"},
-		{[]string{"crew", "show", "pair", "extra"}, 2, "usage"},
-		{[]string{"crew", "show", "Pair"}, 2, "invalid_input"},
+		{[]string{"crew", "show", "design", "extra"}, 2, "usage"},
+		{[]string{"crew", "show", "Design"}, 2, "invalid_input"},
 		{[]string{"crew", "show", "no-such-crew"}, 4, "not_found"},
 		{[]string{"crew", "show", "--role", "no-such-role"}, 4, "not_found"},
+		{[]string{"crew", "show", "pair"}, 4, "not_found"},
+		{[]string{"crew", "show", "--role", "orchestrator"}, 4, "not_found"},
 		{[]string{"crew", "list"}, 0, ""},
 		{[]string{"crew", "list", "--cwd", t.TempDir()}, 0, ""},
-		{[]string{"crew", "show", "pair"}, 0, ""},
-		{[]string{"crew", "show", "pair", "--role", "reviewer"}, 0, ""},
-		{[]string{"crew", "show", "--role", "orchestrator"}, 0, ""},
+		{[]string{"crew", "show", "design"}, 0, ""},
+		{[]string{"crew", "show", "design", "--role", "reviewer"}, 0, ""},
+		{[]string{"crew", "show", "--role", "implementer"}, 0, ""},
 	})
-	_, env := machine(t, "crew", "show", "pair")
+	_, env := machine(t, "crew", "show", "design")
 	var show struct {
 		Role, Markdown string
 	}
-	if err := json.Unmarshal(env.Data, &show); err != nil || show.Role != "implementer" || !strings.Contains(show.Markdown, "## Team conventions of crew pair") {
-		t.Errorf("crew show pair: %v %+v", err, show)
+	if err := json.Unmarshal(env.Data, &show); err != nil || show.Role != "architect" || !strings.Contains(show.Markdown, "## Team conventions of crew design") {
+		t.Errorf("crew show design: %v %+v", err, show)
 	}
-	r := invoke(t, "", "crew", "show", "pair", "--text")
-	if r.code != 0 || !strings.HasPrefix(r.stdout, "crew pair (built-in)") || r.stdout != show.Markdown {
+	r := invoke(t, "", "crew", "show", "design", "--text")
+	if r.code != 0 || !strings.HasPrefix(r.stdout, "crew design (built-in)") || r.stdout != show.Markdown {
 		t.Errorf("crew show --text is not the raw markdown:\n%s", r.stdout)
 	}
 }
@@ -228,23 +230,53 @@ func TestCrewListListsCrewsAndRolesWithTheirPurpose(t *testing.T) {
 	for i, c := range got.Items {
 		crews[c.Name] = i
 	}
-	pair, ok := crews["pair"]
-	if !ok || len(got.Items) != 5 || got.Total != 5 {
+	design, ok := crews["design"]
+	if !ok || len(got.Items) != 1 || got.Total != 1 {
 		t.Fatalf("crews: %+v", got.Items)
 	}
-	if c := got.Items[pair]; c.Lead != "implementer" || strings.Join(c.Members, ",") != "implementer,reviewer" || c.Layer != "built-in" || !strings.HasPrefix(c.Purpose, "This crew is a two-agent loop") || strings.Contains(c.Purpose, "\n") {
-		t.Errorf("pair: %+v", c)
+	if c := got.Items[design]; c.Lead != "architect" || strings.Join(c.Members, ",") != "architect,architect" || c.Layer != "built-in" || !strings.HasPrefix(c.Purpose, "This crew argues a design") || strings.Contains(c.Purpose, "\n") {
+		t.Errorf("design: %+v", c)
 	}
 	roles := map[string]string{}
 	for _, r := range got.Roles {
 		roles[r.Name] = r.Purpose
 	}
-	if !strings.HasPrefix(roles["orchestrator"], "You are the orchestrator") || roles["personal"] == "" || !strings.HasPrefix(roles["consultant"], "You are a consultant") || len(got.Roles) != 9 {
+	var names []string
+	for _, r := range got.Roles {
+		names = append(names, r.Name)
+	}
+	if strings.Join(names, ",") != "architect,consultant,implementer,personal,reviewer" || roles["personal"] == "" || !strings.HasPrefix(roles["consultant"], "You are a consultant") {
 		t.Errorf("roles: %+v", got.Roles)
 	}
 	r := invoke(t, "", "crew", "list", "--text")
 	if r.code != 0 || !strings.Contains(r.stdout, "(any session)") {
 		t.Errorf("crew list --text:\n%s", r.stdout)
+	}
+}
+
+// A prompt is built in alone: a roles/reviewer.md in the user's or the
+// project's crews directory changes nothing `crew show` prints, while the
+// user's routing.toml still routes the role.
+func TestCrewShowReadsOnlyTheBuiltInPrompt(t *testing.T) {
+	isolate(t)
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "rex-amq-adapter", "crews")
+	project := filepath.Join(t.TempDir(), ".agents", "crews")
+	for _, d := range []string{cfg, project} {
+		if err := os.MkdirAll(filepath.Join(d, "roles"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "roles", "reviewer.md"), []byte("SHADOW-SENTINEL"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "routing.toml"), []byte("[role.reviewer]\nharness = [\"pi\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"crew", "show", "--role", "reviewer", "--text"}, {"crew", "show", "--role", "reviewer", "--text", "--cwd", filepath.Dir(filepath.Dir(project))}} {
+		r := invoke(t, "", args...)
+		if r.code != 0 || strings.Contains(r.stdout, "SHADOW-SENTINEL") || !strings.Contains(r.stdout, "You are the reviewer.") || !strings.Contains(r.stdout, "pi") {
+			t.Errorf("%v: exit %d\n%s", args, r.code, r.stdout)
+		}
 	}
 }
 

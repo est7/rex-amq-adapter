@@ -223,7 +223,7 @@ func TestAnEpicCreatedJustBeforeItsOpenerGivesUpStillGetsItsPolicy(t *testing.T)
 		close(held)
 		cancel()
 	}
-	e.Crews = func(string) crew.Library { return crew.Load("") }
+	e.Crews = func(string) crew.Library { return testCrews() }
 	_, _ = e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "open it", Crew: "pair"})
 	if len(term.sessions_) != 1 {
 		t.Fatalf("setup: sessions created %d", len(term.sessions_))

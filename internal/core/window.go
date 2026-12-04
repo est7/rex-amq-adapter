@@ -181,6 +181,9 @@ func reportingPeer(peers []Peer) Peer {
 type Briefing struct {
 	Crew, Conventions, ConventionsPath string
 	Role, RolePrompt, RolePath         string
+	// Harness is the agent's harness, whose own quirks (HarnessNote) the
+	// notice adds; role prompts name no harness.
+	Harness Kind
 	// NameConventions and NameRole name a prompt instead of inlining it. The
 	// start notice's allocator sets them as it makes room; a prompt longer
 	// than MaxInline is named whatever they say.
@@ -207,7 +210,19 @@ func briefNotice(b Briefing) string {
 	if b.RolePrompt != "" {
 		parts = append(parts, prompt("Your role here is "+b.Role, b.RolePrompt, b.RolePath, b.NameRole, rolePointer(b.Crew, b.Role)))
 	}
+	if n := HarnessNote(b.Harness); n != "" && len(parts) > 0 {
+		parts = append(parts, n)
+	}
 	return strings.Join(parts, "\n\n")
+}
+
+// HarnessNote is what an agent on kind must know of its own harness to
+// follow its role: "" for a harness with nothing to add.
+func HarnessNote(kind Kind) string {
+	if kind == Agy {
+		return "On agy: keep scratch notes and task lists in `brain/<id>/scratch/`, since any other `brain/<id>/` file raises a plan review that waits for a human; never call `EnterPlanMode` or set `RequestFeedback: true`, which wait for one too."
+	}
+	return ""
 }
 
 // conventionsPointer is how the notice names crew crew's conventions when

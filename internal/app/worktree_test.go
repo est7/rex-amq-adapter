@@ -130,7 +130,8 @@ func TestADeliveryEpicsLeadStartsInItsWorktree(t *testing.T) {
 
 // No worktree is taken for a design Epic, a directory outside git, or with
 // no git-slot: the lead starts in the Epic's dir, and the result says why,
-// never a worktree.
+// never a worktree; a delivery lead is told it starts in the checkout
+// itself, and why, so it takes a worktree of its own.
 func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 	for _, c := range []struct {
 		name, crew, why string
@@ -159,7 +160,15 @@ func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 			if res.SessionID == "" || res.Worktree != nil || res.NoWorktree != c.why || len(slots.calls) != 0 {
 				t.Fatalf("%+v (%v); git-slot calls %q", res, err, slots.calls)
 			}
-			if p := term.sessions_[0].panes[0]; p.Dir != dir || strings.Contains(strings.Join(p.Command, " "), "You start in ") {
+			p := term.sessions_[0].panes[0]
+			brief := strings.Join(p.Command, " ")
+			// Only a git checkout left without a slot is told to keep its
+			// branch clear; outside git there is no branch to cut.
+			checkout := "You start in " + dir + ", the repository's checkout itself: no worktree was allocated for this Epic (" + c.why + "). Leave its branch and changes alone"
+			bare := "You start in " + dir + ": no worktree was allocated for this Epic (" + c.why + ")."
+			told := map[string]bool{noWorktreeDesign: false, noWorktreeNoGit: strings.HasSuffix(brief, bare), noWorktreeNoSlot: strings.Contains(brief, checkout)}[c.why]
+			wrong := c.why != noWorktreeNoSlot && strings.Contains(brief, "Slice branches") || c.why == noWorktreeDesign && strings.Contains(brief, "You start in ")
+			if p.Dir != dir || told != (c.crew != designCrew) || wrong || strings.Contains(brief, "a worktree on branch") || strings.Contains(brief, "in your worktree") {
 				t.Fatalf("the lead's pane %+v", p)
 			}
 		})

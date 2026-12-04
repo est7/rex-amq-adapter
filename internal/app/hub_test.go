@@ -37,7 +37,7 @@ func hubWorld(t *testing.T) (Env, *fakeTerm, string) {
 		fgs:      map[string]rex.Process{},
 	}
 	e := realAmqEnv(t, term)
-	e.Crews = func(string) crew.Library { return crew.Load("") }
+	e.Crews = func(string) crew.Library { return testCrews() }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	e.Getenv = func(k string) string {
 		if k == "ME_HUB" {

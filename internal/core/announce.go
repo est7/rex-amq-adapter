@@ -136,7 +136,7 @@ func SessionNotice(h Handle, role, bin string, unread int) string {
 	if RoleCaps(role).StartsPeers() {
 		// A personal agent never starts a peer: it opens an Epic, which its
 		// role prompt teaches.
-		s += " Before you start or summon a peer, run `" + bin + " skill show peers --text`; `" + bin + " skill list` lists the topics."
+		s += " Before you start or summon a peer, run `" + bin + " skill show session --text`; `" + bin + " skill list` lists the topics."
 	}
 	if unread > 0 {
 		s += fmt.Sprintf(" You have %d unread message(s): drain them with `%s mail drain --include-body` and act on them.", unread, bin)

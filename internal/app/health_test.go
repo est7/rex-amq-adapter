@@ -764,7 +764,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 	}
 
 	e2, _, _, _, _, _ := healthWorld(t)
-	e2.Crews = func(string) crew.Library { return crew.Load("") }
+	e2.Crews = func(string) crew.Library { return testCrews() }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	member := claude04(t, e2)
 	member.Role = "reviewer"

@@ -200,7 +200,7 @@ agent. Adoption, in order:
 
 ### Role, owned by the identity
 
-What an agent is for (`reviewer`, `orchestrator`) is
+What an agent is for (`reviewer`, `implementer`) is
 `identity.role`, not part of the handle, so an agent can take a role, or
 change it, and keep its handle (`agent join`, below). A new agent takes the role its
 pane label names (`rex split --label reviewer -- codex --no-daemon` → handle
@@ -345,7 +345,7 @@ the ledger does not know is a follower only while it shows Rex's placeholder,
 while exactly one live agent is in it, beside any number of blocks without
 one (a preview, a shell). A follower of several agents that still shows the
 pane label it was last given drops to that label's task
-(`orchestrator(claude-03) | audit` becomes `audit`), since one member's label
+(`implementer(claude-03) | audit` becomes `audit`), since one member's label
 would read as the whole team's in `agent list`'s `tab`; one showing no task
 keeps its label until one agent is left. The adapter's tabs of other kinds
 (the watchdog's `overflow`) stay unrecorded and are never renamed. A follower
@@ -772,7 +772,7 @@ learns both with its identity, at adoption:
   (`complete: false`); a notice still over budget is cut before its tail, which stays whole. Built-in prompts degrade
   too: before this allocator only file-backed prompts could become a pointer.
   A role that can start peers reads "Before you start or summon a peer, run
-  `<bin> skill show peers --text`; `<bin> skill list` lists the topics." in
+  `<bin> skill show session --text`; `<bin> skill list` lists the topics." in
   its identity notice; a personal agent does not.
 - A session without a crew gives role prompts only, so a reviewer started
   anywhere is still briefed. An agent without a role in such a session hears
@@ -785,8 +785,7 @@ learns both with its identity, at adoption:
   `blocker` or `should` needs a run or a traced path, else it is a `nit`. It
   builds or tests only in a temporary detached worktree of its own, since
   council seats share one checkout.
-- Review tiers, in the `pair` conventions, the orchestrator's prompt, and
-  the guide's `review` topic (tstack's single-seat loop, here `solo-loop`,
+- Review tiers, in an Epic lead's brief and the guide's `epic` topic (tstack's single-seat loop, here `solo-loop`,
   and `council`, taken as written, with no round cap or default score of our
   own): by default (`solo-loop`) one seat of
   another family, 3 rounds, extended to 5 only for security, permissions,
@@ -805,21 +804,22 @@ learns both with its identity, at adoption:
   `SessionStart` always briefs, so an agent keeps its briefing across a
   compaction. Lazy adoption briefs only a session new to the handle, or one
   whose adoption never finished.
-- Built in: roles `implementer`, `reviewer`, `qa`, `architect`, `writer`,
-  `editor`; crews `pair`, `ship`, `dev`, `docs` (with its own `architect`),
-  `design`, rewritten from Runner's examples (MIT, see
-  `internal/crew/builtin/NOTICE.md`). The file layout follows Runner's, so a
-  crew can move between the two once its conventions say who to message
-  rather than how.
+- Built in, and built in only: roles `architect`, `consultant`,
+  `implementer`, `personal`, `reviewer`, and crew `design`, rewritten from
+  Runner's examples (MIT, see `internal/crew/builtin/NOTICE.md`). Prompts
+  have one source: `crew.Library`'s `Role`, `Crew`, and `List` read the
+  built-in layer alone, so a `roles/<role>.md` or crew directory in the
+  user's or a project's crews directory is never read; those layers set
+  `routing.toml` only. No prompt names a harness: what a harness needs of
+  its own (agy's scratch directory and the tools that wait for a human) is
+  `core.HarnessNote`, which the start notice appends for that harness's
+  agents only.
 - A crew's conventions may open with a header naming its lead and members
-  (`---` / `lead: implementer` / `members: implementer, reviewer` / `---`),
+  (`---` / `lead: architect` / `members: architect, architect` / `---`),
   which is stripped before an agent reads them; an unknown key or an
-  unclosed header is an error. The built-in crews: pair (lead implementer;
-  implementer, reviewer), ship (implementer; implementer, reviewer, qa), dev
-  (architect; architect, implementer, reviewer), design (architect;
-  architect, architect), docs (architect; architect, writer, editor).
-  `crew list` lists each crew's lead and members (its role files when it
-  declares none).
+  unclosed header is an error. The built-in crew: design (architect;
+  architect, architect). `crew list` lists each crew's lead and members
+  (its role files when it declares none).
 - `rex-amq-adapter agent join [CREW] [--role R]` makes the calling agent take a
   role where it stands: the agent the user is talking to becomes the crew's
   lead instead of briefing a new one in another tab. With CREW it claims the
@@ -933,7 +933,7 @@ running. The target is resolved in the caller's Rex session:
    in the caller's directory or `--cwd` (`start`); the caller awaits its
    adoption and then delivers. `--cwd` always means a new agent there: it
    refuses a handle, and a directory a live agent of the role works in. A
-   read-only role (`core.ReadOnly`: reviewer, editor, qa, architect) only
+   read-only role (`core.ReadOnly`: reviewer, architect) only
    reads the checkout, so a council seats one per harness there (a caller
    of the role in that directory holds its own harness's seat, `self`): it is refused only
    when a live seat on the same harness works in that directory (`--harness`
@@ -1037,8 +1037,7 @@ unadopted token stops holding its place after `store.PendingSummonFor`
 (2 minutes). The harness is the role's routing unless `--harness` names one
 (`crew.Library.Routing`: `routing.toml`, the project's over the user's over
 the built-in, role by role, `[role."*"]` for a role without a table): any
-role but a review role starts on its first harness; `reviewer`, `editor`, and
-`qa` start on the first of their harnesses whose routed model is a known
+role but the reviewer starts on its first harness; `reviewer` starts on the first of their harnesses whose routed model is a known
 family other than the caller's recorded model's (`core.Family`: the model
 name's prefix, else the harness's own; Pi on its default is unknown and never
 counts as another), that the summoner's PATH finds, and whose preflight

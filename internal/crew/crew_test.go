@@ -3,59 +3,69 @@ package crew
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
 
-func lib() Library {
+// Every prompt is built in: a project's or the user's crews directory sets
+// routing.toml only, and a crew, role, or conventions file in it, shadowing
+// a built-in one or not, is never read.
+func TestPromptsComeOnlyFromTheBuiltInLayer(t *testing.T) {
 	project := fstest.MapFS{
-		"pair/team-conventions.md": {Data: []byte("project pair conventions")},
-		"pair/reviewer.md":         {Data: []byte("project pair reviewer")},
-		"roles/qa.md":              {Data: []byte("project qa")},
-		"pair/goal.md":             {Data: []byte("not a role")},
+		"design/team-conventions.md": {Data: []byte("project design conventions")},
+		"design/architect.md":        {Data: []byte("project design architect")},
+		"roles/qa.md":                {Data: []byte("project qa")},
 	}
 	user := fstest.MapFS{
-		"roles/reviewer.md":        {Data: []byte("user reviewer")},
+		"roles/reviewer.md":        {Data: []byte("SHADOW-SENTINEL user reviewer")},
 		"solo/team-conventions.md": {Data: []byte("user solo conventions")},
 	}
-	return Library{{Name: "project", FS: project, Dir: "/p"}, {Name: "user", FS: user, Dir: "/u"}, Load("")[len(Load(""))-1]}
-}
-
-// The first layer holding a file wins it whole; a crew's own role prompt
-// beats the shared one in any layer; a tab naming no crew gets shared roles.
-func TestLookupOrder(t *testing.T) {
-	l := lib()
-	for _, tc := range []struct {
-		crew, role, want, path string
-	}{
-		{"pair", "reviewer", "project pair reviewer", "/p/pair/reviewer.md"},
-		{"", "reviewer", "user reviewer", "/u/roles/reviewer.md"},
-		{"solo", "reviewer", "user reviewer", "/u/roles/reviewer.md"},
-		{"pair", "qa", "project qa", "/p/roles/qa.md"},
-		{"pair", "implementer", "You are the implementer.", ""},
-		{"docs", "architect", "You are the documentation architect.", ""},
-		{"", "architect", "You are an architect.", ""},
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	l := append(Library{{Name: "project", FS: project, Dir: "/p"}, {Name: "user", FS: user, Dir: "/u"}}, Builtin()...)
+	for _, tc := range []struct{ crew, role, want string }{
+		{"design", "architect", "You are an architect."},
+		{"", "reviewer", "You are the reviewer."},
+		{"solo", "reviewer", "You are the reviewer."},
+		{"design", "implementer", "You are the implementer."},
 	} {
 		p, ok, err := l.Role(tc.crew, tc.role)
-		if err != nil || !ok || !strings.HasPrefix(p.Text, tc.want) || p.Path != filepath.FromSlash(tc.path) {
-			t.Errorf("Role(%q, %q) = %+v %v %v, want %q from %q", tc.crew, tc.role, p, ok, err, tc.want, tc.path)
+		if err != nil || !ok || !strings.HasPrefix(p.Text, tc.want) || p.Path != "" {
+			t.Errorf("Role(%q, %q) = %+v %v %v, want the built-in %q", tc.crew, tc.role, p, ok, err, tc.want)
 		}
 	}
-	if p, ok, _ := l.Conventions("pair"); !ok || p.Text != "project pair conventions" {
-		t.Errorf("pair conventions: %+v", p)
+	if p, ok, _ := l.Conventions("design"); !ok || !strings.HasPrefix(p.Text, "This crew argues") || p.Path != "" {
+		t.Errorf("design conventions: %+v", p)
 	}
-	if _, ok, _ := l.Conventions("nosuch"); ok {
-		t.Error("an unknown crew has no conventions")
+	for _, crew := range []string{"solo", "nosuch"} {
+		if _, ok, _ := l.Conventions(crew); ok {
+			t.Errorf("crew %s has conventions", crew)
+		}
+	}
+	if _, ok, _ := l.Role("", "qa"); ok {
+		t.Error("a project's role prompt was read")
 	}
 	for _, role := range []string{"", "team-conventions", "nosuch"} {
-		if _, ok, _ := l.Role("pair", role); ok {
+		if _, ok, _ := l.Role("design", role); ok {
 			t.Errorf("%q must not resolve to a role prompt", role)
 		}
 	}
+	entries, err := l.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Layer != "built-in" || e.Crew == "solo" || slices.Contains(e.Roles, "qa") {
+			t.Errorf("listed %+v", e)
+		}
+	}
 }
 
+// The built-in prompts are the five roles and the design crew, each small,
+// and none names a harness: a harness's quirks come from the adapter, for
+// that harness only (core.HarnessNote).
 func TestBuiltinCrewsAreCompleteAndSmall(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	l := Load("")
@@ -63,50 +73,66 @@ func TestBuiltinCrewsAreCompleteAndSmall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var crews []string
 	got := map[string]Entry{}
 	for _, e := range entries {
 		got[e.Crew] = e
-	}
-	for _, crew := range []string{"pair", "ship", "dev", "docs", "design"} {
-		if !got[crew].Conventions {
-			t.Errorf("built-in crew %s has no conventions: %+v", crew, got[crew])
+		if e.Crew != "" {
+			crews = append(crews, e.Crew)
 		}
 	}
-	if roles := strings.Join(got[""].Roles, ","); roles != "architect,consultant,editor,implementer,orchestrator,personal,qa,reviewer,writer" {
+	if strings.Join(crews, ",") != "design" || !got["design"].Conventions {
+		t.Errorf("crews %v: %+v", crews, got["design"])
+	}
+	if roles := strings.Join(got[""].Roles, ","); roles != "architect,consultant,implementer,personal,reviewer" {
 		t.Errorf("shared roles: %s", roles)
 	}
+	harness := regexp.MustCompile(`(?i)\b(claude|codex|agy|antigravity|gemini|pi)\b`)
 	for _, e := range entries {
-		names := append([]string{}, e.Roles...)
-		for _, r := range names {
+		for _, r := range e.Roles {
 			p, ok, err := l.Role(e.Crew, r)
 			if err != nil || !ok || len(p.Text) > 3000 {
 				t.Errorf("role %s/%s: %d bytes, ok %v, %v", e.Crew, r, len(p.Text), ok, err)
 			}
+			if m := harness.FindString(p.Text); m != "" {
+				t.Errorf("role %s/%s names harness %q", e.Crew, r, m)
+			}
 		}
 		if e.Conventions {
-			if p, _, _ := l.Conventions(e.Crew); len(p.Text) > 3000 {
+			p, _, _ := l.Conventions(e.Crew)
+			if len(p.Text) > 3000 {
 				t.Errorf("conventions of %s: %d bytes", e.Crew, len(p.Text))
+			}
+			if m := harness.FindString(p.Text); m != "" {
+				t.Errorf("conventions of %s name harness %q", e.Crew, m)
 			}
 		}
 	}
 }
 
+// A project's routing.toml is found from any directory below it, while
+// its prompt files are not read.
 func TestProjectCrewsAreFoundAboveTheAgentsDirectory(t *testing.T) {
 	root := t.TempDir()
-	crews := filepath.Join(root, ".agents", "crews", "roles")
+	crews := filepath.Join(root, ".agents", "crews")
 	deep := filepath.Join(root, "app", "src")
-	for _, d := range []string{crews, deep} {
+	for _, d := range []string{filepath.Join(crews, "roles"), deep} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(crews, "reviewer.md"), []byte("project reviewer"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(crews, "roles", "reviewer.md"), []byte("project reviewer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(crews, RoutingFile), []byte("[role.reviewer]\nharness = [\"pi\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	p, ok, err := Load(deep).Role("", "reviewer")
-	if err != nil || !ok || p.Text != "project reviewer" {
-		t.Fatalf("project role from a subdirectory: %+v %v %v", p, ok, err)
+	if r, err := Load(deep).Routing("reviewer"); err != nil || r.Layer != "project" {
+		t.Fatalf("project routing from a subdirectory: %+v %v", r, err)
+	}
+	if p, ok, err := Load(deep).Role("", "reviewer"); err != nil || !ok || p.Text == "project reviewer" {
+		t.Fatalf("a project role prompt was read: %+v %v %v", p, ok, err)
 	}
 }
 
@@ -115,35 +141,6 @@ func TestNameFoldsTabLabels(t *testing.T) {
 		if got := Name(in); got != want {
 			t.Errorf("Name(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// The orchestrator role is the shared prompt; a crew's goal.md is Runner's mission
-// description and stays out of the role lookup.
-func TestOrchestratorRoleComesFromTheSharedPromptOnly(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	builtin := Load("")
-	p, ok, err := builtin.Role("pair", "orchestrator")
-	if err != nil || !ok || !strings.Contains(p.Text, "coordinate") {
-		t.Fatalf("built-in orchestrator role: %v %v %q", ok, err, p.Text)
-	}
-	project := fstest.MapFS{"pair/goal.md": {Data: []byte("a mission description")}}
-	l := append(Library{{Name: "project", FS: project, Dir: "/p"}}, builtin...)
-	if p, _, _ := l.Role("pair", "orchestrator"); strings.Contains(p.Text, "mission description") {
-		t.Fatal("a crew's goal.md was read as the role prompt")
-	}
-	entries, err := builtin.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed := false
-	for _, e := range entries {
-		if e.Crew == "" {
-			listed = slices.Contains(e.Roles, "orchestrator")
-		}
-	}
-	if !listed {
-		t.Fatal("crews does not list the orchestrator role")
 	}
 }
 
@@ -156,11 +153,7 @@ func TestCrewHeaderDeclaresItsShape(t *testing.T) {
 		lead    string
 		members []string
 	}{
-		"pair":   {"implementer", []string{"implementer", "reviewer"}},
-		"ship":   {"implementer", []string{"implementer", "reviewer", "qa"}},
-		"dev":    {"architect", []string{"architect", "implementer", "reviewer"}},
 		"design": {"architect", []string{"architect", "architect"}},
-		"docs":   {"architect", []string{"architect", "writer", "editor"}},
 	} {
 		c, ok, err := l.Crew(name)
 		if err != nil || !ok || c.Lead != want.lead || !slices.Equal(c.Members, want.members) {
@@ -178,8 +171,8 @@ func TestCrewHeaderDeclaresItsShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Crew == "pair" && (e.Lead != "implementer" || !slices.Equal(e.Members, []string{"implementer", "reviewer"})) {
-			t.Errorf("listed pair: %+v", e)
+		if e.Crew == "design" && (e.Lead != "architect" || !slices.Equal(e.Members, []string{"architect", "architect"})) {
+			t.Errorf("listed design: %+v", e)
 		}
 	}
 }
@@ -206,7 +199,7 @@ func TestCrewHeaders(t *testing.T) {
 			t.Errorf("%q: %q %v %q", text, lead, members, body)
 		}
 	}
-	bad := Library{{Name: "project", FS: fstest.MapFS{"x/team-conventions.md": {Data: []byte("---\nleader: y\n---\n")}}, Dir: "/p"}}
+	bad := Library{{Name: "built-in", FS: fstest.MapFS{"x/team-conventions.md": {Data: []byte("---\nleader: y\n---\n")}}}}
 	if _, _, err := bad.Crew("x"); err == nil || !strings.Contains(err.Error(), "x/team-conventions.md") {
 		t.Errorf("a broken header is not reported with its file: %v", err)
 	}

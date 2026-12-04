@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/crew"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -19,26 +21,25 @@ func briefed(t *testing.T, tab, label string) (Env, *string) {
 	e := realAmqEnv(t, term)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var dir string
-	project := fstest.MapFS{"pair/reviewer.md": {Data: []byte("Project pair reviewer prompt.")}}
+	project := fstest.MapFS{"pair/reviewer.md": {Data: []byte("Project pair reviewer prompt.")}, "roles/implementer.md": {Data: []byte("Project implementer prompt.")}}
 	e.Crews = func(d string) crew.Library {
 		dir = d
-		builtin := crew.Load("")
-		return append(crew.Library{{Name: "project", FS: project, Dir: "/work/.agents/crews"}}, builtin[len(builtin)-1])
+		return append(crew.Library{{Name: "project", FS: project, Dir: "/work/.agents/crews"}}, testCrews()...)
 	}
 	return e, &dir
 }
 
 // A start notice carries, after the identity, the conventions of the crew
-// its Rex session works as and the prompt of the role the pane label names,
-// looked up from the agent's own directory.
+// its Rex session works as and the built-in prompt of the role the pane
+// label names; a project's prompt files beside the agent are not read.
 func TestStartNoticeCarriesCrewAndRole(t *testing.T) {
 	e, dir := briefed(t, "Window 82b616eb", "reviewer")
 	if err := e.Store.PutSessionCrew("session:s", store.SessionCrew{Crew: "pair"}); err != nil {
 		t.Fatal(err)
 	}
 	_, n := startPi(t, e, "block:a", "s1")
-	id, conv, role := strings.Index(n, "you are pi-01"), strings.Index(n, `crew "pair"`), strings.Index(n, "Project pair reviewer prompt.")
-	if id < 0 || conv < id || role < conv || !strings.Contains(n, "implementer builds, the reviewer critiques") {
+	id, conv, role := strings.Index(n, "you are pi-01"), strings.Index(n, `crew "pair"`), strings.Index(n, "Your role here is reviewer:\nYou are the reviewer.")
+	if id < 0 || conv < id || role < conv || !strings.Contains(n, "implementer builds, the reviewer critiques") || strings.Contains(n, "Project pair reviewer prompt.") {
 		t.Fatalf("start notice:\n%s", n)
 	}
 	if *dir != "/work/app" {
@@ -51,7 +52,7 @@ func TestStartNoticeCarriesCrewAndRole(t *testing.T) {
 func TestUnnamedTabGivesTheRoleOnly(t *testing.T) {
 	e, _ := briefed(t, "Pair", "implementer")
 	_, n := startPi(t, e, "block:a", "s1")
-	if !strings.Contains(n, "Your role here is implementer:\nYou are the implementer.") || strings.Contains(n, "Team conventions") {
+	if !strings.Contains(n, "Your role here is implementer:\nYou are the implementer.") || strings.Contains(n, "Team conventions") || strings.Contains(n, "Project implementer prompt.") {
 		t.Fatalf("start notice:\n%s", n)
 	}
 }
@@ -62,5 +63,43 @@ func TestNoCrewNoRoleNoBriefing(t *testing.T) {
 	_, n := startPi(t, e, "block:a", "s1")
 	if strings.Contains(n, "\n\n") || strings.Contains(n, "role here") {
 		t.Fatalf("start notice:\n%s", n)
+	}
+}
+
+// A harness's quirks reach only that harness's agents, from the adapter:
+// an agy agent's start notice carries agy's note after its role prompt,
+// another harness's does not, and no role prompt names a harness.
+func TestAHarnessNoteReachesOnlyItsHarness(t *testing.T) {
+	e, _ := briefed(t, "Window 82b616eb", "implementer")
+	n := notice(t, e, EventSessionStart, core.Agy, "block:a", "s1")
+	note := core.HarnessNote(core.Agy)
+	if note == "" || !strings.Contains(note, "brain/<id>/scratch/") || !strings.Contains(n, "You are the implementer.") || !strings.Contains(n, note) || strings.Index(n, note) < strings.Index(n, "You are the implementer.") {
+		t.Fatalf("agy start notice:\n%s", n)
+	}
+	t.Cleanup(func() { _ = e.Depart(context.Background(), Location{Block: "block:a"}, HookInput{}) })
+	e2, _ := briefed(t, "Window 82b616eb", "implementer")
+	_, other := startPi(t, e2, "block:a", "s2")
+	if strings.Contains(other, "brain/<id>") || !strings.Contains(other, "You are the implementer.") {
+		t.Fatalf("pi start notice:\n%s", other)
+	}
+	for _, k := range []core.Kind{core.Claude, core.Codex, core.Pi} {
+		if core.HarnessNote(k) != "" {
+			t.Errorf("%s has a note", k)
+		}
+	}
+}
+
+// A session an older adapter left working as a retired crew, with an agent
+// labelled a retired role, still adopts its agents: with no prompt for
+// either, the start notice carries no briefing and nothing fails.
+func TestARetiredCrewAndRoleBriefNothing(t *testing.T) {
+	e, _ := briefed(t, "Window 82b616eb", "orchestrator")
+	e.Crews = func(string) crew.Library { return crew.Load("") }
+	if err := e.Store.PutSessionCrew("session:s", store.SessionCrew{Crew: "pair", ClaimedBy: "claude-07"}); err != nil {
+		t.Fatal(err)
+	}
+	h, n := startPi(t, e, "block:a", "s1")
+	if h == "" || strings.Contains(n, "Team conventions") || strings.Contains(n, "Your role here") {
+		t.Fatalf("start notice of %s:\n%s", h, n)
 	}
 }

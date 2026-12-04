@@ -90,14 +90,14 @@ func TestSummonReviewerDefaultSkipsTheCallersFamily(t *testing.T) {
 	if err := putSeed(e.Store, seedOf(caller)); err != nil {
 		t.Fatal(err)
 	}
-	res := summon(t, e, loc, "qa", func(r *SummonRequest) { r.Asked = "test it" })
+	res := summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "test it" })
 	if res.Action != "start" || res.Harness != core.Agy || launchProgram(term.launches[0])[0] != "agy" {
-		t.Fatalf("a Codex caller's qa: %+v", res)
+		t.Fatalf("a Codex caller's reviewer: %+v", res)
 	}
 
 	e, term, loc = summonWorld(t)
 	e.LookPath = installedOnly(core.Agy, core.Claude)
-	res = summon(t, e, loc, "editor", func(r *SummonRequest) { r.Asked = "edit it" })
+	res = summon(t, e, loc, "reviewer", func(r *SummonRequest) { r.Asked = "review it" })
 	if res.Action != "start" || res.Harness != core.Agy || len(res.Passed) != 1 || res.Passed[0] != "codex: not installed" {
 		t.Fatalf("no codex installed: %+v", res)
 	}

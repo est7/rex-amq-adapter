@@ -9,6 +9,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -228,7 +229,7 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 			return joinPlan{}, err
 		}
 		if !found {
-			return joinPlan{}, fmt.Errorf("no crew %q: `rex-amq-adapter crew list` lists them", name)
+			return joinPlan{}, fault.New(fault.NotFound, "no crew %q: `rex-amq-adapter crew list` lists them", name).With("kind", "crew")
 		}
 		c.Name = name
 		if role == "" {
