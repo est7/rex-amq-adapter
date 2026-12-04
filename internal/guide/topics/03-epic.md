@@ -61,7 +61,7 @@ Outside a personal pane, pass `--hub` or `--personal`.
 
 The lead of a delivery Epic runs its goal contract with skill `run-goal`:
 
-- At most 3 Slices, one after another in its worktree, each with green
+- At most 3 Slices, one after another, each on its own branch with green
   Checkpoints.
 - Keep one reviewer of another model family for every Slice:
   `rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,

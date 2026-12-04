@@ -569,7 +569,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("role", cli.KindRole, "the role"), f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Doc: true,
 			Result:   "{crew, role, lead, members, routing, markdown}; --text prints the markdown",
-			Examples: []string{"rex-amq-adapter crew show pair --text", "rex-amq-adapter crew show --role reviewer"},
+			Examples: []string{"rex-amq-adapter crew show design --text", "rex-amq-adapter crew show --role reviewer"},
 			Run:      crewShow,
 		},
 		// trust

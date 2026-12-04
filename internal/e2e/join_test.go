@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"encoding/json"
+	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/store"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,44 +46,63 @@ func (w *world) tabLabel(tb *tab, block string) string {
 }
 
 // The agent the user talks to leads the crew where it stands: alone in its
-// tab, `join pair` makes it the implementer and claims pair for its Rex
+// tab, `join design` makes it the architect and claims design for its Rex
 // session, and its tab keeps following its pane label.
 func TestAnAgentAloneInItsTabJoinsACrew(t *testing.T) {
 	w := newWorld(t)
 	tb := w.newTab("lead", "")
 	w.ready("lead")
-	w.typeInto(tb.first, "agent join pair")
+	w.typeInto(tb.first, "agent join design")
 	w.until("the join to finish", 10*time.Second, func() bool { return strings.Contains(w.joined("lead"), "exit=") })
 	out := w.joined("lead")
 	h := w.handleOf("lead")
-	if !strings.Contains(out, "exit=0") || !strings.Contains(out, "implementer("+h+")") || !strings.Contains(out, "this Rex session is crew pair") || !strings.Contains(out, "still needs reviewer") {
+	if !strings.Contains(out, "exit=0") || !strings.Contains(out, "architect("+h+")") || !strings.Contains(out, "this Rex session is crew design") || !strings.Contains(out, "still needs architect") {
 		t.Fatalf("join:\n%s\n%s", out, w.dump())
 	}
-	w.until("the tab to follow its agent", 5*time.Second, func() bool { return w.tabLabel(tb, tb.first) == "implementer("+h+")" })
-	if out, code := w.adapterIn(tb.first, "agent", "list"); code != 0 || !strings.Contains(out, "implementer") {
+	w.until("the tab to follow its agent", 5*time.Second, func() bool { return w.tabLabel(tb, tb.first) == "architect("+h+")" })
+	if out, code := w.adapterIn(tb.first, "agent", "list"); code != 0 || !strings.Contains(out, "architect") {
 		t.Errorf("agent list after join: %d\n%s", code, out)
 	}
 }
 
-// A crew is the session's: beside another agent `join pair` claims it
-// without renaming the tab, and a mate that then asks for another crew is
-// refused, naming the crew and who works in it.
-func TestJoinClaimsTheSessionAndRefusesASecondCrew(t *testing.T) {
+// A crew is the session's: beside another agent `join design` claims it
+// without renaming the tab, and a retired crew's name is no crew at all.
+func TestJoinClaimsTheSessionBesideAnotherAgent(t *testing.T) {
 	w := newWorld(t)
 	tb := w.newTab("lead", "")
 	w.ready("lead")
 	mate := tb.split("mate", "")
 	w.ready("mate")
 	before := w.tabLabel(tb, tb.first)
-	w.typeInto(tb.first, "agent join pair")
+	w.typeInto(tb.first, "agent join design")
 	w.until("the join to finish", 10*time.Second, func() bool { return strings.Contains(w.joined("lead"), "exit=") })
-	if out := w.joined("lead"); !strings.Contains(out, "exit=0") {
+	if out := w.joined("lead"); !strings.Contains(out, "exit=0") || !strings.Contains(out, "this Rex session is crew design") {
 		t.Fatalf("join beside another agent:\n%s\n%s", out, w.dump())
 	}
-	if got := w.tabLabel(tb, tb.first); got == "pair" || got != before {
+	if got := w.tabLabel(tb, tb.first); got == "design" || got != before {
 		t.Errorf("tab renamed to %q, was %q", got, before)
 	}
-	w.typeInto(mate, "agent join ship")
+	w.typeInto(mate, "agent join pair")
+	w.until("the mate's join to finish", 10*time.Second, func() bool { return strings.Contains(w.joined("mate"), "exit=") })
+	if out := w.joined("mate"); !strings.Contains(out, "exit=4") || !strings.Contains(out, `"code":"not_found"`) || !strings.Contains(out, `no crew \"pair\"`) {
+		t.Fatalf("a retired crew's name:\n%s", out)
+	}
+}
+
+// A session an older adapter left working as a crew since retired keeps
+// that claim: a mate asking for another crew is refused, naming the crew
+// and who works in it.
+func TestJoinRefusesASecondCrewInTheSession(t *testing.T) {
+	w := newWorld(t)
+	tb := w.newTab("lead", "")
+	w.ready("lead")
+	mate := tb.split("mate", "")
+	w.ready("mate")
+	st := store.Store{P: store.Paths{Home: w.home}}
+	if err := st.PutSessionCrew(tb.session, store.SessionCrew{Crew: "pair", ClaimedBy: core.Handle(w.handleOf("lead")), ClaimedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	w.typeInto(mate, "agent join design")
 	w.until("the mate's join to finish", 10*time.Second, func() bool { return strings.Contains(w.joined("mate"), "exit=") })
 	out := w.joined("mate")
 	if strings.Contains(out, "exit=0") || !strings.Contains(out, "another crew (pair") || !strings.Contains(out, w.handleOf("lead")) {

@@ -228,7 +228,7 @@ func TestDesignBrief(t *testing.T) {
 			}
 			cmd := term.sessions_[0].panes[0].Command
 			brief := cmd[len(cmd)-1]
-			for _, forbidden := range []string{"/goal", "run-goal", "Execute the goal contract"} {
+			for _, forbidden := range []string{"/goal", "run-goal", "Execute the goal contract", "ledger", "vote"} {
 				if strings.Contains(brief, forbidden) {
 					t.Errorf("the design brief contains %q: %q", forbidden, brief)
 				}
@@ -240,6 +240,7 @@ func TestDesignBrief(t *testing.T) {
 				"--kind brainstorm",
 				"`spec.md`", "`NN-<slug>.md`", "never in the repository",
 				"lint_goal.py",
+				"closing round", "`spec.md` path and its sha256", "`sign-off <sha256>` or a dissent of at most five lines",
 				"rex-amq-adapter epic handback @",
 				"--artifact spec.md=@",
 				goal,

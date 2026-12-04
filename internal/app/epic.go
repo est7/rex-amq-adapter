@@ -440,8 +440,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	start := dir
 	if wt != nil {
 		start = wt.Dir
-		brief += worktreeBrief(wt, physical)
+		brief += worktreeBrief(wt, physical, "")
 	} else {
+		brief += worktreeBrief(nil, dir, noWorktree)
 		fmt.Fprintf(Diagnostics, "the Epic's lead starts in %s: %s\n", dir, noWorktree)
 	}
 	// The lead's folder trust before the session exists: an Epic either
@@ -672,7 +673,7 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
-		"You lead this Epic alone: at most 3 Slices, one after another in your worktree, each with green Checkpoints; " +
+		"You lead this Epic alone: at most 3 Slices, one after another, each on its own branch with green Checkpoints; " +
 		"keep one reviewer of another model family for every Slice (`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base) " +
 		"and fix each must-fix as a new Checkpoint; end with `rex-amq-adapter epic handback @<file>`. " +
 		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
@@ -702,11 +703,12 @@ func designBrief(g epicGrant, dir string) string {
 		ask = "The question, in the user's words: " + g.asked
 	}
 	return "You lead a design Epic: a read-only deliberation that ends in drafts, not code. " + ask + "\n\n" +
-		"1. Chair it by the design crew's conventions (your start notice carries them): seal your own proposal first, then run the rounds, the claim ledger, the vote, and the report.\n" +
+		"1. Chair it by the design crew's conventions (your start notice carries them): seal your own proposal first, broadcast every proposal verbatim, relay the debate, and draft `spec.md`.\n" +
 		"2. Convene the council of architects beside you: `rex-amq-adapter agent summon architect --council --cwd " + dir + " --grant <the path on the Grant: line of your start notice> --kind brainstorm --subject \"<the question in a few words>\" --body @<the question file>`. You hold your own harness's seat; one architect starts on each other harness.\n" +
 		"3. Edit nothing in " + dir + ", and let no member edit it: read it, and probe only outside it. Draft `spec.md` and one goal file per Goal (`NN-<slug>.md`) in a run directory or a temporary directory of your own, never in the repository.\n" +
 		"4. Check each goal file with make-goal's linter (`python3 <make-goal skill dir>/scripts/lint_goal.py <file>`) and fix every FAIL.\n" +
-		"5. Hand back the report and the drafts byte for byte: `rex-amq-adapter epic handback @<report file> --artifact spec.md=@<draft dir>/spec.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
+		"5. Run the one closing round: send every seat the final `spec.md` path and its sha256; each answers `sign-off <sha256>` or a dissent of at most five lines, which the report includes verbatim. A change to `spec.md` after it needs a new round.\n" +
+		"6. Hand back the report and the drafts byte for byte: `rex-amq-adapter epic handback @<report file> --artifact spec.md=@<draft dir>/spec.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
 }
 
 // notarize keeps g for session as the personal agent by relayed it: a piped

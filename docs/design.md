@@ -772,7 +772,7 @@ learns both with its identity, at adoption:
   (`complete: false`); a notice still over budget is cut before its tail, which stays whole. Built-in prompts degrade
   too: before this allocator only file-backed prompts could become a pointer.
   A role that can start peers reads "Before you start or summon a peer, run
-  `<bin> skill show peers --text`; `<bin> skill list` lists the topics." in
+  `<bin> skill show session --text`; `<bin> skill list` lists the topics." in
   its identity notice; a personal agent does not.
 - A session without a crew gives role prompts only, so a reviewer started
   anywhere is still briefed. An agent without a role in such a session hears

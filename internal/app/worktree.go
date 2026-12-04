@@ -294,10 +294,17 @@ func branchSlug(name string) string {
 	return s
 }
 
-// worktreeBrief is what the lead is told of the worktree it starts in.
-func worktreeBrief(wt *EpicWorktree, dir string) string {
+// worktreeBrief is what the lead is told of the directory it starts in:
+// the worktree allocated for it, or, with none, dir and why (none), so it
+// takes a worktree of its own for its Slices. A design Epic edits nothing
+// and is told nothing.
+func worktreeBrief(wt *EpicWorktree, dir, none string) string {
 	if wt == nil {
-		return ""
+		if none == "" || none == noWorktreeDesign {
+			return ""
+		}
+		return " You start in " + dir + ", the repository's checkout itself: no worktree was allocated for this Epic (" + none + "). " +
+			"Leave its branch and changes alone; cut your Slice branches in a worktree of your own (skill run-goal)."
 	}
 	return " You start in " + wt.Dir + ", a worktree on branch " + wt.Branch + " allocated for this Epic; " + dir +
 		" is the repository's main checkout: leave it untouched. Cut your Slice branches here (`git switch -c <branch>`), one after another."
