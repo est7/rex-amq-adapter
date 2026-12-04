@@ -556,6 +556,14 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 		return true, nil
 	case recorded:
 	case len(fresh) == 0:
+		// Its lead's launch receipt says this op started a session: never
+		// start another, whatever became of that one's label.
+		if in, ok, err := e.launchReceipt(*op); err != nil || ok {
+			if err != nil {
+				return false, err
+			}
+			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: its lead %s was launched in %s, which Rex no longer lists as a new session labelled %q; nothing was started: close that session or open under a new op id", op.OpID, op.LeadHandle, in.SessionID, name)
+		}
 		return false, nil
 	default:
 		owned, err := e.launchedBy(*op, fresh)
@@ -563,7 +571,7 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 			return false, err
 		}
 		if len(owned) != 1 {
-			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: Rex has %d new session(s) labelled %q (%s), and nothing recorded ties one to this op (no policy stamped with it, and its lead %s holds no lease in one); nothing was started: retry once its lead has started, or close the ones that are not its Epic", op.OpID, len(fresh), name, strings.Join(fresh, ", "), op.LeadHandle)
+			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: Rex has %d new session(s) labelled %q (%s), and nothing recorded ties one to this op (no policy stamped with it, and its lead %s was not launched in one); nothing was started: retry once its lead has started, or close the ones that are not its Epic", op.OpID, len(fresh), name, strings.Join(fresh, ", "), op.LeadHandle)
 		}
 		session = owned[0]
 	}
@@ -591,18 +599,25 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 // wherever the conversation has resumed since. That is the launch identity
 // of an open no record names.
 func (e Env) launchedBy(op store.EpicOpRecord, candidates []string) ([]string, error) {
-	if op.LeadHandle == "" || op.LeadLaunch == "" {
-		return nil, nil
-	}
-	r, ok, err := e.agentOf(op.LeadHandle)
-	if err != nil || !ok || r.Launch != op.LeadLaunch {
+	in, ok, err := e.launchReceipt(op)
+	if err != nil || !ok || !slices.Contains(candidates, in.SessionID) || op.Server != "" && in.Server != "" && in.Server != op.Server {
 		return nil, err
 	}
-	in := r.LaunchedIn
-	if in.SessionID == "" || !slices.Contains(candidates, in.SessionID) || op.Server != "" && in.Server != "" && in.Server != op.Server {
-		return nil, nil
-	}
 	return []string{in.SessionID}, nil
+}
+
+// launchReceipt is where op's own lead was first adopted, when the agent of
+// the handle op reserved carries this launch's digest: proof that op
+// started a session, whatever its label is now.
+func (e Env) launchReceipt(op store.EpicOpRecord) (store.Place, bool, error) {
+	if op.LeadHandle == "" || op.LeadLaunch == "" {
+		return store.Place{}, false, nil
+	}
+	r, ok, err := e.agentOf(op.LeadHandle)
+	if err != nil || !ok || r.Launch != op.LeadLaunch || r.LaunchedIn.SessionID == "" {
+		return store.Place{}, false, err
+	}
+	return r.LaunchedIn, true, nil
 }
 
 // ensureEpicPolicy records the unattended policy of op's Epic unless one is:
