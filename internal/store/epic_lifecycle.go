@@ -414,3 +414,42 @@ func readJSON(path string, v any) (bool, error) {
 	}
 	return true, nil
 }
+
+// EpicSlotClaim is what an `epic open --op-id` asked git-slot for, written
+// before it asks: the branch and the commit it starts at, so a retry asks
+// for the same slot even after the main checkout's HEAD has moved, and,
+// once git-slot answered that it made the branch, the slot it holds. Only
+// an Owned claim lets a retry take a branch that already exists.
+type EpicSlotClaim struct {
+	OpID   string `json:"op_id"`
+	Branch string `json:"branch"`
+	Base   string `json:"base"`
+	Owned  bool   `json:"owned,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
+func (s Store) epicSlotClaimPath(opID string) string {
+	sum := sha256.Sum256([]byte(opID))
+	return filepath.Join(s.P.epicOps(), "slot-"+hex.EncodeToString(sum[:])+".json")
+}
+
+// EpicSlotClaim reads op opID's slot claim; ok is false when there is none.
+func (s Store) EpicSlotClaim(opID string) (EpicSlotClaim, bool, error) {
+	var c EpicSlotClaim
+	ok, err := readJSON(s.epicSlotClaimPath(opID), &c)
+	if err != nil {
+		return c, false, fmt.Errorf("the slot claim of %q: %w", opID, err)
+	}
+	if ok && c.OpID != opID {
+		return c, false, fmt.Errorf("the slot claim of %q names %q", opID, c.OpID)
+	}
+	return c, ok, nil
+}
+
+// PutEpicSlotClaim records c whole. The caller holds its open's op lock.
+func (s Store) PutEpicSlotClaim(c EpicSlotClaim) error {
+	if c.OpID == "" || c.Branch == "" || c.Base == "" || c.Owned != (c.Path != "") {
+		return errors.New("a slot claim needs its op id, branch, and base, and a path exactly when owned")
+	}
+	return writeJSON(s.epicSlotClaimPath(c.OpID), c)
+}

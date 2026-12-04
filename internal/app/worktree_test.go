@@ -23,6 +23,7 @@ type fakeSlots struct {
 	err   error
 	calls []string // repo|branch|from
 	slots map[string]string
+	next  string // the path a new branch gets, when set
 }
 
 func (f *fakeSlots) Assign(_ context.Context, repo, branch, from string) (Slot, error) {
@@ -39,6 +40,9 @@ func (f *fakeSlots) Assign(_ context.Context, repo, branch, from string) (Slot, 
 		f.slots = map[string]string{}
 	}
 	p := filepath.Join(f.root, "slot-0"+string(rune('1'+len(f.slots))))
+	if f.next != "" {
+		p = f.next
+	}
 	if err := os.MkdirAll(p, 0o700); err != nil {
 		return Slot{}, err
 	}
@@ -94,7 +98,11 @@ func TestADeliveryEpicsLeadStartsInItsWorktree(t *testing.T) {
 	if res.Worktree == nil || res.NoWorktree != "" || !strings.HasPrefix(res.Worktree.Branch, "epic/login-revamp-") || res.Worktree.Dir != filepath.Join(slots.root, "slot-01") {
 		t.Fatalf("the result's worktree %+v (no_worktree %q)", res.Worktree, res.NoWorktree)
 	}
-	if len(slots.calls) != 1 || slots.calls[0] != repo+"|"+res.Worktree.Branch+"|HEAD" {
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slots.calls) != 1 || slots.calls[0] != repo+"|"+res.Worktree.Branch+"|"+strings.TrimSpace(string(head)) {
 		t.Fatalf("git-slot was asked %q", slots.calls)
 	}
 	panes := term.sessions_[0].panes
@@ -169,7 +177,8 @@ func TestAGitSlotRefusalStopsTheOpen(t *testing.T) {
 }
 
 // The real git-slot gives a slot of the repository on the Epic's branch,
-// cut from HEAD, beside it; the same branch again is the same slot.
+// cut from the commit asked, beside it; the same branch from the same
+// commit again, after the main checkout moved on, is the same slot.
 func TestGitSlotAssignsAWorktreeOnTheEpicsBranch(t *testing.T) {
 	bin, err := exec.LookPath("git-slot")
 	if err != nil {
@@ -185,10 +194,6 @@ func TestGitSlotAssignsAWorktreeOnTheEpicsBranch(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ctx := context.Background()
 	g := GitSlot{Bin: bin}
-	first, err := g.Assign(ctx, repo, "epic/x-0011aabb", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
 	head := func(dir, rev string) string {
 		out, err := exec.Command("git", "-C", dir, "rev-parse", rev).Output()
 		if err != nil {
@@ -196,13 +201,23 @@ func TestGitSlotAssignsAWorktreeOnTheEpicsBranch(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	base := head(repo, "HEAD")
+	first, err := g.Assign(ctx, repo, "epic/x-0011aabb", base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !first.CreatedBranch || first.Branch != "epic/x-0011aabb" || head(first.Path, "HEAD") != head(repo, "HEAD") {
 		t.Fatalf("the slot %+v", first)
 	}
 	if out, _ := exec.Command("git", "-C", first.Path, "branch", "--show-current").Output(); strings.TrimSpace(string(out)) != first.Branch {
 		t.Fatalf("the slot is on %q", out)
 	}
-	again, err := g.Assign(ctx, repo, "epic/x-0011aabb", "HEAD")
+	// The main checkout moves on; the same branch from the same commit is
+	// still the same slot.
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "later").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	again, err := g.Assign(ctx, repo, "epic/x-0011aabb", base)
 	if err != nil || again.Path != first.Path || again.CreatedBranch {
 		t.Fatalf("the same branch again: %+v %v", again, err)
 	}
@@ -228,15 +243,14 @@ func TestASlotIsTrustedThroughItsMainCheckout(t *testing.T) {
 				t.Fatal(err)
 			}
 			slot := filepath.Join(physical(t, t.TempDir()), "slot-01")
-			branch, _ := epicBranch("x", "op-trust")
 			if linked {
-				if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", branch, slot).CombinedOutput(); err != nil {
+				if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "--detach", slot).CombinedOutput(); err != nil {
 					t.Fatalf("git worktree add: %v\n%s", err, out)
 				}
 			} else if err := os.MkdirAll(slot, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			e.Slots = &fakeSlots{root: filepath.Dir(slot), slots: map[string]string{branch: slot}}
+			e.Slots = &fakeSlots{root: filepath.Dir(slot), next: slot}
 			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, OpID: "op-trust"}, time.Second)
 			if !linked {
 				if err == nil || !strings.Contains(err.Error(), "untrusted") || len(term.sessions_) != 0 {
@@ -263,4 +277,67 @@ func TestARefusedOpenTakesNoSlot(t *testing.T) {
 	if err == nil || len(slots.calls) != 0 || len(term.sessions_) != 0 {
 		t.Fatalf("an untrusted open: %v; git-slot calls %q; sessions %d", err, slots.calls, len(term.sessions_))
 	}
+}
+
+// An op's retry asks git-slot for the branch and start commit its first run
+// claimed, even after the main checkout's HEAD moved, and takes the slot
+// back only because its claim records git-slot making the branch for it. A
+// branch of the same name that nothing records this op making is refused,
+// with or without an op id.
+func TestAnEpicTakesOnlyTheBranchItsOpMade(t *testing.T) {
+	e, _, _, goal, slots := worktreeWorld(t)
+	repo := physical(t, filepath.Dir(goal))
+	ctx := context.Background()
+	first, _, err := e.openWorktree(ctx, "checkout", "", repo, "op-a")
+	if err != nil || first == nil {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "later").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	again, _, err := e.openWorktree(ctx, "checkout", "", repo, "op-a")
+	if err != nil || again == nil || *again != *first || len(slots.calls) != 2 || slots.calls[0] != slots.calls[1] {
+		t.Fatalf("the retry %+v %v; git-slot asked %q", again, err, slots.calls)
+	}
+	// Another op whose branch git-slot already holds: not its own.
+	other, _ := epicBranch("checkout", "op-b")
+	slots.slots[other] = filepath.Join(slots.root, "slot-09")
+	if wt, _, err := e.openWorktree(ctx, "checkout", "", repo, "op-b"); !hasReason(err, "worktree_branch_exists") {
+		t.Fatalf("a branch op-b did not make: %+v %v", wt, err)
+	}
+	if c, _, _ := e.Store.EpicSlotClaim("op-b"); c.Owned {
+		t.Fatalf("op-b's claim owns %+v", c)
+	}
+}
+
+// The lead's directory is the Epic's dir's counterpart in the slot, and is
+// refused when the slot's commit makes it a symlink out of the slot or
+// lacks it.
+func TestTheLeadsDirStaysInsideItsSlot(t *testing.T) {
+	top, slot, outside := physical(t, t.TempDir()), physical(t, t.TempDir()), physical(t, t.TempDir())
+	for _, d := range []string{filepath.Join(top, "web"), filepath.Join(top, "api"), filepath.Join(top, "gone"), filepath.Join(slot, "web")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(slot, "api")); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := withinSlot(slot, top, filepath.Join(top, "web")); err != nil || d != filepath.Join(slot, "web") {
+		t.Fatalf("web: %q %v", d, err)
+	}
+	if d, err := withinSlot(slot, top, top); err != nil || d != slot {
+		t.Fatalf("the top: %q %v", d, err)
+	}
+	if d, err := withinSlot(slot, top, filepath.Join(top, "api")); !hasReason(err, "worktree_dir_outside") {
+		t.Fatalf("a symlink out of the slot: %q %v", d, err)
+	}
+	if d, err := withinSlot(slot, top, filepath.Join(top, "gone")); !hasReason(err, "worktree_dir_missing") {
+		t.Fatalf("a dir the slot lacks: %q %v", d, err)
+	}
+}
+
+func hasReason(err error, reason string) bool {
+	_, r := guardReason(err)
+	return r == reason
 }

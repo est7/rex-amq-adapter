@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 // A delivery Epic's lead starts in a worktree of its own: epic open asks
@@ -130,21 +131,25 @@ func (e Env) worktreePlan(ctx context.Context, crewName, dir string) (top, none 
 }
 
 // openWorktree takes the worktree an Epic's lead starts in, for an Epic
-// named name of crewName in dir (physical). With opID the branch is the
-// op's, so a retry gets the slot the first run took; without one it is
-// fresh, and a branch that already existed is refused rather than shared.
+// named name of crewName in dir (physical). The lead's directory is the
+// same subdirectory of the slot as dir is of its repository, and must
+// resolve inside the slot. A branch git-slot did not make for this Epic is
+// never taken: without opID the branch is fresh and random; with one, the
+// op's claim (store.EpicSlotClaim), written before git-slot is asked, keeps
+// its branch and start commit for a retry, and records the slot once
+// git-slot says it made the branch, which alone lets a retry take it again.
 // none says why there is none; a git-slot failure is returned, and no
-// session is started on it.
+// session is started on it. The caller holds opID's op lock.
 func (e Env) openWorktree(ctx context.Context, name, crewName, dir, opID string) (wt *EpicWorktree, none string, err error) {
 	top, none := e.worktreePlan(ctx, crewName, dir)
 	if none != "" {
 		return nil, none, nil
 	}
-	branch, err := epicBranch(name, opID)
+	claim, claimed, err := e.slotClaim(ctx, name, dir, opID)
 	if err != nil {
 		return nil, "", err
 	}
-	slot, err := e.Slots.Assign(ctx, top, branch, "HEAD")
+	slot, err := e.Slots.Assign(ctx, top, claim.Branch, claim.Base)
 	if err != nil {
 		var se *SlotError
 		if errors.As(err, &se) {
@@ -152,14 +157,70 @@ func (e Env) openWorktree(ctx context.Context, name, crewName, dir, opID string)
 		}
 		return nil, "", fmt.Errorf("the Epic's worktree: %w", err)
 	}
-	if opID == "" && !slot.CreatedBranch {
-		return nil, "", refusal(fault.Conflict, "worktree_branch_exists", "the Epic's worktree branch %s already existed; it is not this Epic's alone", branch)
+	switch {
+	case slot.CreatedBranch && claimed:
+		claim.Owned, claim.Path = true, slot.Path
+		if err := e.Store.PutEpicSlotClaim(claim); err != nil {
+			return nil, "", fmt.Errorf("record the Epic's worktree %s: %w", slot.Path, err)
+		}
+	case slot.CreatedBranch:
+	case !claim.Owned || claim.Path != slot.Path:
+		return nil, "", refusal(fault.Conflict, "worktree_branch_exists", "the Epic's worktree branch %s already existed and nothing records this Epic making it; it is not this Epic's alone (git-slot holds it in %s)", claim.Branch, slot.Path)
 	}
+	lead, err := withinSlot(slot.Path, top, dir)
+	if err != nil {
+		return nil, "", err
+	}
+	return &EpicWorktree{Dir: lead, Branch: slot.Branch}, "", nil
+}
+
+// slotClaim is the branch and start commit to ask git-slot for: opID's
+// claim when a run under it already asked (claimed), else a new one, cut
+// from dir's HEAD, recorded before git-slot is asked when there is an opID.
+func (e Env) slotClaim(ctx context.Context, name, dir, opID string) (c store.EpicSlotClaim, claimed bool, err error) {
+	if opID != "" {
+		if c, ok, err := e.Store.EpicSlotClaim(opID); err != nil || ok {
+			return c, err == nil, err
+		}
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--verify", "HEAD^{commit}").Output()
+	if err != nil {
+		return c, false, refusal(fault.FailedPrecondition, "worktree_no_head", "the Epic's worktree: %s has no commit to start from: %v", dir, err)
+	}
+	branch, err := epicBranch(name, opID)
+	if err != nil {
+		return c, false, err
+	}
+	c = store.EpicSlotClaim{OpID: opID, Branch: branch, Base: strings.TrimSpace(string(out))}
+	if opID == "" {
+		return c, false, nil
+	}
+	if err := e.Store.PutEpicSlotClaim(c); err != nil {
+		return c, false, fmt.Errorf("record the Epic's worktree claim: %w", err)
+	}
+	return c, true, nil
+}
+
+// withinSlot is the lead's directory in slot: the same subdirectory of it
+// as dir is of top, resolved, and refused when it is missing or resolves
+// outside the slot (a symlink the slot's commit tracks).
+func withinSlot(slot, top, dir string) (string, error) {
 	rel, err := filepath.Rel(top, dir)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return nil, "", fmt.Errorf("the Epic's dir %s is not inside its repository %s", dir, top)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("the Epic's dir %s is not inside its repository %s", dir, top)
 	}
-	return &EpicWorktree{Dir: filepath.Join(slot.Path, rel), Branch: slot.Branch}, "", nil
+	root, err := filepath.EvalSymlinks(slot)
+	if err != nil {
+		return "", fmt.Errorf("the Epic's worktree %s: %w", slot, err)
+	}
+	lead, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return "", refusal(fault.FailedPrecondition, "worktree_dir_missing", "the Epic's dir %s has no counterpart in its worktree %s: %v", rel, root, err)
+	}
+	if lead != root && !strings.HasPrefix(lead, root+string(filepath.Separator)) {
+		return "", refusal(fault.FailedPrecondition, "worktree_dir_outside", "the Epic's dir %s resolves to %s in its worktree, outside %s", rel, lead, root)
+	}
+	return lead, nil
 }
 
 // gitTopLevel is the physical top level of the git work tree dir is in.
@@ -172,15 +233,16 @@ func gitTopLevel(ctx context.Context, dir string) (string, bool) {
 	return top, err == nil && top != ""
 }
 
-// epicBranch is the branch of an Epic's worktree: epic/<name>-<8 hex>, the
-// hex from opID when there is one, else random.
+// epicBranch is the branch of an Epic's worktree: epic/<name>-<16 hex>,
+// the hex from opID when there is one, else random. The name is not proof
+// of ownership (openWorktree's claim is); it keeps two ops apart.
 func epicBranch(name, opID string) (string, error) {
 	var tag string
 	if opID != "" {
 		sum := sha256.Sum256([]byte(opID))
-		tag = hex.EncodeToString(sum[:4])
+		tag = hex.EncodeToString(sum[:8])
 	} else {
-		b := make([]byte, 4)
+		b := make([]byte, 8)
 		if _, err := rand.Read(b); err != nil {
 			return "", err
 		}
