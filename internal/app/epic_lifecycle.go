@@ -521,18 +521,16 @@ func (e Env) openOpIDForSession(session string) (string, error) {
 }
 
 // adoptCreated settles an open op whose first run asked Rex for its session
-// and ended before recording which (store.EpicCreating). The session it
-// created is the one Rex has now and did not have then (op.PriorSessions),
-// labelled name, holding one pane of the Epic's lead (epicLead), and not
-// another open's Epic
-// (recorded in that op, or in a lifecycle it opened): that one is recorded
-// in op, and its lifecycle moved to partial_start, and found is true. With
-// none in Rex, persisted lifecycles and session policies are checked for
-// op.OpID so a session already closed or killed is bound instead of replaced;
-// only when neither holds is found false so the op may create it. More than
-// one, one that is not an Epic's, or one that another unfinished open of the
-// same name could have created as well, is an error, and nothing is created.
-// The caller holds LockEpicLifecycle.
+// and ended before recording which (store.EpicCreating). Only evidence of
+// this open binds a session to it, never a label: first the policy (or
+// lifecycle) newEpicSession stamped with op.OpID, which binds its session
+// whether or not Rex still has it; failing that, a session Rex has now and
+// did not have then (op.PriorSessions), labelled name, in which the lead's
+// reserved handle (op.LeadHandle) holds its lease. A live one is recorded in
+// op, its lifecycle moved to partial_start, and found is true. With no new
+// session labelled name, found is false and the op may create it; with new
+// ones and no evidence for any, it is refused and nothing is created (the
+// lead may not have started yet). The caller holds LockEpicLifecycle.
 func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed store.EpicLifecycle, name string) (found bool, err error) {
 	ops, err := e.Store.EpicOps(store.EpicOpOpen)
 	if err != nil {
@@ -543,43 +541,61 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 	if err != nil {
 		return false, err
 	}
-	switch len(fresh) {
-	case 0:
-		session, ok, err := e.recordedSessionForOpenOp(op.OpID)
-		if err != nil {
-			return false, err
-		}
-		if !ok {
-			return false, nil
-		}
+	session, recorded, err := e.recordedSessionForOpenOp(op.OpID)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case recorded && !slices.Contains(fresh, session):
 		if err := e.bindCreatingOpen(ctx, e.Rex, op, session); err != nil {
 			return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 		}
 		return true, nil
-	case 1:
+	case recorded:
+	case len(fresh) == 0:
+		return false, nil
 	default:
-		return false, fmt.Errorf("--op-id %q: Rex has %d new sessions labelled %q (%s) and nothing tells which one this op created; nothing was started (close the ones that are not its Epic and retry)", op.OpID, len(fresh), name, strings.Join(fresh, ", "))
-	}
-	for _, o := range others {
-		if o.State == store.EpicCreating && (o.Name == "" || o.Name == name) && (o.Server == "" || op.Server == "" || o.Server == op.Server) && !slices.Contains(o.PriorSessions, fresh[0]) {
-			return false, refusal(fault.Conflict, "op_id_ambiguous", "--op-id %q cannot tell whether session %s (labelled %q) is its own or unfinished --op-id %q's; nothing was started", op.OpID, fresh[0], name, o.OpID)
+		owned, err := e.launchedBy(*op, fresh)
+		if err != nil {
+			return false, err
 		}
+		if len(owned) != 1 {
+			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: Rex has %d new session(s) labelled %q (%s), and nothing recorded ties one to this op (no policy stamped with it, and its lead %s holds no lease in one); nothing was started: retry once its lead has started, or close the ones that are not its Epic", op.OpID, len(fresh), name, strings.Join(fresh, ", "), op.LeadHandle)
+		}
+		session = owned[0]
 	}
-	blocks, err := e.Rex.ListBlocks(ctx, fresh[0])
+	blocks, err := e.Rex.ListBlocks(ctx, session)
 	if err != nil {
 		return false, fmt.Errorf("list the blocks of %s, the session --op-id %q created: %w", fresh[0], op.OpID, err)
 	}
 	lead := epicLead(seed.Crew)
 	leads := leadBlocks(blocks, lead)
 	if len(leads) != 1 {
-		return false, fmt.Errorf("--op-id %q: Rex has a new session %s labelled %q, but it does not hold one %s, so it may not be this op's Epic; nothing was started", op.OpID, fresh[0], name, lead)
+		return false, fmt.Errorf("--op-id %q: its session %s does not hold one %s; nothing was started", op.OpID, session, lead)
 	}
-	op.SessionID, op.LeadBlock, op.PriorSessions = fresh[0], leads[0], nil
-	seed.SessionID = fresh[0]
+	op.SessionID, op.LeadBlock, op.PriorSessions = session, leads[0], nil
+	seed.SessionID = session
 	if _, err := e.advanceEpic(seed, store.EpicPartialStart, op); err != nil {
-		return false, fmt.Errorf("record %s, the session --op-id %q created: %w", fresh[0], op.OpID, err)
+		return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 	}
 	return true, nil
+}
+
+// launchedBy is the sessions of candidates in which op's lead, under the
+// handle op reserved for it, holds its lease: the launch identity of an
+// open no record names.
+func (e Env) launchedBy(op store.EpicOpRecord, candidates []string) ([]string, error) {
+	if op.LeadHandle == "" {
+		return nil, nil
+	}
+	l, ok, err := e.Store.LeaseOf(op.LeadHandle)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if !slices.Contains(candidates, l.SessionID) || op.Server != "" && l.Server != "" && l.Server != op.Server {
+		return nil, nil
+	}
+	return []string{l.SessionID}, nil
 }
 
 // ensureEpicPolicy records the unattended policy of op's Epic unless one is:
