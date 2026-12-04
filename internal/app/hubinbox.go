@@ -152,7 +152,7 @@ func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if x.HubKey == "" || x.Seq == 0 {
 		return
 	}
-	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: "hub-inbox:" + x.DedupeKey, hub: x.HubKey.Dir(), own: true,
+	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: "hub-inbox:" + x.DedupeKey, hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
 		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
 	if _, err := e.NotifyPersonal(ctx, n); err != nil {
 		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)

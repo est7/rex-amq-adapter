@@ -36,8 +36,11 @@ type Notify struct {
 	personal     core.Handle
 	summary      string // single-line and capped
 	// own marks the adapter's own doorbell for an entry of the Hub's inbox
-	// (ringHub), which no outside producer can ask for.
-	own bool
+	// (ringHub), which no outside producer can ask for. hubKey is that
+	// entry's Hub with its Rex server: two Hubs on different servers may
+	// share a directory, and only the entry's own rings.
+	own    bool
+	hubKey core.HubKey
 }
 
 // Limits on what a producer passes through: ids short enough for a subject
@@ -277,6 +280,9 @@ func (e Env) livePersonals(ctx context.Context, n Notify) ([]agent, error) {
 				return nil, err
 			}
 			if hub != "" && hub.Dir() != n.hub || hub == "" && !sameOrWithin(r.Cwd, n.hub) {
+				continue
+			}
+			if n.hubKey != "" && (hub != "" && hub != n.hubKey || hub == "" && r.Server != n.hubKey.Server()) {
 				continue
 			}
 		}

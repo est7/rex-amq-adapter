@@ -199,3 +199,39 @@ func TestTheWatcherRebuildsTheViewWhenThePulseMoves(t *testing.T) {
 		}
 	}
 }
+
+// Two Hubs on different Rex servers may share a directory: an entry of one
+// rings that Hub's personal agent, never the other's, even when the other
+// is the one the user spoke to last.
+func TestAHubEntryRingsOnlyItsOwnServersHub(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	const otherServer = "unix:///other.sock"
+	for _, p := range []store.SessionPolicy{
+		{Kind: store.PolicyHub, SessionID: "session:p", Server: fakeServer, HubKey: core.NewHubKey(fakeServer, hub), CreatedAt: e.Now()},
+		{Kind: store.PolicyHub, SessionID: "session:q", Server: otherServer, HubKey: core.NewHubKey(otherServer, hub), CreatedAt: e.Now()},
+	} {
+		if err := e.Store.PutSessionPolicy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: otherServer, BlockID: "block:q",
+		SessionID: "session:q", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now().Add(time.Hour)})
+	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		t.Fatal(err)
+	}
+	rings := func(h core.Handle) (n int) {
+		for _, m := range unreadMail(t, e, h) {
+			if strings.Contains(m, `"subject": "notify hub:`) {
+				n++
+			}
+		}
+		return n
+	}
+	if own, other := rings("claude-09"), rings("claude-10"); own != 1 || other != 0 {
+		t.Fatalf("the hand-back of %s rang its own Hub %d time(s) and the other server's %d", key.SessionID, own, other)
+	}
+}
