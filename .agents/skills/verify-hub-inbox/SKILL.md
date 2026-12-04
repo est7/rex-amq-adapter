@@ -13,18 +13,20 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
 
 ## Sync Record
 
-- **Sync commit:** `79617c0c5e803abf6be47ed596087ce181f70fff`
+- **Sync commit:** `bfce491612a66566f6f2ddd3649cd089fc0cb867`
 - **Covered files and functions:**
   - `internal/store/hubinbox.go`: `DeliveryUncertain`, `AppendHubInbox`, `LockHubInboxOp`, `HubInbox`, `normalizeHubInboxDelivery`, `HubInboxDelivery`, `PutHubInboxDelivery`, `ClearHubInboxAttempt`
   - `internal/app/hubsend.go`: `SendToLead`, `relayedAlready`
   - `internal/app/gateway.go`: `Env.post` (AMQ.Post and outbox recovery)
+
+`SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead; the model has no lead liveness, and that read is its existing delivered-replay step.
 
 The Epic's own Hub inbox rows (hand-backs, `waiting_on_the_human`, `lead_departed`) carry no op id and no delivery sidecar: they are kept once by their dedupe key and covered by Go tests (`internal/app/hubinbox_test.go`, `internal/app/hub_attention_test.go`), not by this model.
 
 Before relying on a pass, check whether covered files changed after the sync commit:
 
 ```sh
-git diff --stat 79617c0c5e803abf6be47ed596087ce181f70fff..HEAD -- \
+git diff --stat bfce491612a66566f6f2ddd3649cd089fc0cb867..HEAD -- \
   internal/store/hubinbox.go internal/app/hubsend.go internal/app/gateway.go
 ```
 
