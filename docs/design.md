@@ -210,7 +210,8 @@ shows (`reviewer(codex-01)` → `reviewer`). Rex's default label `shell` and a
 bare kind carry no role. A resumed or re-adopted agent keeps its identity's
 role; one that has none takes the role of a launcher-written label, never of
 a label the adapter wrote for an earlier agent in the pane
-(`core.LauncherLabel`). The role chooses the briefing and makes an orchestrator;
+(`core.LauncherLabel`). The role chooses the briefing and, matched against
+the session policy's `lead_role`, who leads an Epic;
 notices name it beside the kind (`codex-01 (codex, reviewer)`), and `agent list`
 shows it.
 
@@ -335,8 +336,8 @@ roles**).
 Each agent gets a tab of its own by default: `agent summon` opens one in the
 background (`session.new_window`, one call that labels the tab and the block)
 and records it `auto` under its launch label, `<role> | <task>`; adoption
-brings it to the agent's pane label. An Epic's orchestrator and narrator tabs
-keep Rex's placeholder name and so follow their agents too. A pane beside the
+brings it to the agent's pane label. An Epic's lead tab keeps Rex's
+placeholder name and so follows its agent too. A pane beside the
 caller (`agent summon --split`, `rex split`) is the user's explicit choice. A tab
 the ledger does not know is a follower only while it shows Rex's placeholder,
 `Window ` and eight lowercase hex digits (`Window 4c6fe88d`); it is recorded
@@ -446,8 +447,9 @@ with the next `generation`, and the handle's copies of mail sent to it before
 Epic was closed), `retired` (a session-mate retired it as finished, Retiring a
 peer), or the binding check's code when collection found the agent gone
 (`block_gone`, `agent_gone`, `agent_left_pane`). `unfinished` is set while the
-departure still owes notices (section 6). Observers show the reason; only the
-narrator's pulse decides on it, telling `retired` as routine.
+departure still owes notices (section 6). Observers show the reason; a
+`retired` or `epic_closed` departure is quiet (`quietDeparture`) and mails
+nobody.
 
 The identity and lease hold only facts the adapter owns. The waker's identity
 and liveness belong to amq. A waker names a handle, not a pane: its saved
@@ -710,7 +712,7 @@ start together, and then (with no lock) lists the session and queues notes:
   skipped without moving the cursor past the agent's own unchecked mail. Pi's mail watcher turns any
   notice into a turn, so there the bounce waits for its next run. Mail read before the agent left is not told, and
   mail that goes unread after the sender's check is covered by the note below;
-  an idle sender hears that only in an orchestrator session. Mail to itself and to a handle
+  an idle sender hears that only when it leads its Epic. Mail to itself and to a handle
   with no record is not checked, and ids that sort before the cursor (a parallel
   send, a clock stepping back) are missed.
 - A queued note is delivered once, at the mate's next prompt:
@@ -738,10 +740,10 @@ of team it is and what each member does. The session's crew
 (`sessions/<session>/crew.json`, `store.SessionCrew`: crew, who claimed it,
 when) names the crew, and the pane label a role, which the record keeps. From
 then on the record is the role: the label is overwritten, a resumed agent may
-land in any pane, and briefing and orchestrator behaviour both read it. A
+land in any pane, and briefing and the lead rule (`leadRuleOf`) both read it. A
 session works as at most one crew, claimed by `agent join CREW` or `epic open --crew`;
 its conventions brief every agent of the session in any tab, except a
-narrator, personal agent, or consultant (no crew member in its role's
+personal agent or consultant (no crew member in its role's
 capability row, `core.RoleCaps`), which takes no part in the crew's work. A tab's label names no crew, whatever it reads as. An agent
 learns both with its identity, at adoption:
 
@@ -762,7 +764,7 @@ learns both with its identity, at adoption:
   least notice give way oldest first to one line that counts them. In order it carries identity and mail commands, session-mates, the
   task line, the crew's conventions and the role's prompt, the lead's grant
   receipt (Opening an Epic, section 8), a personal agent's pending hand-back
-  line, and the orchestrator-routing tail; head and tail always stay inline.
+  line, and the lead-routing tail (`core.LeadNotice`); head and tail always stay inline.
   When it does not fit, it gives up in this order: the longer prompt becomes
   a pointer (`<bin> crew show <crew> --role <role> --text`, or a custom
   prompt's file), then the other prompt, then the mates list becomes a count
@@ -771,7 +773,7 @@ learns both with its identity, at adoption:
   too: before this allocator only file-backed prompts could become a pointer.
   A role that can start peers reads "Before you start or summon a peer, run
   `<bin> skill show peers --text`; `<bin> skill list` lists the topics." in
-  its identity notice; a narrator and a personal agent do not.
+  its identity notice; a personal agent does not.
 - A session without a crew gives role prompts only, so a reviewer started
   anywhere is still briefed. An agent without a role in such a session hears
   nothing more.
@@ -825,68 +827,81 @@ learns both with its identity, at adoption:
   crew's lead; a session that already works as another crew refuses while
   another live crew member (`RoleCaps(role).Crew()`) is in it, since that agent's
   conventions would change under it, and the error says another crew's goal
-  is another Epic. A narrator or personal agent never joins a crew. The tab
+  is another Epic. A personal agent or consultant never joins a crew. The tab
   is never renamed for a crew: the pane is relabelled, and a tab that
   follows it shows the new pane label. The role goes into the record under
-  the lifecycle lock, an orchestrator's watcher starts, and the briefing is
+  the lifecycle lock, the session's watcher starts when the agent leads its
+  Epic, and the briefing is
   printed with the members still to start, each in a new tab
   (`agent summon <role>` or `rex run --label`). Later adoptions keep the role.
 
-### Orchestrators
+### Epic leads
 
 A session normally has the user present: they see an agent
-stop, so the adapter adds nothing. An agent in a pane labelled `orchestrator` changes
+stop, so the adapter adds nothing. An Epic's lead changes
 that. It owns a goal and coordinates the session, so it is who to tell: peers
 take to it what they would take to the user, and the watcher wakes it when an
 agent departs. Whether the user stays is the goal contract's to say, not the
-adapter's. (Runner's `goal.md` is a mission template and implies nothing about
-attendance. The crew file stays out of the role lookup, and the prompt is
-`roles/orchestrator.md`.)
+adapter's.
 
-- An orchestrator stands in for the human. Crew conventions, role prompts, briefs,
-  and project instructions (`AGENTS.md`, `CLAUDE.md`) all say "ask the human"
-  or "wait for the user", and an agent obeys the highest-ranked text it sees, so
-  one line in `roles/orchestrator.md` cannot overrule them. Every other agent's start
-  notice therefore ends, after its briefing, with `core.OrchestratorNotice`: what its
-  texts would take to the human goes to the orchestrator (each one named, with a
-  fallback when there are several), the crew's own report chain stays, and the
-  human keeps a closed set (an irreversible step, discarding uncommitted
-  changes nobody in the run made included; an outward action or landing nobody
-  authorized; a missing device, account, credential, or permission), which
-  nobody works around. An orchestrator that arrives later, or an agent that takes
-  the orchestrator role with `agent join`, appends the same text, naming every orchestrator in
-  the session, to a note for each non-orchestrator mate; that note waits for the mate's
-  next prompt, so an idle peer learns it only then. `agent join` adds it to the
-  briefing it prints for any other role. `roles/orchestrator.md` says the same from the orchestrator's side, with the
-  brief's reserved sign-offs added to the closed set.
-- Departure (`park`) also mails every live orchestrator in the record's session,
-  naming the agent and the session to resume. A window note waits for a prompt,
-  and an idle orchestrator has none coming, so this is mail: the doorbell wakes it,
-  and a working one hears through its hooks. Nothing else would tell it, so a
-  failed send is retried by collection (section 6), and an orchestrator may hear
-  twice. Recovery is the orchestrator's decision; the adapter restarts nothing.
-- If the orchestrator itself departs, the first other agent in the session is
+Who leads is one fact of the session's policy (`store.SessionPolicy`,
+`leadRuleOf`): `lead_role`, written when `epic open` creates the session
+(`epicLead`: `architect` for `--crew design`, else `implementer`), and
+`lead_handle`, the first agent of that role nobody summoned to be adopted
+there (`claimLead`), so a council architect or a replacement pane never
+leads. A session whose policy names no lead role is led as an Epic of its
+recorded crew would be, and by nobody without a crew; a Hub session leads
+nothing. `sessionLead` is the one predicate every lead-only step asks, and
+`Peer.Lead` and `Endpoint.Lead` carry its answer into notices and the
+gateway.
+
+- The lead stands in for the human. Role prompts, briefs, and project
+  instructions (`AGENTS.md`, `CLAUDE.md`) all say "ask the human" or "wait
+  for the user", and an agent obeys the highest-ranked text it sees, so one
+  line in the lead's brief cannot overrule them. Every other announced
+  agent's start notice therefore ends, after its briefing, with
+  `core.LeadNotice`: what its texts would take to the human goes to the
+  lead, named; what still waits for the human is the lead's to say, and a
+  permission or trust dialog always does, which nobody works around. A lead
+  adopted after its mates, or an agent that becomes the lead with `agent
+  join`, appends the same text to a note for each mate; that note waits for
+  the mate's next prompt, so an idle peer learns it only then. `agent join`
+  adds it to the briefing it prints for any other role.
+- Departure (`park`) also mails the live lead of the record's session
+  (`core.DepartureMail`), naming the agent and the session to resume. A
+  window note waits for a prompt, and an idle lead has none coming, so this
+  is mail: the doorbell wakes it, and a working one hears through its hooks.
+  Nothing else would tell it, so a failed send is retried by collection
+  (section 6), and a lead may hear twice. Recovery is the lead's decision;
+  the adapter restarts nothing.
+- If the lead itself departs, the first other agent in the session is
   mailed to report and stop, without taking over. Its turn ending reaches the
-  user through their notification hooks.
+  user through their notification hooks. Unless the departure was quiet
+  (`retired`, `epic_closed`), the Epic's Hub inbox also keeps it once as an
+  `attention` entry, `lead_departed`, and rings the Hub's personal agent
+  (`wakeForDeparture`; `finishDeparture` rings after it releases the
+  handle's lock).
 - A hook-less departure (a crash, and possibly a closed pane) has nothing to
-  react to, so a session with an orchestrator or a narrator has a watcher: a
-  detached `__internal watch <server> <session>` that reconciles the session
-  every 5 s, runs the watchdog for each live orchestrator, and tells a live
-  narrator what changed (see Narrator, section 8). One `flock` per session keeps
-  it single; adoption, `agent join`, and the end of a turn (`Stop`, Pi's settle) of an
-  orchestrator or narrator start it when missing. It belongs to the session, so
-  it outlives an orchestrator while a narrator stays, and exits when neither is
-  live, or after a minute of failed looks, since without a Rex server it would
-  otherwise run forever. It costs one process and only sessions with an
-  orchestrator or a narrator pay it.
+  react to, so a session with a live lead has a watcher: a detached
+  `__internal watch <server> <session>` (`watcher.go`) whose every look
+  (`watchOnce`) reconciles the session, runs the watchdog for the lead,
+  rebuilds the view when the session's pulse moved (`refreshMovedView`; see
+  Epic view, section 8), and keeps each wait on the user in the Hub's inbox
+  (`watchAttention`). It looks every 5 s. One `flock` per session keeps it
+  single; the lead's adoption, `agent join`, the end of its turn (`Stop`,
+  Pi's settle), and `epic revive` start it when missing. It exits once the
+  lead has left, or after a minute of failed looks, since without a
+  Rex server it would otherwise run forever. It costs one process and only
+  sessions with a lead pay it.
 - Permission and question dialogs are not events here: the user's notification
-  hooks already report them, and an orchestrator must not answer a peer's
+  hooks already report them, and a lead must not answer a peer's
   permission dialog.
-- The adapter cannot tell who closed a pane, so an orchestrator that closes its own
-  peer hears about it too, which costs it one short turn.
+- The adapter cannot tell who closed a pane, so a lead that closes its own
+  peer hears about it too, which costs it one short turn; `agent retire`
+  closes a finished peer quietly (Retiring a peer).
 - Sessions come from records, as for any departure, and a crashed agent's
   block can no longer be placed, so the watcher's reconciliation keeps them
-  current: an agent moved into an orchestrator's session is announced there, and
+  current: an agent moved into a lead's session is announced there, and
   one moved out is not. A block moved to another session keeps its record until
   that session is reconciled.
 - The peer told to report is the first Claude Code or Codex agent when there is
@@ -894,10 +909,11 @@ attendance. The crew file stays out of the role lookup, and the prompt is
   the user. A session left with neither, or with no agent at all, reaches
   nobody.
 
-Evidence (**reproduced**, `internal/e2e/orchestrator_test.go`, scripted agents on a real
-Rex server and real `amq wake`): an idle orchestrator hears a peer quit, crash, or
-have its pane closed; a peer hears the orchestrator crash; a tab without an
-orchestrator stays silent; the watcher ends with its agent. Real agents: section 11.
+Evidence (**executed**, `internal/app/watcher_test.go`, `lead_notice_test.go`,
+`hub_attention_test.go`): the watcher runs while the lead is live, is single
+per session, and ends once the lead leaves; peers hear that the lead stands
+in for the human, and without a lead nobody is named; a lead's departure is
+kept in the Hub's inbox once and rung once.
 
 ### Summon on send
 
@@ -928,7 +944,7 @@ running. The target is resolved in the caller's Rex session:
 A resumed or started agent gets a tab of its own, opened in the background
 and recorded as a follower (see **Tab labels**), whatever the size of the
 caller's pane. `--split`, which the user asked for, opens it in a pane beside
-the caller instead; a split of a narrator or personal agent, by role or by a
+the caller instead; a split of a personal agent, by role or by a
 handle whose record has that role, is refused before anything is mailed or
 reserved, since it never shares a worker's tab.
 
@@ -954,8 +970,8 @@ Only resume and start pass the guards, in this order, and a refusal says why:
   seat's mail, so a refused one mails nobody. Its own handle, a seat at depth 1, and a
   lead of a role that writes stay cycles;
 - depth 2 at most: the user's agents are 0, what they summon 1;
-- 6 live agents per session at most, counting pending launches; a narrator
-  or personal agent takes no place. The count is taken under the lifecycle
+- 6 live agents per session at most, counting pending launches; a personal
+  agent or consultant takes no place. The count is taken under the lifecycle
   lock against a layout read under it, so an adoption between the caller's
   look and its reservation cannot slip past the cap;
 - a start needs the user's own words (`--asked`, an attestation the log
@@ -1000,7 +1016,7 @@ rewriting the roster. A wrapper-script test pins the argv
 registry lock does not block the fast path
 (`TestEnsureMailboxFastPathTakesNoLock`, seen failing first). A resume (`agent summon` of a departed agent,
 `epic revive`) makes its own handle's mailbox. A start (`agent summon` of a
-role, a council seat, both agents of `epic open`) first names the handle,
+role, a council seat, the lead of `epic open`) first names the handle,
 under the lifecycle lock, and records it as a reservation
 (`reservations/<token>.json`: handle, kind, time) under a token the launch
 carries as `REX_AMQ_RESERVATION`; other new agents avoid the name while it
@@ -1089,7 +1105,7 @@ agent would be, and is not counted against the cap before it starts.
 ### Watchdog
 
 Each tick the watcher also looks at every live agent of its
-session, the orchestrator included, three ways. It never presses a key. A
+session, the lead included, three ways. It never presses a key. A
 finding goes as mail in the stuck agent's name, labelled `rex-amq-adapter`
 (`amq.SystemLabel`), which that agent's undelivered-mail check skips without
 moving its sent cursor. Each step is a JSON line in `logs/watchdog.log`. A
@@ -1134,12 +1150,12 @@ failing look is logged and swallowed, so it never stops the watcher.
    a `recovery_failed` report, end the watchdog's own attempts; a failed
    placement spends none of them. The injector
    keeps ringing, and the block stays placed. Every other shape is reported to the
-   orchestrator once per code per episode (`core.WatchdogReport`), with the
+   lead once per code per episode (`core.WatchdogReport`), with the
    last 12 screen lines (fenced as captured output) and what was done to the pane: `draft_in_box`,
    `box_not_found` at a normal size, `undelivered` (any other deferral but `agent_working`),
    `moved_by_user`, `recovery_failed`, and `place_failed` (a detached block
    that could not be placed, retried every look). A trust screen or a blocked status
-   is left to the third look. A report about the orchestrator's own pane goes
+   is left to the third look. A report about the lead's own pane goes
    to a live, unflagged agent of another model family in the session, or to the desktop
    when there is none, as the transcript look's findings do: its own inbox is
    the one that is stuck.
@@ -1160,8 +1176,10 @@ failing look is logged and swallowed, so it never stops the watcher.
    Each episode belongs to one agent run (`BlockedBy`, handle and session), so
    another run in the pane starts its own. Once per episode it writes a line in
    `logs/blocked.log` with the time and the last screen lines, and tells the
-   orchestrator; a permission prompt also reaches the desktop. The episode ends
-   when the prompt is gone. A Claude Code agent's permission dialog in an
+   lead; a permission prompt also reaches the desktop. The told episode
+   marks the agent's attention `waiting_on_the_human`, which the watcher
+   keeps once in the Epic's Hub inbox (an `attention` entry) and rings the
+   Hub's personal agent for. The episode ends when the prompt is gone. A Claude Code agent's permission dialog in an
    unattended session blocks the request itself when its clock runs out, so
    it is no episode (`screen.SelfDenyingCountdown`): the dialog's footer is
    the last one near the bottom with only the pane's chrome below it, and
@@ -1171,16 +1189,16 @@ failing look is logged and swallowed, so it never stops the watcher.
    else, the command or description the dialog asks about included, does not
    count.
 
-A transcript or blocked finding about the orchestrator itself goes to a live,
-unflagged agent of another model family, since a blocked orchestrator cannot
+A transcript or blocked finding about the lead itself goes to a live,
+unflagged agent of another model family, since a blocked lead cannot
 read mail. With none, the transcript finding goes to the desktop instead; a
-blocked orchestrator always reaches the desktop as well.
+blocked lead always reaches the desktop as well.
 
 Evidence (**executed**, `internal/app/watchdog_test.go`, `health_test.go`,
 `blocked_test.go`, against a scripted terminal): a tiny pane recovered once, a
 restart that continues an episode without a second detach, a placement or
 resize that did not take, a pane the user moved, a draft or dialog only
-reported, and a blocked orchestrator told to another family or the desktop.
+reported, and a blocked lead told to another family or the desktop.
 
 Evidence (2026-10-29, **reproduced**): `tab pair --role implementer` opened a
 Claude, and a Codex was split beside it with `--label reviewer`. Asked what
@@ -1274,9 +1292,8 @@ content hash).
   failing closed with `ErrRefused`: any harness session variable
   (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `PI_SESSION_ID`,
   `ANTIGRAVITY_CONVERSATION_ID`) set, adopted or not; `ME_UNATTENDED=1`; a
-  `REX_BLOCK` holding a live record of any role, the personal agent's,
-  orchestrator's, and narrator's included (the panel runs in a pane of its
-  own); and an ancestor process that is a live lease's agent process (its `incarnation` pid)
+  `REX_BLOCK` holding a live record of any role, the personal agent's and
+  the lead's included (the panel runs in a pane of its own); and an ancestor process that is a live lease's agent process (its `incarnation` pid)
   (`agentAncestor`, which the cockpit's gate 3 shares), so `env -i` under an
   agent is refused; a walk that reaches its bound of 64 processes is refused
   too, since an agent may sit above it. The cockpit lets a personal agent in; the panel does
@@ -1289,24 +1306,23 @@ content hash).
   or, in a session with none recorded, the claiming agent's directory; left
   out when it does not resolve there); `attention` (handle to
   `turn_error@<ts>`, `waiting_on_the_human@<ts>`, `stalled@<ts>` for every
-  live agent of the session, narrator or not, `[]` when nothing waits;
+  live agent of the session, `[]` when nothing waits;
   `waiting_on_the_human` appears only once the blocked look has told the
-  episode, after 30 s, and carries when it began; the
-  narrator's `attention`, which needs no narrator); `view` (as
+  episode, after 30 s, and carries when it began); `view` (as
   `epic show` reads it: view.json through `withStored`, or
   the lifecycle alone with a `no_view` gap; a session with a hand-back but
   neither a view nor a lifecycle reads as that hand-back alone, with the same
   gap); `cockpit`, only when the session holds a live personal record (`[]`
   when nothing is linked to it): each linked Epic's `CockpitEpic` fields plus
-  its narrator's `narrative`, `active_members` (its live records, narrator
-  and personal agents not counted), `open_attention` (attention marks of its
+  its lead's `narrative`, `active_members` (its live records, personal
+  agents not counted), `open_attention` (attention marks of its
   live agents), and `open_obligations` (in its stored view), counted from
   records and stored files, without asking Rex about another session.
 - Frames: `snapshot` gains `panel`; on each local tick (1 s) a changed
   panel is told as `upsert` with `entity: "panel"`, `key` the session id,
   `value` the whole projection, and `changed` its top-level fields that
   differ. The view's `as_of` cursor and its obligations' `age_seconds`,
-  which move with every narrator refresh, are left out of the comparison,
+  which move with every view rebuild, are left out of the comparison,
   so a quiet session sends only heartbeats. `stream events` never carries a
   panel.
 
@@ -1417,9 +1433,9 @@ with a timeout (both harnesses run hook commands through a shell). Outside Rex
 |---|---|---|
 | `SessionStart` | Garbage-collect, adopt this block (handle, mailbox, identity and lease, waker, session-mates), print identity, unread count, session-mates, and the crew and role briefing as context | 5 s / 4.5 s |
 | `UserPromptSubmit`, `PostToolUse` | Announce new ids from the ledger; `UserPromptSubmit` also delivers queued window notes. Filesystem only, no subprocess, unless the agent must be adopted first or has just sent mail (measured p50 6.8 ms, max 16.7 ms over 30 runs, before the outbox check) | 3 s / 2.5 s |
-| `Stop` | Block once per section 3, then supervise the waker: one `amq wake check` (about 60 ms), and `Ensure` when it is dead or runs an older binary; an orchestrator's missing watcher is started here too. A turn that ended in an error or a limit is never held: it is reported instead (below) | 3 s / 2.5 s (supervision bounded to 1.5 s) |
+| `Stop` | Block once per section 3, then supervise the waker: one `amq wake check` (about 60 ms), and `Ensure` when it is dead or runs an older binary; a lead's missing session watcher is started here too. A turn that ended in an error or a limit is never held: it is reported instead (below) | 3 s / 2.5 s (supervision bounded to 1.5 s) |
 | `StopFailure` (Claude Code only) | Report the turn error (below), then supervise the waker | 3 s / 2.5 s |
-| `SessionEnd` | Only from the process that holds the session's lease, and only while that lease still runs the conversation that ended: retire the handle's waker, release the lease at its epoch into `last_placement` with `depart_reason` `session_end`, drop the agent's undelivered window notes, queue "left" notes for its session-mates, and mail the orchestrator if the session has one; nothing for a handle that holds no lease, as a retired peer or a pane refused as a duplicate does (Retiring a peer) | 3 s / 2.5 s (Codex clamps to 3 s) |
+| `SessionEnd` | Only from the process that holds the session's lease, and only while that lease still runs the conversation that ended: retire the handle's waker, release the lease at its epoch into `last_placement` with `depart_reason` `session_end`, drop the agent's undelivered window notes, queue "left" notes for its session-mates, and mail the Epic's lead if the session has one (a lead's own departure is kept in its Hub's inbox); nothing for a handle that holds no lease, as a retired peer or a pane refused as a duplicate does (Retiring a peer) | 3 s / 2.5 s (Codex clamps to 3 s) |
 
 **Antigravity** has no `SessionEnd` hook and no `stop_hook_active`. Its agents
 depart through collection, and its Stop hook blocks only for mail never
@@ -1469,7 +1485,7 @@ reports (`recordFit`, as for announcing): a hook from a nested `claude -p` or
 `agy -p`, or a shared Codex daemon's thread that cannot be adopted here says nothing in its
 name. `core.ErrorRecipient` picks one recipient from stored records only (no
 Rex call inside the hook budget): the agent that summoned it, its session's crew
-lead in any tab, the earliest agent in its tab, the session's orchestrator, and,
+lead in any tab, the earliest agent in its tab, the Epic's lead, and,
 when one of those is itself flagged and the code is not `turn_limit`, a live
 agent of another model family. With none, or when the send fails, the desktop
 hears. A `turn_error` flags the agent (`store.TurnError` `At` / `By` at
@@ -1532,7 +1548,6 @@ on the host waits for, never covers a `rex`, `amq`, or `ps` call:
    `EnsureMailbox` (`amq init --add` for this handle only, skipped with no
    lock or `amq` run when the handle is registered and its mailbox exists, as
    it is for every agent the adapter launches; Pre-provisioning); the
-   doorbell holds; the
    waker (`reconcileWaker`, below); then list the session's blocks to find
    the session-mates and queue join notes; the labels; the arrival gate,
    under the handle's lock (it reads, and may quarantine, every unread
@@ -1557,7 +1572,7 @@ race, the one that reconciles last leaves the waker matching the lease.
 
 The locks are taken in one order: `epic-lifecycle.lock`, `epic-opening.lock`,
 `handles/<handle>.lock` (or an injector's or a consumer's lock),
-`lifecycle.lock`, then the ledger, pane, and redelivery locks. A holder of
+`lifecycle.lock`, then the ledger and pane locks. A holder of
 the lifecycle lock never waits for a handle's lock or for amq, and the
 arrival gate, whose quarantines take the lifecycle lock (with its caller's
 deadline), runs before a hook takes its ledger lock. With the lock no longer held across Rex, what one operation
@@ -1594,8 +1609,6 @@ read can change before it acts, so each acts only on what it read:
   its target, never in a preview. Collection forgets an
   identity only if the record read under the lock is still past its
   reservation.
-- **Redelivery.** Each narrator message is delivered again under its own
-  lock (`redelivering/<id>.lock`), so two finishers send it once.
 - **Epic records.** Once Rex created an Epic's session, its policy, crew,
   and grant are written within a bound of their own, even if the opener's
   context ended.
@@ -1631,8 +1644,8 @@ Until then a hook adopts again, and that attempt is an arrival: the agent gets
 its identity and its mates their join note. It has a mailbox from the start, so
 a retry that fails is logged and its mail is still announced. Repeating an
 adoption of an agent already adopted tells nobody. A departure finishes when
-the agent's waker is retired, its notes are dropped, and any orchestrator is
-mailed. Each retry has 1 s. "Left" notes are advice and go once.
+the agent's waker is retired, its notes are dropped, and the Epic's lead, if
+any, is mailed (a lead's own departure is kept in its Hub's inbox). Each retry has 1 s. "Left" notes are advice and go once.
 
 **Roster retirement.** A roster rewrite that fsynced every listed mailbox
 (`amq init --force` with the merged list, before 0.172.0's `--add`) is what
@@ -1746,7 +1759,7 @@ Rex kept:
   agent's command into its old pane): sessions and blocks keep their ids. The
   handle comes back in the same session and block, its unread mail is kept and
   announced, and its Epic carries on untouched: `sessions/<session_id>/`
-  (lifecycle, view, crew, policy, hand-back) and the narrator's link are keyed
+  (lifecycle, view, crew, policy, hand-back) and the Epic's Hub link are keyed
   by session id. Executed on a private Rex server in
   `internal/e2e/restart_test.go` (`TestRexRestartKeepsTheHandleMailAndEpic`).
 - **Rebuild**, a server that starts empty (`--restore=false`, or after `rex
@@ -1851,16 +1864,14 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 ~/.local/state/rex-amq-adapter/
 ├── amq-root/                 shared AMQ root (agents/, meta/config.json)
 │   └── extensions/rex-amq-adapter/   the gateway's state, which amq cleanup leaves alone
-│       ├── links/hub_<sha256(hub_key)[:16]>__<epic>.json  a Hub linked with an Epic's narrator
+│       ├── links/hub_<sha256(hub_key)[:16]>__<epic>.json  a Hub linked with an Epic
 │       ├── links/<personal>__<epic>.json   the same keyed by a Personal session (a link with no Hub)
 │       ├── provenance/<msg_id>.json        sender and recipients (session, generation) at sending, op, system
 │       ├── provenance/pending/<token>.json the same before amq returned the id
 │       ├── quarantine/<handle>/<msg_id>.md (+ .json reason)  mail the gateway took out of an inbox
-│       ├── redelivered/<msg_id>.json      a narrator's message a departed personal agent left unread, delivered again in its Hub
 │       ├── notifications/<sha256(event id)>.json  the doorbell hub notify sent for an event (dedup)
 │       ├── notifications.lock      held while hub notify looks up and sends one event
-│       ├── sessions/<session_id>/view.json  the session's view, written whole by its narrator
-│       ├── sessions/<session_id>/pulse.json what the session's watcher last told the narrator
+│       ├── sessions/<session_id>/view.json  the session's view, written whole by its watcher, with the lead's narrative and progress (epic refresh)
 │       ├── sessions/<session_id>/crew.json  the crew the session works as (agent join CREW, epic open --crew)
 │       ├── sessions/<session_id>/policy.json the session's policy: Hub or Epic, lead_role and lead_handle, external writes (epic open; ME_UNATTENDED)
 │       ├── sessions/<session_id>/hand-back.json the lead's latest hand-back, whole, with seq and digest (epic handback)
@@ -1903,7 +1914,6 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 ├── pending/<block>           a doorbell written and not yet known to be submitted
 ├── handles/<handle>.lock     serialises the handle's waker and departure finishing against its lease (reconcileWaker)
 ├── panes/<block>.lock        serialises the adapter's labels of a block (a superseded adoption does not relabel)
-├── redelivering/<id>.lock    serialises delivering one narrator message again
 ├── watch/<server|session>.lock  held by a session's watcher
 ├── watchdog/<block>.json     the watchdog's recovery episode for a block
 ├── watchdog/<block>.health.json  findings already told, the blocked episode, the last turn error
@@ -1923,28 +1933,26 @@ $XDG_CONFIG_HOME/rex-amq-adapter/   (~/.config/rex-amq-adapter when unset)
 
 One AMQ root holds every Epic (a Rex session) and every Personal agent
 (`core.CanExchange`). Members of one
-Epic mail each other; Epics never do. A `personal` agent and the `narrator` of
-an Epic its session is linked with (`epic link`/`epic unlink`) mail each other, and
-so do two placed `personal` agents of one Hub (the same Rex session, or sessions
+Epic mail each other; Epics never do. Two placed `personal` agents of one
+Hub (the same Rex session, or sessions
 whose policy is the same Hub, `Endpoint.Hub`, which is empty while a move has
-published the handle's fence but not yet its lease): an ordinary verified send or reply
-only (`personal_peer_same_hub`); a notify, a control directive, an operator
-relay, or the adapter's own system mail between them is refused
-(`personal_reaches_only_a_linked_narrator`, or `operator_relay_not_linked` for a
-relay), as is a personal agent of another Hub or, across sessions, of none. The
-Hub's inbox keeps none of it: `mirrorPersonalMail` keeps only a personal agent's
-mail to a narrator. Nothing else crosses sessions, except the Operator's relay below. The narrator takes no member mail, only the
-adapter's own notices (provenance `system`, never a header label or a sender
-named `system`); its one message into the Epic is a control directive to the
-Epic's lead (`Endpoint.Lead`, which the app layer marks with `sessionLead`:
-the agent of the session policy's `lead_role` nobody summoned, and once
-adopted its `lead_handle`) carrying a request id, sent with the managed `mail send --control
-<request id>` (the only path that records `op: control`, and refused to any
-caller but a narrator; a plain send from a narrator is refused). A handle the adapter never adopted (the
-user, a script) still reaches ordinary members, never a narrator or a Personal
-agent. A member's send refused for `personal_reaches_only_a_linked_narrator`
+published the handle's fence but not yet its lease) mail each other: an ordinary verified send or reply
+only (`personal_peer_same_hub`). Any other mail to or from a personal agent
+but a consultant's (Hub consults, below), an Epic member's included, is refused
+(`personal_reaches_only_its_hubs_personal_agents`), as is a personal agent
+of another Hub or, across sessions, of none. The Hub's inbox keeps none of
+it. Nothing else crosses sessions, except the adapter's own mail in its
+recipient's name: `hub notify`'s doorbell to a personal agent and the
+Operator's relay to an Epic's lead (both below). A link (`epic link`,
+`core.Link`) lets the Operator of its Hub read the Epic and write to its
+lead. The lead is
+`Endpoint.Lead`, which the app layer marks with `sessionLead` (Epic leads,
+section 4). A handle the adapter never adopted (the
+user, a script) still reaches ordinary members, never a Personal
+agent. A member's send refused for `personal_reaches_only_its_hubs_personal_agents`
 names the path that does reach the personal agent: an Epic lead's
-`rex-amq-adapter epic handback @<file>`, which the narrator relays. A move of a handle to another session starts a generation
+`rex-amq-adapter epic handback @<file>`, which the Hub's inbox keeps and
+rings the personal agent for. A move of a handle to another session starts a generation
 (`Record.Generation`), and mail addressed to an earlier one is fenced.
 
 The adapter applies the policy where it sends (`agent summon`, notices, and the
@@ -1965,11 +1973,9 @@ preserves any decoded `--for-turn` batch (even with zero committed items so
 `meta.complete=false` and body caps) if a read fails, without invoking raw
 `amq drain --for-turn`.
 Passive-only unread mail does not block Stop/Settle hooks, start an idle Pi
-turn, or trigger doorbell injection, and personal failover preserves `--notify
-passive` on redelivery. Managed `mail send` and `mail reply` forward `--notify`,
-`--follow-up`, `--news-within`, and `--reminder-notify` (included in
-`narratorMailRequest` `--op-id` hashing when set), enforce AMQ's
-single-recipient constraint for reminders before Hub keep and in `--dry-run`,
+turn, or trigger doorbell injection. Managed `mail send` and `mail reply` forward `--notify`,
+`--follow-up`, `--news-within`, and `--reminder-notify`, enforce AMQ's
+single-recipient constraint for reminders before sending and in `--dry-run`,
 refuse reminders for consultants (`consultant_reaches_only_its_hubs_personal_agents`)
 and wakerless in-process harnesses such as Pi (`failed_precondition` /
 `wakerless_harness`), record armed timer intent and `sender_pid` in
@@ -2003,20 +2009,22 @@ checked before amq returns the id is judged by it; when amq fails without an
 id and no outbox copy carries the token, delivery cannot be ruled out and the
 pending record stays. Mail sent with `amq` directly has no provenance and is
 judged by its sender's record now, as unverified (`Operation.Unverified`): it
-never reaches a Personal agent or a narrator (`unverified_sender`), whichever
+never reaches a Personal agent (`unverified_sender`), whichever
 handle its header names, so `amq send --me <personal> --to <personal>` is not
 the Personal agent's own mail. Ordinary members still take it as before
 (`sender_outside_rex`, `self`, `same_epic`).
 
-The Operator's words reach a narrator as the adapter's relay (`hub send`,
-`hub reply`, below): a system message in the narrator's own name, `op:
-operator_relay`, whose provenance names the Hub it was sent for
-(`Operation.Hub`). The gateway admits exactly that
-(`adapter_operator_relay`): a system relay from a placed narrator to itself,
+The Operator's words reach an Epic's lead as the adapter's relay (`hub send`,
+`hub reply`, below; `app.Env.SendToLead`): a system message in the lead's own
+name, `op: operator_relay` (`core.OpOperatorRelay`), whose provenance names
+the Hub it was sent for (`Operation.Hub`) and the directive's request id
+(`ControlRequestID`, `hub:<seq>`). The gateway admits exactly that
+(`adapter_operator_relay`): a system relay from a placed lead to itself,
 under a Hub that a link of its Epic names. Any other use of the op, another
-Hub's, one with no Hub, to a lead, to a personal agent, or unmarked as
-system, is refused (`operator_relay_not_linked`), never admitted as a
-self-send; the fence of prior placements still comes first.
+Hub's, one with no Hub, to an agent that does not lead, to a personal agent,
+or unmarked as system, is refused (`operator_relay_not_linked`), never
+admitted as a self-send; the fence of prior placements still comes first.
+`mail send` has no flag that makes a relay or any other control mail.
 
 ### hub notify
 
@@ -2071,7 +2079,7 @@ dependency. It is a positive allowlist, failing closed:
 1. a live `personal` agent with no live agent of another role above it;
 2. a top-level attended standalone agent: no role, depth 0, no parent, not
    launched, not unattended, placed in a session with no recorded policy,
-   crew, or Epic lifecycle (persisted records only: an Epic whose narrator
+   crew, or Epic lifecycle (persisted records only: an Epic whose lead
    crashed is still an Epic), with no other live agent above it and no
    unattended marker;
 3. no agent: a shell outside Rex or in a pane with no live agent, or a harness
@@ -2087,7 +2095,7 @@ is refused; an unadopted session named beside an adopted one (a nested
 `claude -p`) is refused; a walk up the process tree that stopped at its bound
 is refused; with no HOME there are no records, and that is refused too. Every
 refusal is `guard_denied` (exit 6, `operator_only` or `unattended`). `epic
-show` and `epic grant` also admit an Epic's own lead or narrator
+show` and `epic grant` also admit an Epic's own lead
 (`GuardOperatorOrSelf`), whose read stays pinned to its own session
 (`viewReader`, `mayReadGrant`). A personal agent's scope is its own Hub's (or
 session's) links, as before; any other Operator's is the Hub `--hub` names,
@@ -2103,7 +2111,7 @@ the Hub's canonical directory (not its key, which names a Rex server a reader
 outside Rex does not know), so reading it needs no Rex. Each line is one
 entry (`store.HubInboxEntry`: `schema`, `seq` from 1, `at`, `epic`,
 `hub_key`, `kind`, `msg_id`, `thread`, `subject`, `hand_back_seq`, `digest`,
-`body`, `in_reply_to`, `by`, `dedupe_key`, `request_hash`, `delivery`), appended
+`body`, `in_reply_to`, `by`, `dedupe_key`, `delivery`), appended
 whole under `inbox.lock`, a leaf: its holder takes no other lock and does no
 Rex or amq I/O (`epic-lifecycle.lock` and the lifecycle lock come first
 wherever they are held with it; per-request `ops/<hash>.lock` serialises
@@ -2120,40 +2128,35 @@ at a trailing line with no newline; the next writer cuts such a line off.
   it, so a retry after a failed write keeps it; a report the lifecycle lists
   but that was never stored is not kept. If the stored one cannot be kept,
   nothing replaces it.
-- **Narrator mail** (`narrator`): a narrator's `mail send --to personal` on a
-  Hub link passes the gateway and its context check, is kept, and only then
-  delivered, best effort, to a live, reachable personal agent of the Hub;
-  with none, or when the delivery fails, the inbox alone keeps it and the
-  send answers `routed_to: hub` (exit 0). amq gives the id only on delivery,
-  so the line holds an immutable `delivery` token separate from its sidecar in
-  `delivered/<token>.json` (`attempted`, `hub_only`, or `delivered`, which also
-  saves the public amq receipt JSON; in memory `store.HubInbox` resolves a
-  missing sidecar as `pending` and an unreadable or structurally invalid
-  sidecar as `uncertain`, which `hubInbox` still reconciles from mailboxes);
-  before spawning amq on an `--op-id` send, `attempted` (with target
-  recipients) must be persisted, and retries reconcile sender outbox and
-  recipient mailboxes before allowing a resend, failing closed to public
-  `delivery_state: pending` (without auto-resending) when an attempt is
-  unresolved, mailbox reads are uncertain, or the sidecar cannot be read or
-  validated. `--op-id` is scoped by Hub and Epic (checking caller ownership
-  and hashing the normalized message-affecting request, separate from
-  amq-assigned thread or dynamically selected live recipient); settled
-  Hub-only retries replay `routed_to: hub`. On a session-keyed link without a
-  Hub, `--op-id` is accepted as amq-only (`no_hub_dedupe: true` plus warning),
-  and an unlinked narrator is refused (`personal_narrator_not_linked`).
+- **Attention** (`attention`): each wait of a live Epic member on the user
+  (its attention marks `waiting_on_the_human`, the blocked look's told
+  episode; subject `waiting_on_the_human`, kept by the session's watcher,
+  `watchAttention`) and each departure of the Epic's lead other than a quiet
+  one (subject `lead_departed`, kept by `finishDeparture`), with a body that
+  names the agent and the command to read or revive the Epic. The
+  `dedupe_key` names the event, the Epic, the agent, and the occurrence (the
+  wait's start, the departure's time), so one wait or one departure is kept
+  once and a later one again (`keepAttentionInHub`).
 - **The Operator's words** (`operator`): `hub send <session>` and `hub reply
   <seq>` keep the message (`in_reply_to` the entry answered, whose Epic,
-  thread, and message a reply takes), then mail it to the Epic's narrator as
-  the relay above, subject `operator hub:<seq>: …`, which the narrator
-  passes to the lead under `--control hub:<seq>`. Only an Epic linked to the
-  Hub with a live narrator takes one; `--op-id` serialises under `ops/` and
-  reconciles the narrator's mailbox so retries send once, failing closed
-  (`relay_delivery_pending`) when an attempt is unresolved, mailbox reads are
-  uncertain, or the sidecar is unreadable or invalid.
-- **Replies** (`reply`): a personal agent's mail to a narrator, once
-  delivered, is kept with `in_reply_to` the entry of the message it names by
-  id, followed through a reply's refs and a delivery again's
-  `rerouted_from`, never guessed from the thread.
+  thread, and message a reply takes), then mail it to the Epic's lead as
+  the relay above, subject `operator hub:<seq>: …` (`SendToLead`). Only an
+  Epic linked to the Hub with a live lead takes one (`no_live_lead`
+  otherwise, which names `epic revive`). amq gives the id only on delivery,
+  so the line holds an immutable `delivery` token separate from its sidecar
+  in `delivered/<token>.json` (`attempted` before amq runs, then
+  `delivered`, which saves the message id and thread); `--op-id` serialises
+  under `ops/` and reconciles the lead's mailbox (unread, drained, sent,
+  dead-letter, quarantine) so retries send once, failing
+  closed (`relay_delivery_pending`) when an attempt is unresolved, mailbox
+  reads are uncertain, or the sidecar is unreadable or invalid.
+
+Each entry kept for a hand-back as it is recorded, a wait, or a lead's
+departure rings the Hub's personal agent the user spoke to last (`ringHub`, through `hub notify`'s path with the entry's dedupe key
+as its event id), after every lock is released; with none live nothing
+rings, and the inbox keeps the entry. Lines of the kinds `narrator` and
+`reply`, which older versions wrote, still read as they are (their
+`request_hash` ignored); `--kind` filters only the three kinds above.
 
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--epic S] [--kind K]
 [--limit N]` reads it for the Operator; `--epic` must be an Epic of the Hub
@@ -2163,7 +2166,7 @@ holding no lock, until an entry after `--since` comes.
 ### Role capabilities
 
 What a role means is one row (`core.RoleCaps`): its standing in the session
-(crew member, personal, observer, consultant), which the session's host
+(crew member, personal, consultant), which the session's host
 facts derive from (`core.SessionFacts`: the recorded policy's host mode,
 `store.SessionPolicy.Host`, plus the standings of its live agents); whether
 the ordinary roster lists it; whether its joins and leaves are announced and
@@ -2175,9 +2178,8 @@ crew role, a custom one) is an ordinary crew member.
 
 | role | standing | listed | announced | supervised | close waits | summons | retirable | mail |
 |---|---|---|---|---|---|---|---|---|
-| any crew role | crew | yes | yes | yes | yes | yes | yes (not an orchestrator) | its session |
+| any crew role | crew | yes | yes | yes | yes | yes | yes (not the Epic's lead, `sessionLead`) | its session |
 | `personal` | personal | no | no | no | no | no | no | named by its prompt |
-| `narrator` | observer | no | no | no | no | yes | no | named by its prompt |
 | `consultant` | consultant | yes | no | no | no | no | no | its Hub's personal agents |
 
 ### Hub consults (L2)
@@ -2215,8 +2217,8 @@ reported as such; its launch brief names the opener.
 In the gateway the consultant rule comes before every generic allow: only a
 verified ordinary send or reply between a placed consultant and a placed
 personal agent of the same session or the same nonempty Hub key passes
-(`personal_consultant_same_hub`); a consultant mails no consultant, worker,
-or narrator, and once its receipt is closed or its lease ends it is
+(`personal_consultant_same_hub`); a consultant mails no consultant or
+worker, and once its receipt is closed or its lease ends it is
 unplaced, so nothing new reaches it, while what it sent keeps its send-time
 provenance.
 
@@ -2287,38 +2289,38 @@ read the whole grant first. The receipt shows that the adapter recorded the
 relay; it is not the user's signature. `EpicResult` and `SessionView` carry `goal_path` and
 `grant_path`. One
 `session.create` makes the Epic's Rex session, labelled with the whole name
-(pane labels shorten it to their task width), with two windows, all or none: the narrator's tab,
-whose agent is told whose personal agent it narrates for, and the
-orchestrator's tab, last and so active, both left with Rex's placeholder name
-so each follows its agent. With `--crew`, the crew is checked against the
+(pane labels shorten it to their task width), with one window, the lead's
+tab, left with Rex's placeholder name so it follows its agent. The lead's
+folder trust is preflighted before the session exists, and its handle is
+reserved and its mailbox made before the session starts it. With `--crew`, the crew is checked against the
 crews found from DIR before anything is created and recorded as the session's
-before either agent is adopted, so both are briefed with it (the narrator,
-no crew member, takes none): creating the session and recording its crew and
+before the lead is adopted, so it is briefed with it: creating the session and recording its crew and
 its grant run under `epic-opening.lock`, which an adoption in a session of
 no policy waits for, for every Epic, since the panes' agents start as the
 session is created; the lifecycle lock is taken only for the records, after
 Rex created the session. Then the session is linked to the
-caller (before adoption, so the caller can mail the narrator at once), and
-both startups are awaited (`AwaitStartup`). The result (`session_id`, each
-agent's block and startup, `linked`) is printed even when part of it failed;
-nothing started is torn down, and the command exits 0 only when both agents
-are adopted and linked. The Epic's agents start outside any summon chain, as
-the user's own would: the orchestrator is depth 0 in its session.
+caller's Hub, or its session with none (before adoption, so the Operator can write to the lead the
+moment it is adopted), and the lead's startup is awaited (`AwaitStartup`).
+The result (`session_id`, the lead's block and startup, `linked`, and a
+`narrator` key that is always the zero agent, kept for callers that decode
+it) is printed even when part of it failed;
+nothing started is torn down, and the command exits 0 only when the lead is
+adopted and the Epic linked. The lead starts outside any summon chain, as
+the user's own agent would: it is depth 0 in its session.
 
-With `--crew pair` the Epic runs at most 3 Slices one after another, on lane
-1, and has no orchestrator: the second
-pane is an `implementer`, on the implementer's routing (`--harness` still
-overrides it) and briefed as the orchestrator would be, and the result's
-`lead` says so (`lead.role`, with that agent's block, status, and handle).
-The pair crew's conventions tell it to run the contract with `run-goal`,
-commit Checkpoints, summon its own reviewer, and hand back. `sessionLead`
-lets it do what only a lead does: the session's policy records
-`lead_role: implementer` when the Epic opens and the first implementer
-nobody summoned adopted there as `lead_handle`; that one records the
-hand-back, reads its own Epic's view and grant, takes the narrator's
-control mail, keeps the watcher, and hears departures, and every other
-implementer stays a worker. A session whose policy predates `lead_role`
-falls back to its orchestrator, live or departed, else its crew's lead.
+A delivery Epic (no `--crew`, or any crew but `design`) is led by an
+`implementer`, on the implementer's routing (`--harness` still overrides it),
+briefed to run the contract with `run-goal` (`leadBrief`; with only
+`--asked`, the user's words), and the result's `lead` says so
+(`lead.role`, with that agent's block, status, and handle). It runs the
+contract's Slices, summons its own reviewer (`agent summon reviewer`), and
+hands back. `sessionLead` lets it
+do what only a lead does: the session's policy records `lead_role:
+implementer` when the Epic opens and the first implementer nobody summoned
+adopted there as `lead_handle`; that one records the hand-back, records the
+view's narrative and progress (`epic refresh`), reads its own Epic's view
+and grant, takes the Operator's relay, keeps the watcher, and hears
+departures, and every other implementer stays a worker.
 With `--crew design` the lead is an `architect`, briefed read-only (no
 `run-goal`): it seats a council of architects beside itself, drafts the
 spec and goal files outside the repository, and hands them back with
@@ -2330,13 +2332,10 @@ followed), and does every read, write, rename, and cleanup through those
 descriptors, so swapping a directory on the path while it runs sends
 nothing elsewhere. Into an existing directory it is a non-atomic batch
 (`meta.complete=false`), and its receipt records only the files it wrote
-and checked. The narrator wakes on its hand-back and its
-departure as on an orchestrator's (the pulse is role-blind), and the gateway
-takes the pair lead as the Epic's control plane: `gatewayEndpoint` marks it
-`Lead`, so a narrator's `mail send --control` reaches it (`narrator_control`)
-while one to any other implementer is refused
-(`narrator_never_mails_workers`). The session watcher runs its watchdog
-for the lead whatever its role.
+and checked. Whatever the lead's role, its hand-back and its departure reach
+the Hub's inbox alike, the gateway marks it `Lead` (`gatewayEndpoint`), so
+the Operator's relay reaches it and no other agent, and the session watcher
+runs its watchdog for it.
 
 ### An Epic runs unattended
 
@@ -2352,12 +2351,10 @@ in each launched command's own `env` prefix (`withUnattendedEnv`), never
 assumed from a pane inheriting the adapter's environment, which Rex panes do
 not:
 
-- `epic open` sets it on both the narrator's and the orchestrator's (a pair Epic's
-  implementer's) command.
+- `epic open` sets it on the lead's command.
 - `agent summon`'s start and resume (`launchUnattended`) set it on every target
-  that is not `personal` when the target is an orchestrator or narrator, the
-  caller or the departed agent is recorded unattended, or the session has an
-  unattended policy. An unreadable policy starts nothing (the reservation is
+  that is not `personal` when the caller or the departed agent is recorded
+  unattended, or the session has an unattended policy. An unreadable policy starts nothing (the reservation is
   released); it never makes a launch attended. `REX_AMQ_SUMMON` stays the
   first assignment.
 - Adoption (`adoptUnattended`) records `store.Identity.Unattended` on an agent
@@ -2372,9 +2369,9 @@ personal agent that inherited the marker (a scheduled one) keeps it. This
 guard is not run-goal's attended or supervised decision mode, and the trust,
 dialog, and close gates are unchanged. The private-Rex test
 (`internal/e2e/unattended_test.go`) reads the variable in each pane's tool
-shell, after stripping it from the test's own environment. An Epic opened
-before this version has no policy, so only its orchestrator and narrator
-roles, and workers of an unattended caller, get the marker.
+shell, after stripping it from the test's own environment. In an Epic with no
+recorded policy, a summon or resume gets the marker only from an unattended
+caller or an agent that ran unattended before.
 
 ### Closing an Epic
 
@@ -2393,24 +2390,22 @@ it is stored when the same report is recorded again, under its `seq` and
 and the view carries it uncut as
 `hand_back`. `digest` is `sha256:` of the body with CRLF made LF and the
 surrounding blanks trimmed; the same report recorded again leaves the stored
-one as it was, `at` included, so the pulse below does not change, and a new
+one as it was, `at` included, so the Hub's inbox (below) does not keep it again, and a new
 one takes the next `seq` (a file from before `seq` counts as the first). Under
 `epic-lifecycle.lock` the hand-back is also listed in the Epic's lifecycle
 (`hand_backs`: `seq`, `digest`, `by`, `at`; one entry per `seq`, the stored
 hand-back backfilled when an earlier failure left it out), which numbers
 the hand-backs: a new report takes the `seq` after its latest, and a `seq`
 never changes its digest. The lifecycle moves to `hand_back`:
-the narrator's refresh writes it into `view.json`, and every `epic show` read puts
-the stored one in place in memory, so it is whole the moment it is recorded.
-The session's pulse marks its author with the hand-back's time and a digest
-of its body (`core.PulseMember.HandBack`), which the watcher reads from that
-file, so the narrator is woken only once the report is on disk, and once for
-each new one, also when its author joined since the last look or the
-watcher's first look finds one already stored; the change is urgent, so it neither waits behind an unread routine
-notice nor sits out the narrator's hold. The orchestrator's task (its pane
-label) signals nothing. The narrator tells the linked personal agent,
-unasked, from `hand_back`, and the personal agent asks the user (or the user
-reads it in the Hub's inbox). On the user's words the Operator runs
+every `epic show` read puts the stored one in place in memory, so it is
+whole the moment it is recorded, and the session's pulse marks its author
+with the hand-back's time and digest (`core.PulseMember.HandBack`), so the
+watcher's next rebuild writes it into `view.json`. Under the same lock it is
+kept in the Hub's inbox as `handback:<session>#<seq>` (`noteHandBackInHub`)
+only once the report is on disk, and once for each new one; the lock
+released, the entry rings the Hub's personal agent (`ringHub`). The lead's
+task (its pane label) signals nothing. The personal agent reads
+`hand_back` and asks the user (or the user reads it in the Hub's inbox). On the user's words the Operator runs
 `rex-amq-adapter epic close <session_id> --asked "WORDS" [--hub DIR]
 [--force]` (`app.Env.CloseEpicFor`):
 
@@ -2446,9 +2441,9 @@ reads it in the Hub's inbox). On the user's words the Operator runs
 
 `sessions/<id>/lifecycle.json` (`store.EpicLifecycle`) records an Epic at
 its explicit edges: `partial_start` once `session.create` returned,
-`opened` once both agents are adopted, `hand_back` for each hand-back, and
+`opened` once the lead is adopted, `hand_back` for each hand-back, and
 `closed`. A state never moves back (`EpicLifecycle.Advance`), so a
-reconciliation that sees both agents adopted after a hand-back changes
+reconciliation that sees the lead adopted after a hand-back changes
 nothing. It also holds the Epic's name, physical directory, crew, the
 personal agent that opened it, and the op ids that opened and closed it.
 Its writers hold `epic-lifecycle.lock`, taken before the lifecycle lock
@@ -2474,8 +2469,8 @@ Hubs its Epic's lifecycle and links proved when it was recorded
 (`hub_dirs`), which a retry's `--hub` is held to after the unlink.
 
 - **Open.** The op record is looked up under `epic-lifecycle.lock`, which is
-  held through `session.create` until the new session and its two blocks are
-  recorded (`partial_start`), and released before any wait, so two runs of
+  held through `session.create` until the new session and its lead's block are
+  recorded (`partial_start`; the record's key for the block is `orchestrator_block`), and released before any wait, so two runs of
   one op id create one session between them. Before `session.create` the
   record is written as `creating`, with the Epic's `name` and
   `prior_sessions`, every session Rex listed then, so no failure after it
@@ -2484,8 +2479,8 @@ Hubs its Epic's lifecycle and links proved when it was recorded
   its record is removed; with any doubt it stays. A retry of a `creating`
   record (`adoptCreated`) looks for the session the first run created: the
   one Rex lists now and did not then, labelled with the Epic's name,
-  holding one narrator and one lead block (by their labels' role:
-  `orchestrator`, or `implementer` for a pair Epic, `epicLead`),
+  holding one lead block (by its label's role, `epicLead`: `implementer`,
+  or `architect` for a design Epic),
   and not another open's Epic (named in that op's record, or in a lifecycle
   an open wrote; one only a hand-back wrote says nothing). Found, it is
   recorded (`partial_start`) and reconciled as below; none means Rex created
@@ -2496,7 +2491,7 @@ Hubs its Epic's lifecycle and links proved when it was recorded
   this, and one that cannot be is an error. A retry of a record that names its
   session starts nothing (`reconcileOpen`): a session Rex no longer has, or
   an Epic already closed, is reported; otherwise it records the unattended
-  policy and the crew if the first run could not, links the session again, awaits both agents, and
+  policy and the crew if the first run could not, links the session again, awaits the lead, and
   moves the lifecycle on (`"replayed":true`). Rex lets a session carry no
   marker of its own, so the label and the blocks' roles are the evidence; a
   `session.create` the server completes only after the retry has listed its
@@ -2510,7 +2505,7 @@ Hubs its Epic's lifecycle and links proved when it was recorded
   without an op id, or under an op id never recorded, of a session not
   linked stays refused.
 
-The session's watcher, with no orchestrator or narrator live, exits on its
+The session's watcher, with no lead live, exits on its
 own. A direct session the user started is never an Epic to close.
 
 ### Reviving an Epic after a Rex restart
@@ -2541,7 +2536,7 @@ in their own blocks:
    would (`agent_gone`); a dry run writes nothing and reads each such lease as
    the departure collection would record (`wouldPark`).
 3. Select (`reviveCandidate`). The session's lead (its `lead_role` and
-   `lead_handle`, `leadRule`) and its narrator always; a personal agent never;
+   `lead_handle`, `leadRule`) always; a personal agent never;
    any other agent that is live or was parked `agent_gone` or
    `agent_left_pane`, the reasons a restart leaves. One that departed
    `retired`, `session_end`, `epic_closed`, `replaced`, or `block_gone` stays
@@ -2554,8 +2549,8 @@ in their own blocks:
    (`resumeLaunch`) and its folder trust preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
    the `REX_AMQ_MODEL`/`REX_AMQ_EFFORT` env adoption records, and
-   `ME_UNATTENDED=1` (`launchUnattended`: always for a lead, a narrator, or an
-   agent recorded unattended). Its first prompt names who revived it and
+   `ME_UNATTENDED=1` (`launchUnattended`: for an agent recorded unattended,
+   or any agent but a personal one of an Epic whose policy is unattended). Its first prompt names who revived it and
    tells it to drain its mail.
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
@@ -2579,7 +2574,7 @@ in their own blocks:
    differs from sh's, and a failed `cd` leaves the shell and the block as
    they were. A pane that fails
    the check is that agent's refusal (`action: refused`, its reason), never a
-   clobbered draft. A lead or narrator whose block is gone from the session
+   clobbered draft. A lead whose block is gone from the session
    gets a tab of its own instead, running `/bin/sh '<script>'` too (`respawn`,
    `openTab`, `respawned_window`); another agent whose block is gone is
    refused.
@@ -2606,7 +2601,7 @@ in their own blocks:
    adopted as the same handle (`AwaitStartup`); the resumed conversation's
    first hook takes its handle back by lineage, under the next lease epoch,
    with the new `server_instance`. Then it starts the session's watcher if
-   none runs and rebuilds the narrator's view. The JSON lists each agent's
+   none runs, which rebuilds the view on its next look. The JSON lists each agent's
    `handle`, `kind`, `role`, `block`, `agent_session_id`, `cwd`, `action`, and
    `status` (`ready`, or how its startup ended); it exits 0 when every agent is
    `ready`, else 7 (`partial_start`) with all of it in `data`.
@@ -2627,9 +2622,8 @@ their conversations are started again by hand (the rebuild case of
 An agent closes a finished peer of its own Rex session with
 `rex-amq-adapter agent retire <handle> [--force]` (`app.Env.Retire`). A raw
 `rex block close` reads as a crash: collection finds the block gone, parks
-the record as `block_gone`, mails the orchestrator that the peer "quit,
-crashed, or its pane closed", and the narrator's pulse raises an urgent
-"left". A retire departs the record quietly, so nothing reads it as a crash,
+the record as `block_gone` and mails the lead that the peer "quit,
+crashed, or its pane closed". A retire departs the record quietly, so nothing reads it as a crash,
 and it checks the block before anything changes, so a refused or failed
 retire never detaches an agent that still runs (as `consult close`):
 
@@ -2637,9 +2631,10 @@ retire never detaches an agent that still runs (as `consult close`):
    records and the mailbox as they are when it acts: a resume, a move, a
    role change, or mail that arrived while the retire waited for the lock is
    seen. The caller is an adopted agent of a role that may retire peers (no
-   consultant, personal agent, or narrator), and the target is another agent
+   consultant or personal agent), and the target is another agent
    recorded in the caller's Rex session (same server and session), not a
-   `narrator`, `personal`, or `orchestrator`. One already departed is a
+   `personal` agent or consultant (`RoleCaps(role).Retirable`) and not the
+   Epic's lead (`sessionLead`). One already departed is a
    no-op (`"action":"already_departed"`, its own `depart_reason`). Unless
    `--force`, the target must be at rest and hold no unread mail, the same
    check as an Epic's close (`unrest`); a local Claude Code background job
@@ -2675,29 +2670,27 @@ for that lock; the lock is released before the tab the agent shared is
 relabeled (`followTab`).
 
 The session pulse marks a member departed as `retired` (`PulseMember.Retired`,
-set only then, so other pulses keep their digests), and `ComparePulse` raises
-`<handle> retired` at normal priority, not the urgent `left`. A member seen
-retired and then departed again without it (a failed close, a resume, a
-crash between two looks) is an urgent `left`. A retired peer whose pane
+set only then, so other pulses keep their digests), so the watcher's next
+rebuild shows it. A retired peer whose pane
 closed (or was gone) leaves the amq root (Roster retirement, below); its
-record stays, departed as `retired`, for its session's narrator, until its
+record stays, departed as `retired`, for its session's view, until its
 Epic closes (or, in a session that is no Epic's, `ReserveFor`). A pane left
 open keeps the handle in the root: the agent still runs there. The command prints one JSON line:
 `handle`, `block`, `action` (`retired` or `already_departed`),
 `depart_reason`, and, once retired, `pane` (`closed`, `gone`, or
 `left_open`, with `pane_note`).
 
-### Narrator
+### Epic view
 
-A `narrator` (no crew member, like a `personal` agent: `core.RoleCaps`) observes its Epic
-without taking part. It is nobody's mate: `agent list` (but not `agent list --all`), start
-notices, join and leave notes, departure mail, error routing, the watchdog,
-the cross-family takeover, and the summon cap all leave it out. `agent summon
-narrator` opens it in a background tab of its own, which follows it like
-any agent's.
-
-It observes in two tiers, neither of which moves a message, writes a receipt,
-or reads a mailbox as its owner (`epic refresh`):
+An Epic's view (`sessions/<id>/view.json`, `app.SessionView`) is what the
+adapter can say of the Epic without moving a message, writing a receipt, or
+reading a mailbox as its owner. The session's watcher rebuilds it whenever
+the session's pulse moved since the view's `as_of.pulse`
+(`refreshMovedView`), so a quiet session costs no amq read. The pulse is
+envelopes and record state only (`core.SessionPulse`: each member's role,
+liveness, task, newest mail id, attention marks, recorded hand-back, and
+retirement). A rebuild (`refreshView`) reads in two tiers, as the lead (the
+first member when no lead is recorded):
 
 1. Envelopes: the session's agents, their recent mail headers, and the open
    obligations `amq thread open --owed-by/--owed-to --json` finds without
@@ -2705,26 +2698,30 @@ or reads a mailbox as its owner (`epic refresh`):
 2. Bodies by exact id: `amq thread --id <thread> --agents <session> --message-ids
    <ids> --include-body --json`, which reads every copy (inbox new and cur,
    outbox sent), only for messages whose send-time provenance places sender
-   and every recipient in the session. By default that is the Epic lead's
-   control-plane mail (mail its orchestrator, or a pair Epic's implementer
-   lead, sent or received: the `lead` the provenance recorded); `epic messages --ids` reads named peer mail on demand.
+   and every recipient in the session. By default that is the lead's
+   control-plane mail (sent or received by the `lead` the provenance
+   recorded); the lead reads named peer mail on demand with `epic messages
+   --ids`.
 
 What was not read is listed in `coverage_gaps` (`peer_mail_body_not_read`,
 `unverified_provenance` for mail sent without the adapter, `other_session`,
-`not_found`, truncation), never guessed. The view (`sessions/<id>/view.json`:
-`as_of` cursor, Epic label, members, obligations, activity, control-plane
-excerpts, gaps, limits, the narrator's own `--summary`, optional declarative
+`not_found`, truncation), never guessed. The view (`as_of` cursor, Epic
+label, members, obligations, activity, control-plane excerpts, gaps, limits,
+the lead's narrative, optional declarative
 Slice `progress` (`store.EpicProgress`: strictly validated before I/O, Go-derived
 `total_slices`, `done_slices`, `counts`, `percent`, monotonic `revision`, and
 idempotent `updated_at`, updated atomically with `--summary` via `--input -`,
 `--progress`, or `--clear-progress`, previewable with `--dry-run`, and serialized
 across concurrent refreshes via `Store.LockView` locking `SessionDir` directly
 with zero extra lock files), and the
-orchestrator's recorded `hand_back`, uncut) is written whole; the
-narrator, the session's orchestrator, a pane with no agent in that session,
-and a personal agent linked to the Epic read it with `epic show`; anyone else is
-refused. Every read puts the stored hand-back and the Epic's `lifecycle` in
-place in memory.
+lead's recorded `hand_back`, uncut) is written whole. What only the lead can
+say, its narrative and Slice progress, it records with `epic refresh`
+(`RefreshSessionViewWith`, refused to any agent that does not lead its
+session): the same rebuild with them applied, and every rebuild keeps both.
+The lead, a pane with no agent in that session, and a personal agent linked
+to the Epic read it with `epic show`; anyone else is refused. A read uses
+stored records only, asking neither Rex nor amq, and puts the stored
+hand-back, the Epic's `lifecycle`, and its grant in place in memory.
 
 ### Cockpit
 
@@ -2754,7 +2751,7 @@ nothing. A pane or shell with no agent in it is not trusted for being one
 2. The caller resolves (`Caller`): a harness session no hook adopted is
    refused, and its pane, when it holds a live agent, holds a personal one.
 3. No ancestor of the process is the agent process (its lease's `incarnation` pid) of a live
-   record of another role, so a command a worker or an orchestrator runs
+   record of another role, so a command a worker or a lead runs
    with its environment stripped (`env -i`) is still refused.
 4. `ME_UNATTENDED=1` is refused unless the caller is a personal agent,
    which may carry it inherited.
@@ -2770,41 +2767,22 @@ scope takes the Hub's links and the session-keyed links of its live personal
 agents, so it does not depend on how many are live; `--personal` there also
 narrows to that agent's Epics, and one naming no live personal agent of the
 Hub is refused. With the positional session S, S must be linked to the Hub
-in scope (`not_linked` otherwise); its view is read with the stored
-hand-back and lifecycle, and an Epic whose narrator has not
+in scope (`epic_not_linked` otherwise); its view is read with the stored
+hand-back and lifecycle, and an Epic whose watcher has not
 written a view yet but whose lifecycle is recorded reads as that lifecycle
-alone, with a `no_view` coverage gap. Without it the summary lists each
+alone, with a `no_view` coverage gap ("the session's watcher has not written
+the view yet"). Without it the summary lists each
 linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `hand_back`,
 `has_view`). A closed Epic is unlinked, so it leaves the summary.
 
 `epic show [S]` inside Rex reads `ReadSessionView` instead (`viewReader`), and
-ignores `--hub` and `--personal`: the session's narrator and lead read their
+ignores `--hub` and `--personal`: the session's lead reads its
 own session; a personal agent reads an Epic linked to it (S may be left out
 when exactly one is); a pane with no live agent reads its own session only;
 any other role is refused. It returns the stored view with the hand-back and
 lifecycle put in place, and with no view written yet it fails
 (`failed_precondition`, reason `no_view`) rather than falling back to the
 lifecycle alone.
-
-The narrator takes no member mail. The session's watcher compares a
-deterministic pulse of the session (members, tasks, newest mail id, attention
-from health marks) and mails the narrator adapter system mail from itself:
-`urgent` for a departure or new attention (a turn error, a wait on the human, a
-stall) and for a newly recorded hand-back, `normal`
-for members or tasks (a peer retired as finished included), `low` for mail alone. A routine change
-while the last notice is unread rides along with it. A narrator's
-`.wake.settings` get `--hold-normal 2m --hold-low 10m` (`amq wake config`)
-when it is adopted, and `announceMail` applies amq's hold rule to mail not yet
-announced, so Pi's mail watcher and every busy hook batch as its waker does;
-urgent mail skips the hold.
-
-A notice ends by telling the narrator to refresh its view, record its reading
-with `--summary`, and end its turn unless its role prompt names the case for
-mail; the launch brief says the same of its first turn: the summary in the
-view is its report. It mails the linked personal agent only to answer it, once
-per hand-back or orchestrator departure, and once per `waiting_on_the_human`
-wait; a cheap model told only whom it narrates for mailed "nothing happened
-yet" on its first turn, which held the personal agent's Stop hook.
 
 ## 9. Module layout
 
@@ -2813,14 +2791,14 @@ cmd/rex-amq-adapter/   the v:2 nouns (agent, mail, epic, hub, crew, trust, strea
 internal/cli/          the CommandSpec registry: parsing, pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
-internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, narrator view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
+internal/app/          entry points: observe, ask core, act (adopt, inject, announce, depart, collect, discovery, await, session watcher, its Epic view, and watchdog, summon, join, consult open|list|close and its fence, the events and panel streams); who runs a command (Caller); the hook's process ancestry (golang.org/x/sys)
 internal/core/         pure policy: the gateway (CanExchange), Hub keys and session admission (AdmitRole, AdmitConsultant), role capabilities (RoleCaps), handle choice, roles and pane labels, inject decision, announce decision, session-mates, notice text and its budget, the lead's grant receipt, the observer's projection and diff
 internal/crew/         crew and role prompt lookup across project, user, and built-in layers; crew headers (lead, members); built-in prompts; routing.toml, each role's harnesses, models, and efforts
 internal/fsutil/       flock and atomic replace
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
 internal/screen/       input-box classifier (ported from herdr-amq-adapter)
-internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity and redelivery (route)
+internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity (route)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)
 internal/transcript/   reads the end of an agent's own transcript (Claude Code, Codex, Pi JSONL; Antigravity's SQLite through sqlite3) into rows for the watchdog and turn-error routing, and a departed agent's working directory for a resume
@@ -2938,7 +2916,7 @@ and Claude Code 2.1.316, adapter state isolated by `REX_AMQ_ADAPTER_HOME`:
 | Doorbell merges with a user's draft | Typed only at rest, after an `empty` box check, and confirmed; leftover text is cleared only when it is exactly ours |
 | Codex swallows Enter | Bracketed paste + CR in one write (executed) |
 | Rex upgrade moves the rex binary | Resolved at run time, never baked into the waker target |
-| A hook or command in one Rex session sees every agent or block in another as gone | rex resolves block/window targets within inherited `$REX_SESSION`/`$REX_BLOCK` (in rex 1.0.0-preview.1+, `$REX_BLOCK` alone narrows cross-session `block inspect`, `block call`, `capture`, and `window` lookups to the caller's session, causing `routeNarratorMail` to misclassify live personal agents as `hub_only` and `epic open` to report `partial_start`). Every rex call names its target by explicit id or operates server-wide, so the client drops `REX_SESSION`, `REX_WINDOW`, `REX_BLOCK`, and `REX_CLIENT` (executed in `internal/rex/rex_test.go` and real-Rex `internal/e2e`) |
+| A hook or command in one Rex session sees every agent or block in another as gone | rex resolves block/window targets within inherited `$REX_SESSION`/`$REX_BLOCK` (in rex 1.0.0-preview.1+, `$REX_BLOCK` alone narrows cross-session `block inspect`, `block call`, `capture`, and `window` lookups to the caller's session, causing live agents of another session to read as gone and `epic open` to report `partial_start`). Every rex call names its target by explicit id or operates server-wide, so the client drops `REX_SESSION`, `REX_WINDOW`, `REX_BLOCK`, and `REX_CLIENT` (executed in `internal/rex/rex_test.go` and real-Rex `internal/e2e`) |
 | A parked record is re-adopted by its own still-running session, and the agent is told its identity again | The identity notice goes only to a session that did not hold the handle before. Pi's mail watcher turns any notice into a turn of its own, so a repeated identity cost Pi a whole turn (reproduced; executed in `resume_test.go`) |
 | A conversation changes session id and its restart loses the handle | Claude's transcript proves the lineage, read only for a session with no record; a parent running elsewhere keeps its handle and pane, and the resumed pane gets none until it is gone (executed in `lineage_test.go`, `incumbent_test.go`, and read-only against the real 2026-11-01 transcript) |
 | Mail goes to a departed handle and nobody notices | The sender's next hook checks its outbox and says so once, naming who took the pane (executed in `undelivered_test.go`) |
@@ -2953,5 +2931,5 @@ and Claude Code 2.1.316, adapter state isolated by `REX_AMQ_ADAPTER_HOME`:
 | Installing hooks invalidates Codex trust | Append-only placement |
 | A waker dies and an idle agent never hears of mail | Every `Stop` checks the waker and revives a dead one, `mail send` does so for each live recipient after it delivers, and `agent collect` for its session; nothing in Rex would notice (executed by the independent review, fixed and tested) |
 | A hook dies between writing a record and finishing | `lease.adopting` or `last_placement.unfinished` marks the transition and a later hook or collection finishes it (executed in `transition_test.go`) |
-| One failed send leaves an idle orchestrator unaware a peer left | The departure stays unfinished until the mail goes out; a duplicate costs one turn (executed in `transition_test.go`) |
+| One failed send leaves an idle lead unaware a peer left | The departure stays unfinished until the mail goes out; a duplicate costs one turn (executed in `transition_test.go`) |
 | Pi's notice is lost after the ledger marks it announced | The ledger is written before `pi.sendMessage` returns; if delivery fails there, an idle Pi is reminded after 5 minutes, and `agent_before_settle` reminds at the end of the next run. While a Pi dialog is open (`ui_prompt_start` … `ui_prompt_end`) the extension asks the adapter nothing, so no mail is marked announced; it delivers when the dialog closes (not yet exercised end to end) |
