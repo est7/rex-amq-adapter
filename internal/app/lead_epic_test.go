@@ -228,7 +228,7 @@ func TestEpicRunsItsLeadAndItsReviewerUnattended(t *testing.T) {
 // epic --op-id (s1 x s3 x s4): a first run whose op record fails after Rex
 // created the session, and that died before the Epic's policy was written,
 // is reconciled by its retry: the retry finds the session by its lead's
-// pane, starts nothing, reports the lead, and records the unattended policy
+// launch (the reservation the first run made), starts nothing, reports the lead, and records the unattended policy
 // the first run left out.
 func TestEpicOpIDReconcilesItsSessionWithItsLeadAndPolicy(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
@@ -244,7 +244,8 @@ func TestEpicOpIDReconcilesItsSessionWithItsLeadAndPolicy(t *testing.T) {
 	if err := os.Remove(policy); err != nil {
 		t.Fatalf("setup: the first run wrote no policy to lose: %v", err)
 	}
-	put(t, e, seed{Handle: "claude-02", Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now()})
+	op, _, _ := e.Store.EpicOp(store.EpicOpOpen, req.OpID)
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
 	again, err := openWithin(e, loc, req, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)

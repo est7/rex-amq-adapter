@@ -169,33 +169,35 @@ func TestEpicRefreshSchemaAndFieldsProjection(t *testing.T) {
 	}
 }
 
-// A non-narrator (implementer, orchestrator, personal agent) calling epic
-// refresh with valid progress or --clear-progress (live or --dry-run) exits 3
-// permission_denied and writes no view.json.
-func TestEpicRefreshCLINarratorOnlyGuard(t *testing.T) {
+// An implementer that is not its Epic's lead, beside the implementer the
+// policy names lead, calling epic refresh with valid progress or
+// --clear-progress (live or --dry-run) exits 3 permission_denied and writes
+// no view.json.
+func TestEpicRefreshCLILeadOnlyGuard(t *testing.T) {
 	isolate(t)
 	stubTools(t)
 	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	for _, a := range []testAgent{
 		{Handle: "agy-02", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:impl", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999999},
-		{Handle: "agy-01", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:orch", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999998},
+		{Handle: "agy-01", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:lead", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999998},
 	} {
 		if err := putAgent(s, a); err != nil {
 			t.Fatal(err)
 		}
 	}
-	validJSON := `{"plan_complete":true,"slices":[{"id":"S1","title":"Core","stage":"implementing"}]}`
-	for _, block := range []string{"block:impl", "block:orch"} {
-		t.Setenv("REX_BLOCK", block)
-		check(t, []want{
-			{[]string{"epic", "refresh", "--progress", validJSON}, 3, "permission_denied"},
-			{[]string{"epic", "refresh", "--progress", validJSON, "--dry-run"}, 3, "permission_denied"},
-			{[]string{"epic", "refresh", "--clear-progress"}, 3, "permission_denied"},
-		})
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:e1", Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "agy-01", Unattended: true, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
 	}
+	validJSON := `{"plan_complete":true,"slices":[{"id":"S1","title":"Core","stage":"implementing"}]}`
+	t.Setenv("REX_BLOCK", "block:impl")
+	check(t, []want{
+		{[]string{"epic", "refresh", "--progress", validJSON}, 3, "permission_denied"},
+		{[]string{"epic", "refresh", "--progress", validJSON, "--dry-run"}, 3, "permission_denied"},
+		{[]string{"epic", "refresh", "--clear-progress"}, 3, "permission_denied"},
+	})
 	if _, ok, _ := s.ReadView("session:e1"); ok {
-		t.Error("non-narrator epic refresh wrote view.json")
+		t.Error("an implementer that is not the lead wrote view.json")
 	}
 }
 

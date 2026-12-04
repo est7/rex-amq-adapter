@@ -145,7 +145,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 			}
 			prevRef = lc.HandBacks[len(lc.HandBacks)-1]
 		}
-		if _, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef); err != nil {
+		if _, err := e.noteHandBackRefInHub(ctx, rec.SessionID, lc.Hub, prevRef, prev.Body); err != nil {
 			return h, false, fmt.Errorf("the hand-back is not recorded, and the stored one stays: %w (run hand-back again)", err)
 		}
 	}

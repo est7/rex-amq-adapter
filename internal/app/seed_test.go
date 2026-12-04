@@ -37,6 +37,7 @@ type seed struct {
 	Depth          int
 	SummonedFor    string
 	Unattended     bool
+	Launch         string
 	DepartedAt     *time.Time
 	DepartReason   string
 	// Adopting: the adoption that leased it has not finished. Departing: its
@@ -52,7 +53,7 @@ func (s seed) identity() store.Identity {
 		Handle: s.Handle, Kind: s.Kind, Role: s.Role, Task: s.Task,
 		Parent: s.Parent, Depth: s.Depth, SummonedFor: s.SummonedFor,
 		Launched: s.Launched, Model: s.Model, Effort: s.Effort,
-		Unattended: s.Unattended, Cwd: s.Cwd, FirstAdoptedAt: s.FirstAdoptedAt,
+		Unattended: s.Unattended, Launch: s.Launch, Cwd: s.Cwd, FirstAdoptedAt: s.FirstAdoptedAt,
 		Fence: store.Fence{Server: s.Server, SessionID: s.SessionID, Generation: s.Generation, PlacedAt: s.PlacedAt},
 	}
 	return id.WithSession(s.AgentSessionID)

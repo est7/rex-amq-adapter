@@ -82,8 +82,10 @@ func (e Env) attention(r agent) ([]string, error) {
 		at("turn_error", te.At)
 	}
 	// Only a block held for core.StuckFor waits on the human; a shorter one is
-	// a blip the blocked look never tells.
-	if mark.BlockedTold && mark.BlockedBy == turnKey(r) {
+	// a blip. It is the wait's age that says so, not whether the watchdog's
+	// notice to the lead went out (tellBlocked), so a failed send hides no
+	// wait from the Hub.
+	if !mark.BlockedSince.IsZero() && mark.BlockedBy == turnKey(r) && e.Now().Sub(mark.BlockedSince) >= core.StuckFor {
 		at("waiting_on_the_human", mark.BlockedSince)
 	}
 	if !mark.LastStallAt.IsZero() && (mark.HealthBy == "" || mark.HealthBy == turnKey(r)) {

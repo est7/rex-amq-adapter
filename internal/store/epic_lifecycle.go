@@ -283,6 +283,15 @@ type EpicOpRecord struct {
 	// LeadBlock is the lead's pane; its key keeps the name records were
 	// written under.
 	LeadBlock string `json:"orchestrator_block,omitempty"`
+	// LeadHandle is the handle an open reserved for its lead before it asked
+	// Rex for the session (EpicCreating): the lead adopted under it, with
+	// this launch's identity, ties the session to the op when no record of
+	// the open names it.
+	LeadHandle core.Handle `json:"lead_handle,omitempty"`
+	// LeadLaunch is the launch identity of that reservation (LaunchID): the
+	// handle alone may be reused by a later launch once the reservation
+	// expires unclaimed.
+	LeadLaunch string `json:"lead_launch,omitempty"`
 	// WorktreeDir and WorktreeBranch are the worktree the lead started in
 	// (none for a design Epic, a directory outside git, or no git-slot).
 	WorktreeDir    string `json:"worktree_dir,omitempty"`

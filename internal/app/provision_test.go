@@ -233,6 +233,14 @@ func TestAReservationKeepsItsNameForItsLaunchOnly(t *testing.T) {
 	if err != nil || a.Agent.Handle != h2 || h2 == h {
 		t.Fatalf("the reserved launch adopted as %+v, reserved %s (%s freed): %v", a.Agent, h2, h, err)
 	}
+	// The identity names the launch whose reservation named it; one named
+	// afresh names none.
+	if r, _, _ := e.agentOf(h2); r.Launch != store.LaunchID(tok2) || r.Launch == "" {
+		t.Errorf("%s's launch %q, want %q", h2, r.Launch, store.LaunchID(tok2))
+	}
+	if r, _, _ := e.agentOf(other.Agent.Handle); r.Launch != "" {
+		t.Errorf("an agent named afresh has launch %q", r.Launch)
+	}
 }
 
 // A revive makes each resumed handle's mailbox again before it types the

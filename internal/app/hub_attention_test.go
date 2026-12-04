@@ -84,6 +84,32 @@ func TestAWaitOnTheHumanIsKeptInTheHubOnceAndRung(t *testing.T) {
 	}
 }
 
+// A wait on the human past StuckFor is kept in the Hub even when the
+// watchdog's notice of it to the lead was never sent (BlockedTold unset);
+// one younger than StuckFor is not.
+func TestAWaitIsKeptInTheHubWhenItsNoticeWasNotSent(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	w := recordOf(t, e, "codex-03")
+	put := func(since time.Time) {
+		t.Helper()
+		if err := e.Store.PutHealthMark(w.BlockID, store.HealthMark{BlockedSince: since, BlockedBy: turnKey(w)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.watchAttention(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(e.Now().Add(-core.StuckFor / 2))
+	if rows, _ := attentionRows(t, e, hub); len(rows) != 0 {
+		t.Fatalf("a wait younger than StuckFor was kept: %+v", rows)
+	}
+	put(e.Now().Add(-time.Hour))
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rows[0].Subject != attentionWaiting || rings != 1 {
+		t.Fatalf("an untold wait: rows %+v, rings %d", rows, rings)
+	}
+}
+
 // The lead departing other than by retirement or close is kept in the Hub's
 // inbox as lead_departed and rung once, a second finisher of the same
 // departure adding nothing; a member's departure is the lead's to hear, not
@@ -196,6 +222,95 @@ func TestTheWatcherRebuildsTheViewWhenThePulseMoves(t *testing.T) {
 	for _, m := range v.Members {
 		if m.Handle == "codex-03" && m.Live {
 			t.Errorf("the rebuilt view still shows codex-03 live: %+v", m)
+		}
+	}
+}
+
+// Two Hubs on different Rex servers may share a directory: an entry of one
+// rings that Hub's personal agent, never the other's, even when the other
+// is the one the user spoke to last.
+func TestAHubEntryRingsOnlyItsOwnServersHub(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	const otherServer = "unix:///other.sock"
+	for _, p := range []store.SessionPolicy{
+		{Kind: store.PolicyHub, SessionID: "session:p", Server: fakeServer, HubKey: core.NewHubKey(fakeServer, hub), CreatedAt: e.Now()},
+		{Kind: store.PolicyHub, SessionID: "session:q", Server: otherServer, HubKey: core.NewHubKey(otherServer, hub), CreatedAt: e.Now()},
+	} {
+		if err := e.Store.PutSessionPolicy(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(t, e, seed{Handle: "claude-10", Kind: core.Claude, Role: core.PersonalRole, Server: otherServer, BlockID: "block:q",
+		SessionID: "session:q", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now().Add(time.Hour)})
+	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "claude-10"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		t.Fatal(err)
+	}
+	rings := func(h core.Handle) (n int) {
+		for _, m := range unreadMail(t, e, h) {
+			if strings.Contains(m, `"subject": "notify hub:`) {
+				n++
+			}
+		}
+		return n
+	}
+	if own, other := rings("claude-09"), rings("claude-10"); own != 1 || other != 0 {
+		t.Fatalf("the hand-back of %s rang its own Hub %d time(s) and the other server's %d", key.SessionID, own, other)
+	}
+}
+
+// Each hand-back's Hub entry keeps that report whole: one replaced by a
+// later report before anyone read the inbox still reads as written.
+func TestAReplacedHandBackStaysReadableInTheHub(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	reports := []string{"first report\nPR #9\n", "second report\nPR #9 merged\n"}
+	for _, r := range reports {
+		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, err := e.Store.HubInbox(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for _, r := range x {
+		if r.Kind == store.InboxHandBack && r.Epic == key.SessionID {
+			bodies = append(bodies, r.Body)
+		}
+	}
+	if len(bodies) != 2 || bodies[0] != reports[0] || bodies[1] != reports[1] {
+		t.Fatalf("hand-back entries %q, want %q", bodies, reports)
+	}
+}
+
+// A lead that leaves by a path the watcher does not see (its SessionEnd
+// hook) is not shown live by the Epic's view before the next rebuild.
+func TestTheViewShowsALeadThatLeftUnseenAsGone(t *testing.T) {
+	e, _, key := watcherWorld(t)
+	noOpenObligations(e)
+	ctx := context.Background()
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:o"}, "S1 in review"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.park(ctx, recordOf(t, e, "codex-01"), store.DepartSessionEnd); err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.cockpitSession(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v SessionView
+	if err := json.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range v.Members {
+		if m.Handle == "codex-01" && (m.Live || m.DepartedAt == nil) {
+			t.Fatalf("the departed lead reads %+v", m)
 		}
 	}
 }

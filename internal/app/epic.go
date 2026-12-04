@@ -447,7 +447,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	// (core.FollowTab). It runs unattended, named in its own command
 	// (unattended.go). Its handle is reserved and its mailbox made before
 	// the session starts it (provision.go).
-	leadRes, _, err := e.reserveHandle(ctx, kind)
+	leadRes, leadHandle, err := e.reserveHandle(ctx, kind)
 	if err != nil {
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("reserve the %s's handle: %w", lead, err)
 	}
@@ -462,7 +462,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
 		}
-		rec.State, rec.PriorSessions, rec.UpdatedAt = store.EpicCreating, prior, e.Now().UTC()
+		rec.State, rec.PriorSessions, rec.LeadHandle, rec.LeadLaunch, rec.UpdatedAt = store.EpicCreating, prior, leadHandle, store.LaunchID(leadRes), e.Now().UTC()
 		if wt != nil {
 			rec.WorktreeDir, rec.WorktreeBranch = wt.Dir, wt.Branch
 		}

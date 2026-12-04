@@ -36,8 +36,11 @@ type Notify struct {
 	personal     core.Handle
 	summary      string // single-line and capped
 	// own marks the adapter's own doorbell for an entry of the Hub's inbox
-	// (ringHub), which no outside producer can ask for.
-	own bool
+	// (ringHub), which no outside producer can ask for. hubKey is that
+	// entry's Hub with its Rex server: two Hubs on different servers may
+	// share a directory, and only the entry's own rings.
+	own    bool
+	hubKey core.HubKey
 }
 
 // Limits on what a producer passes through: ids short enough for a subject
@@ -279,6 +282,9 @@ func (e Env) livePersonals(ctx context.Context, n Notify) ([]agent, error) {
 			if hub != "" && hub.Dir() != n.hub || hub == "" && !sameOrWithin(r.Cwd, n.hub) {
 				continue
 			}
+			if n.hubKey != "" && (hub != "" && hub != n.hubKey || hub == "" && r.Server != n.hubKey.Server()) {
+				continue
+			}
 		}
 		if _, err := e.RexOn(r.Server).InspectBlock(ctx, r.BlockID); err != nil {
 			fmt.Fprintf(Diagnostics, "notify: %s is not reachable: %v\n", r.Handle, err)
@@ -296,7 +302,7 @@ func notifyBody(n Notify) string {
 	var b strings.Builder
 	if n.own {
 		seq := strings.TrimPrefix(n.ref, "hub:")
-		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it with `rex-amq-adapter hub inbox --since %s --limit 1`; a hand-back is whole in `rex-amq-adapter epic show <session_id> --fields hand_back`.\n", seq, n.summary, previousSeq(seq))
+		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it, a hand-back's report whole, with `rex-amq-adapter hub inbox --since %s --limit 1`.\n", seq, n.summary, previousSeq(seq))
 		return b.String()
 	}
 	b.WriteString("An outside producer signalled an entry for you (notify-personal).\n")
