@@ -283,7 +283,11 @@ type EpicOpRecord struct {
 	// LeadBlock is the lead's pane; its key keeps the name records were
 	// written under.
 	LeadBlock string `json:"orchestrator_block,omitempty"`
-	State     string `json:"state"`
+	// WorktreeDir and WorktreeBranch are the worktree the lead started in
+	// (none for a design Epic, a directory outside git, or no git-slot).
+	WorktreeDir    string `json:"worktree_dir,omitempty"`
+	WorktreeBranch string `json:"worktree_branch,omitempty"`
+	State          string `json:"state"`
 	// PriorSessions is every Rex session there was just before an open
 	// asked for its own (EpicCreating): a retry that finds the op without
 	// its session tells the one this op created from those.

@@ -111,6 +111,9 @@ type Env struct {
 	// LookPath finds a harness's CLI, so a default harness that is not
 	// installed is passed over; nil finds every one.
 	LookPath func(string) (string, error)
+	// Slots allocates the worktree a delivery Epic's lead starts in
+	// (worktree.go); nil, as when git-slot is not on PATH, allocates none.
+	Slots Slots
 	// preview makes the trust preflight read-only: a summon's --dry-run
 	// runs the real selection on a copy of the Env with it set.
 	preview bool
@@ -149,7 +152,12 @@ func NewEnvAt(server string, paths store.Paths) (Env, error) {
 	if dirs.AgyCLI != "" {
 		agyBrain = filepath.Join(dirs.AgyCLI, "brain")
 	}
+	var slots Slots
+	if bin, err := exec.LookPath("git-slot"); err == nil {
+		slots = GitSlot{Bin: bin}
+	}
 	return Env{
+		Slots:          slots,
 		Paths:          paths,
 		Store:          store.Store{P: paths},
 		Rex:            rex.Client{Bin: rexBin, Server: server},
