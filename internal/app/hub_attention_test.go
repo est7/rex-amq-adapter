@@ -102,8 +102,10 @@ func TestALeadsDepartureIsKeptInTheHubOnceAndRung(t *testing.T) {
 	if err := e.park(ctx, lead, store.DepartSessionEnd); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.finishDeparture(ctx, lead); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := e.finishDeparture(ctx, lead); err != nil {
+			t.Fatal(err)
+		}
 	}
 	rows, rings := attentionRows(t, e, hub)
 	if len(rows) != 1 || rows[0].Subject != attentionLeadLeft || rows[0].By != "codex-01" || rings != 1 {
@@ -111,6 +113,41 @@ func TestALeadsDepartureIsKeptInTheHubOnceAndRung(t *testing.T) {
 	}
 	if !strings.Contains(rows[0].Body, "epic revive "+lead.SessionID) {
 		t.Errorf("the row does not say how to bring the lead back: %q", rows[0].Body)
+	}
+}
+
+// A hand-back is kept in the Hub's inbox once and rings the personal agent
+// once; the same report again adds neither, and a new one adds one of each.
+func TestAHandBackIsKeptInTheHubOnceAndRung(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	handBacks := func() (n, rings int) {
+		t.Helper()
+		x, err := e.Store.HubInbox(hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range x {
+			if r.Kind == store.InboxHandBack && r.Epic == key.SessionID {
+				n++
+			}
+		}
+		_, rings = attentionRows(t, e, hub)
+		return n, rings
+	}
+	for range 2 {
+		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, rings := handBacks(); n != 1 || rings != 1 {
+		t.Fatalf("one report twice: %d rows, %d rings; want 1 and 1", n, rings)
+	}
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9 merged\n"); err != nil {
+		t.Fatal(err)
+	}
+	if n, rings := handBacks(); n != 2 || rings != 2 {
+		t.Fatalf("a new report: %d rows, %d rings; want 2 and 2", n, rings)
 	}
 }
 

@@ -22,7 +22,6 @@ func TestRoutingBuiltinMatchesTheChosenTable(t *testing.T) {
 	}
 	want := map[string][]h{
 		"orchestrator": {{core.Claude, "opus", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Codex, "gpt-6.1-sol", "high"}},
-		"narrator":     {{core.Agy, "gemini-4-hydrogen-low", ""}, {core.Claude, "haiku", "low"}},
 		"architect":    {{core.Claude, "opus", "max"}, {core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}},
 		"implementer":  {{core.Claude, "opus", "high"}, {core.Codex, "gpt-6.1-sol", "high"}, {core.Agy, "gemini-4-carbon-high", "high"}},
 		"reviewer":     {{core.Codex, "gpt-6-astra", "xhigh"}, {core.Agy, "gemini-4-carbon-high", "high"}, {core.Claude, "opus", "high"}},
@@ -102,9 +101,9 @@ codex = { model = "gpt-6.1-sol-mini" }
 	if err != nil || rev.Path != user || rev.Layer != "user" || rev.Role != "reviewer" || rev.Launch(core.Agy).Model != "claude-opus-4" {
 		t.Fatalf("reviewer: %+v %v", rev, err)
 	}
-	// Built-in narrator beats the project's "*".
-	if narr, err := lib.Routing("narrator"); err != nil || narr.Layer != "built-in" || narr.Launch(core.Claude).Model != "haiku" {
-		t.Fatalf("narrator: %+v %v", narr, err)
+	// The built-in architect beats the project's "*".
+	if arch, err := lib.Routing("architect"); err != nil || arch.Layer != "built-in" || arch.Launch(core.Claude) != (core.Launch{Model: "opus", Effort: "max"}) {
+		t.Fatalf("architect: %+v %v", arch, err)
 	}
 	// A role nobody names takes the highest "*".
 	if other, err := lib.Routing("explorer"); err != nil || other.Path != project || other.Role != crew.AnyRole || other.Harnesses[0] != core.Codex {

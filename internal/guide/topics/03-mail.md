@@ -69,15 +69,16 @@ read it from, and `-` reads it from stdin. Send only to a handle
 `rex-amq-adapter agent list` shows (see the `peers` topic). `--dry-run` runs
 every check and sends nothing.
 
-A personal agent mails the narrator of an Epic linked to its Hub, and the
-other personal agents of its Hub: in its Rex session (`agent list --all` lists
+A personal agent mails only the other personal agents of its Hub: in its Rex
+session (`agent list --all` lists
 them; this holds in a session of no Hub too) or in another session of the same
 Hub. A peer in another session is the one handle you may mail without
 `agent list` showing it: use the handle you were given and check it with
 `--dry-run` first. Between personal agents only an ordinary send or reply
 passes (`personal_peer_same_hub`); a personal agent of another Hub, or of no
 Hub in another session, is refused with
-`personal_reaches_only_a_linked_narrator`. A consultant (`consult open`) mails
+`personal_reaches_only_its_hubs_personal_agents`. It reaches an Epic's lead
+with `hub send` (the `epics` topic). A consultant (`consult open`) mails
 only personal agents of its Hub, and they it (`personal_consultant_same_hub`).
 
 A request kind (`question`, `review_request`, `todo`) sent to several
@@ -152,5 +153,5 @@ rex-amq-adapter mail dlq purge --older-than 168h --confirm purge   # delete for 
 `mail dlq purge` without `--confirm purge` exits 2 (`confirmation_required`);
 preview it with `--dry-run` first.
 
-Mail written with `amq` directly never reaches a personal agent or a narrator;
+Mail written with `amq` directly never reaches a personal agent;
 use the adapter's commands.

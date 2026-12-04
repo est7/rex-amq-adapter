@@ -41,8 +41,8 @@ brief scopes it.
 
 ## Size and routing
 
-- **Size.** A summon refuses past 6 live agents in a session; a `narrator` and
-  a `personal` agent do not count. Agents you start with `rex split` or
+- **Size.** A summon refuses past 6 live agents in a session; a `personal`
+  agent and a `consultant` do not count. Agents you start with `rex split` or
   `rex run` are not checked, so count them yourself and keep one session within
   6, yourself included.
 - **Model families.** Each role starts on the harness, model, and effort its

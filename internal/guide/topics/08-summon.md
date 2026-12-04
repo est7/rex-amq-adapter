@@ -19,7 +19,7 @@ rex-amq-adapter agent summon claude-02 --subject "question" --body "Which base?"
 A live agent of that handle or role in your session gets the mail; when several
 agents of a role are live, a summon refuses: name one by handle. A departed one
 of this session is resumed in a tab of its own (`--split`: beside you, when the
-user asked; never a narrator or personal agent), in the directory it ran in, and
+user asked; never a personal agent), in the directory it ran in, and
 its mail waits for it.
 
 - `--harness` with no `--cwd`: only an agent of the role on that harness counts;

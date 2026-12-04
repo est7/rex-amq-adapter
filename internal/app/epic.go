@@ -637,7 +637,9 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 	// at either exit, so a run whose Slices are all blocked hands back.
 	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
-		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me."
+		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
+		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
+		"(`rex-amq-adapter skill show epics --text`, \"The lead's view\")."
 	if kind == core.Claude {
 		run = "/goal " + run
 	}
