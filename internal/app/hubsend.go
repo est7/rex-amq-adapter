@@ -129,9 +129,11 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 			return res, nil
 		}
 	}
-	lead, err := e.liveLead(link.Epic)
-	if err != nil {
-		return res, err
+	// A new message needs a live lead to take it; a retry of one already
+	// sent may find it in the mailbox of a lead that has left since.
+	lead, leadErr := e.liveLead(link.Epic)
+	if leadErr != nil && (r.OpID == "" || r.DryRun) {
+		return res, leadErr
 	}
 	res.Lead = lead.Handle
 	if r.DryRun {
@@ -153,9 +155,17 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	if err != nil {
 		return res, err
 	}
-	x, added, err := e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
-		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token}, e.Now())
-	if err != nil {
+	var x store.HubInboxEntry
+	added := false
+	if leadErr != nil {
+		var ok bool
+		if x, ok, err = e.hubInboxEntry(scope.hubDir, key); err != nil {
+			return res, err
+		} else if !ok {
+			return res, leadErr
+		}
+	} else if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
+		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token}, e.Now()); err != nil {
 		return res, err
 	}
 	if !added && (x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo) {
@@ -174,27 +184,33 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 			res.MsgID = d.MsgID
 			return res, nil
 		}
-		var scanHandles []core.Handle
-		if sidecarErr == nil {
-			scanHandles = uniqueHandles(d.AttemptedTo, []core.Handle{lead.Handle})
-		} else {
-			scanHandles = []core.Handle{lead.Handle}
+		var live []core.Handle
+		if leadErr == nil {
+			live = []core.Handle{lead.Handle}
 		}
-		if id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
-			res.MsgID = id
+		scanHandles := live
+		if sidecarErr == nil {
+			scanHandles = uniqueHandles(d.AttemptedTo, live)
+		}
+		if holder, id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
+			res.MsgID, res.Lead = id, holder
 			if thread != "" {
 				res.Thread = thread
 			}
 			if x.Delivery != "" {
 				_ = e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
-					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(lead.Handle)}, RoutedTo: lead.Handle,
+					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(holder)}, RoutedTo: holder,
 				})
 			}
 			return res, nil
 		} else if uncertain || sidecarErr != nil || hasSidecar {
-			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, lead.Handle).
+			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, cmp.Or(lead.Handle, "its lead")).
 				With("reason", "relay_delivery_pending")
 		}
+	}
+	if leadErr != nil {
+		// Never sent: it needs a live lead to take it.
+		return res, leadErr
 	}
 	if x.Delivery != "" {
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
@@ -222,7 +238,7 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	sent, _, err := e.post(ctx, Outgoing{From: lead.Handle, To: []core.Handle{lead.Handle}, Check: true, Context: rc,
 		Op: core.Operation{Kind: core.OpOperatorRelay, ControlRequestID: res.Control, System: true, Hub: link.Hub}, Args: args})
 	if sent.ID == "" {
-		if id, thread, ok, uncertain := e.relayedAlready([]core.Handle{lead.Handle}, scope.hubDir, x.Seq, x.Delivery); ok {
+		if _, id, thread, ok, uncertain := e.relayedAlready([]core.Handle{lead.Handle}, scope.hubDir, x.Seq, x.Delivery); ok {
 			sent.ID = id
 			if thread != "" {
 				res.Thread = thread
@@ -289,11 +305,12 @@ func (e Env) liveLead(epic core.SessionKey) (agent, error) {
 		With("reason", "no_live_lead")
 }
 
-// relayedAlready is the id and thread of the relay of inbox entry seq of the
-// Hub dir in any candidate lead's mailbox (unread, drained, sent, DLQ, or
-// quarantine): a retry that finds one sends it not again. uncertain is true
-// when any box or header read failed so absence cannot be confirmed.
-func (e Env) relayedAlready(leads []core.Handle, dir string, seq int64, token string) (string, string, bool, bool) {
+// relayedAlready is the lead holding, and the id and thread of, the relay of
+// inbox entry seq of the Hub dir in any candidate lead's mailbox (unread,
+// drained, sent, DLQ, or quarantine): a retry that finds one sends it not
+// again. uncertain is true when any box or header read failed so absence
+// cannot be confirmed.
+func (e Env) relayedAlready(leads []core.Handle, dir string, seq int64, token string) (core.Handle, string, string, bool, bool) {
 	root := e.Paths.Root()
 	uncertain := false
 	matches := func(n core.Handle, h amq.Header) bool {
@@ -328,7 +345,7 @@ func (e Env) relayedAlready(leads []core.Handle, dir string, seq int64, token st
 					continue
 				}
 				if matches(n, h) {
-					return id, h.Thread, true, false
+					return n, id, h.Thread, true, false
 				}
 			}
 		}
@@ -346,11 +363,11 @@ func (e Env) relayedAlready(leads []core.Handle, dir string, seq int64, token st
 				continue
 			}
 			if matches(n, h) {
-				return h.ID, h.Thread, true, false
+				return n, h.ID, h.Thread, true, false
 			}
 		}
 	}
-	return "", "", false, uncertain
+	return "", "", "", false, uncertain
 }
 
 // summaryLine is the first line of body, cut for a subject.
@@ -365,17 +382,26 @@ func summaryLine(body string) string {
 // settledRelay is the Hub inbox entry kept under key and its delivery,
 // when that delivery is recorded delivered; ok is false otherwise.
 func (e Env) settledRelay(hubDir, key string) (x store.HubInboxEntry, d store.HubInboxDelivery, ok bool, err error) {
-	all, err := e.hubInbox(hubDir)
-	if err != nil {
+	x, ok, err = e.hubInboxEntry(hubDir, key)
+	if err != nil || !ok || x.Delivery == "" {
 		return x, d, false, err
 	}
-	i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.DedupeKey == key })
-	if i < 0 || all[i].Delivery == "" {
-		return x, d, false, nil
-	}
-	d, has, err := e.Store.HubInboxDelivery(hubDir, all[i].Delivery)
+	d, has, err := e.Store.HubInboxDelivery(hubDir, x.Delivery)
 	if err != nil || !has || d.State != store.DeliveryDelivered || d.MsgID == "" {
 		return x, d, false, nil
 	}
-	return all[i], d, true, nil
+	return x, d, true, nil
+}
+
+// hubInboxEntry is the entry of the Hub's inbox kept under key.
+func (e Env) hubInboxEntry(hubDir, key string) (store.HubInboxEntry, bool, error) {
+	all, err := e.hubInbox(hubDir)
+	if err != nil {
+		return store.HubInboxEntry{}, false, err
+	}
+	i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.DedupeKey == key })
+	if i < 0 {
+		return store.HubInboxEntry{}, false, nil
+	}
+	return all[i], true, nil
 }

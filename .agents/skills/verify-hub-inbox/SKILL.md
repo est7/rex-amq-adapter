@@ -19,7 +19,7 @@ Run the TLA+ model checker (`./formal/hub-inbox/check.sh`) whenever a change tou
   - `internal/app/hubsend.go`: `SendToLead`, `relayedAlready`
   - `internal/app/gateway.go`: `Env.post` (AMQ.Post and outbox recovery)
 
-`SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead; the model has no lead liveness, and that read is its existing delivered-replay step.
+`SendToLead` replays an `--op-id` relay whose sidecar is already `DeliveryDelivered` (`settledRelay`) before it requires a live lead, and with no live lead a retry of an entry already kept still runs the mailbox reconciliation over the sidecar's `AttemptedTo` (found: replay; unresolved: fail closed; never attempted: no send). The model has no lead liveness: these are its existing replay and reconciliation steps over a smaller scan set, and they add no AMQ spawn.
 
 The Epic's own Hub inbox rows (hand-backs, `waiting_on_the_human`, `lead_departed`) carry no op id and no delivery sidecar: they are kept once by their dedupe key and covered by Go tests (`internal/app/hubinbox_test.go`, `internal/app/hub_attention_test.go`), not by this model.
 

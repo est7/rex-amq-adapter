@@ -191,6 +191,38 @@ func TestADeliveredReplyReplaysAfterTheLeadLeaves(t *testing.T) {
 	}
 }
 
+// A relay mailed under an op id whose delivery was never recorded (the run
+// died after AMQ took it) is recovered from the mailbox of the lead it was
+// attempted to after that lead leaves: the retry reports that message and
+// that lead, mailing nothing. A new op id with no live lead keeps nothing.
+func TestAnAttemptedRelayIsRecoveredAfterTheLeadLeaves(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	req := HubSendRequest{Hub: hub, Session: "session:e", Body: "merge PR #3", OpID: "relay-attempted-1"}
+	first, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || first.MsgID == "" {
+		t.Fatalf("send: %+v %v", first, err)
+	}
+	x, _ := e.Store.HubInbox(hub)
+	if err := e.Store.PutHubInboxDelivery(hub, x[0].Delivery, store.HubInboxDelivery{State: store.DeliveryAttempted, AttemptedTo: []core.Handle{"agy-05"}, RoutedTo: "agy-05"}); err != nil {
+		t.Fatal(err)
+	}
+	leave(t, e, "agy-05")
+	again, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || !again.Replayed || again.MsgID != first.MsgID || again.Lead != "agy-05" {
+		t.Fatalf("the retry with its lead gone: %+v %v", again, err)
+	}
+	if ids, _ := amq.IDs(e.Paths.Root(), "agy-05", amq.BoxUnread); len(ids) != 1 {
+		t.Errorf("the retry mailed again: %v", ids)
+	}
+	if _, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, Session: "session:e", Body: "new", OpID: "relay-new-1"}); !isCode(err, fault.FailedPrecondition) {
+		t.Errorf("a new op id with no live lead: %v", err)
+	}
+	if x, _ := e.Store.HubInbox(hub); len(x) != 1 {
+		t.Errorf("a message with no lead to take it was kept: %+v", x)
+	}
+}
+
 // readMessage is message id in h's mailbox, whole.
 func readMessage(e Env, h, id string) (string, error) {
 	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} {
