@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -54,7 +55,11 @@ func (e Env) Adopt(ctx context.Context, loc Location, kind core.Kind, in HookInp
 			return Adoption{}, err
 		}
 		c, err := e.commitAdoption(ctx, p, kind, in)
-		if err == nil {
+		if err != nil {
+			for _, r := range c.reaped {
+				e.settleDeparture(ctx, r)
+			}
+		} else {
 			var a Adoption
 			if a, err = e.reconcileAdoption(ctx, p, c); err == nil {
 				return a, nil
@@ -86,7 +91,11 @@ var errSuperseded = errors.New("another adoption or a departure replaced this ad
 // the record since makes a probe of it stale, so Commit never writes back a
 // placement older than one Rex reported later.
 func samePlacement(now, probed agent) bool {
-	return now.Handle == probed.Handle && sameBinding(now, probed) && now.Place == probed.Place && now.Fence == probed.Fence
+	return now.Handle == probed.Handle &&
+		sameBinding(now, probed) &&
+		now.Place == probed.Place &&
+		now.Fence == probed.Fence &&
+		now.lease.ServerInstance == probed.lease.ServerInstance
 }
 
 // liveIn is the agent live in block of server among recs (I3: at most one).
@@ -115,6 +124,12 @@ type adoptionProbe struct {
 	// holder judges the lease the conversation's handle had when probed, held
 	// by another process; nil when it was not.
 	holder *holderVerdict
+	// ghosts are other live leases in blk.SessionID that Probe proved dead
+	// because their standing contested admission, to be released under
+	// LockLifecycle only if clearing them lets admission succeed.
+	ghosts          []holderVerdict
+	probedSession   string
+	probedStandings core.Standings
 	// jobShown is, for a background job, whether loc's block shows it, as
 	// judged with the record of jobOf ("" for none).
 	jobShown bool
@@ -209,6 +224,40 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 		reason, gone := e.holderGone(ctx, own)
 		p.holder = &holderVerdict{holder: own, reason: reason, gone: gone}
 	}
+	_, isConsult, cerr := e.consultOfAdoption(in.Consult, p.server, p.blk, kind)
+	if cerr == nil && p.blk.SessionID != "" && needsAdmission(own, hasOwn, p.blk, isConsult) {
+		probeCwd := p.cwd
+		if probeCwd == "" && hasOwn {
+			probeCwd = own.Cwd
+		}
+		probeRole := adoptRole(own, hasOwn, p.blk)
+		if isConsult {
+			probeRole = core.ConsultantRole
+		}
+		var self core.Handle
+		if hasOwn {
+			self = own.Handle
+		}
+		if f, _, ferr := e.sessionFacts(p.blk.SessionID, recs, self); ferr == nil {
+			if _, inHub, herr := e.hubOf(p.server, probeCwd); herr == nil {
+				need := contestedStandings(f, probeRole, in.SummonToken != "", in.Unattended, inHub, isConsult)
+				p.probedSession, p.probedStandings = p.blk.SessionID, need
+				if need != 0 {
+					for _, r := range recs {
+						if !r.Live() || r.SessionID != p.blk.SessionID || (hasOwn && r.Handle == own.Handle) {
+							continue
+						}
+						if !need.Has(core.RoleCaps(r.Role).Standing) {
+							continue
+						}
+						if reason, gone := e.ghostReason(ctx, p.server, r); gone {
+							p.ghosts = append(p.ghosts, holderVerdict{holder: r, reason: reason, gone: true})
+						}
+					}
+				}
+			}
+		}
+	}
 	// A background job is adopted only into a pane that shows it: a hook on
 	// every tool call trusts the block of the job's record, and that record
 	// may be stale or an older adapter's.
@@ -252,6 +301,9 @@ type adoptionCommit struct {
 	known   bool
 	// leftOwn: the agent moved here from a session it is no longer in.
 	leftOwn bool
+	// reaped are provably dead leases in blk.SessionID released before
+	// admission so they cannot poison sessionFacts.
+	reaped []agent
 	// replaced are the agents this one replaced in its block, departed.
 	replaced []agent
 }
@@ -281,6 +333,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	own, hasOwn := resolveIdentity(recs, server, loc.Block, inc, kind, lineage(recs, kind, in))
 	// Who speaks for the conversation is settled before anything changes: a
 	// refused pane parks no agent, names no handle, and makes no mailbox.
+	takeover := false
 	if hasOwn && heldElsewhere(own, server, loc.Block, inc) {
 		if p.holder == nil || !samePlacement(own, p.holder.holder) {
 			return c, errStaleProbe
@@ -288,9 +341,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		if !p.holder.gone {
 			return c, duplicateOf(in.SessionID, own)
 		}
-		// The lease is taken over below: AcquireLease gives this process the
-		// next epoch, so a late release by the old one is a no-op (I4).
-		fmt.Fprintf(Diagnostics, "%s takes over %s from pid %d in %s (%s)\n", loc.Block, own.Handle, own.pid(), own.BlockID, p.holder.reason)
+		takeover = true
 	}
 	if in.Job {
 		if p.jobOf != own.Handle {
@@ -332,14 +383,9 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		fmt.Fprintf(Diagnostics, "read the summon of %s: %v\n", in.SummonToken, err)
 		summoned = false
 	}
-	// Admission (C25) before anything changes: a refused agent parks no
+	// Admission (C25) before anything changes: a refused agent parks no live
 	// agent, and gets no mailbox, identity, or lease.
-	role := core.Role(blk.Label)
-	if hasOwn {
-		if role = own.Role; role == "" && core.LauncherLabel(blk.Label) {
-			role = core.Role(blk.Label)
-		}
-	}
+	role := adoptRole(own, hasOwn, blk)
 	// An agent that stays in its session keeps its admission, unless the role
 	// it takes now is not the one it was admitted with (a launcher label that
 	// names a role for an agent that had none): that is admitted again, and a
@@ -361,12 +407,13 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 			return c, &HubRefusal{Reason: core.ReasonSessionPure, Notice: core.HubRefusalNotice}
 		}
 	}
+	now := e.Now().UTC()
 	if admits {
-		if role, hubKey, err = e.admitAdoption(recs, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Unattended, isConsult); err != nil {
+		role, hubKey, c.reaped, err = e.admitWithGhostReap(recs, p, server, blk.SessionID, handle, own, hasOwn, role, cwd, summoned || in.SummonToken != "", in.Unattended, isConsult, now)
+		if err != nil {
 			return c, err
 		}
 	}
-	now := e.Now().UTC()
 	// Any other live record of this block is an agent this one replaced, or
 	// the session this process switched away from: it keeps its handle as a
 	// reservation for a resume. Reconcile retires its waker and tells its
@@ -457,6 +504,11 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	if lease, err = e.Store.AcquireLease(lease, now); err != nil {
 		return c, err
 	}
+	if takeover {
+		// AcquireLease gave this process the next epoch, so a late release
+		// by the old one is a no-op (I4).
+		fmt.Fprintf(Diagnostics, "%s takes over %s from pid %d in %s (%s)\n", loc.Block, own.Handle, own.pid(), own.BlockID, p.holder.reason)
+	}
 	rec, _, err := e.agentOf(handle)
 	if err != nil {
 		return c, err
@@ -494,6 +546,9 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 // notes, the labels, and the arrival gate; then it marks the lease adopted.
 func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionCommit) (Adoption, error) {
 	rec, blk := c.rec, p.blk
+	for _, r := range c.reaped {
+		e.settleDeparture(ctx, r)
+	}
 	for _, r := range c.replaced {
 		e.settleDeparture(ctx, r)
 	}
@@ -652,20 +707,198 @@ func (e Env) finishAdoption(ctx context.Context, admitted agent) (agent, error) 
 	return now, nil
 }
 
-// admitAdoption decides, under the lifecycle lock, the role of an agent
-// arriving in session (a new one, or one resumed or moved there): role is
-// what its record or its pane label says, which an unlabelled launch in a
-// Hub directory (or a Hub session) turns into personal (core.AutoPersonal).
-// A summoned agent never enters a Hub session. A refusal is a *HubRefusal;
-// hubKey is the Hub a personal agent joins.
-func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (string, core.HubKey, error) {
+// adoptRole resolves the role an adopting agent carries before admission.
+func adoptRole(own agent, hasOwn bool, blk rex.Block) string {
+	if hasOwn {
+		if own.Role == "" && core.LauncherLabel(blk.Label) {
+			return core.Role(blk.Label)
+		}
+		return own.Role
+	}
+	return core.Role(blk.Label)
+}
+
+// needsAdmission reports whether an adoption in blk will run session admission.
+func needsAdmission(own agent, hasOwn bool, blk rex.Block, isConsult bool) bool {
+	stays := hasOwn && own.Live() && own.SessionID == blk.SessionID
+	if isConsult {
+		return !stays || own.Role != core.ConsultantRole
+	}
+	return !stays || adoptRole(own, hasOwn, blk) != own.Role
+}
+
+// contestedStandings returns the live standings in f that could block or alter
+// admission of an agent with (role, summoned, unattended, inHub, isConsult),
+// excluding cases already decided by persisted session policy or crew. Only
+// leases whose standing is in this set are probed as potential ghosts during
+// Adopt, so uncontested adoptions perform no extra Rex RPCs and never reap
+// unrelated peers (which collection and undelivered-mail checks own).
+func contestedStandings(f core.SessionFacts, role string, summoned, unattended, inHub, isConsult bool) core.Standings {
+	var need core.Standings
+	if f.Policy != core.HostEpic && !f.Crew {
+		switch {
+		case role == core.PersonalRole && f.Live.Has(core.StandCrew):
+			need.Add(core.StandCrew)
+		case isConsult && f.Hub() && f.Conflict():
+			if f.Live.Has(core.StandCrew) {
+				need.Add(core.StandCrew)
+			}
+			if f.Live.Has(core.StandObserver) {
+				need.Add(core.StandObserver)
+			}
+		case role == "" && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
+			if f.Live.Has(core.StandCrew) {
+				need.Add(core.StandCrew)
+			}
+			if f.Live.Has(core.StandObserver) {
+				need.Add(core.StandObserver)
+			}
+		}
+	}
+	autoPersonalFromHubDir := role == "" && !isConsult && !summoned && !unattended && inHub
+	if f.Policy != core.HostHub && f.Live.Has(core.StandPersonal) && !isConsult && ((role != core.PersonalRole && !autoPersonalFromHubDir) || summoned) {
+		need.Add(core.StandPersonal)
+	}
+	return need
+}
+
+// sameGhost reports whether now is still the exact live lease and role Probe
+// judged as a ghost, fencing Role in addition to samePlacement (which covers
+// Epoch, Incarnation, Place, Fence, and ServerInstance).
+func sameGhost(now, probed agent) bool {
+	return samePlacement(now, probed) && now.Role == probed.Role
+}
+
+// admitWithGhostReap runs admission under LockLifecycle, first checking
+// whether any live leases in session contest admission. If none do, it runs
+// admitAdoption directly with no mutations. If live leases contest admission,
+// it verifies Probe judged the contesting standings and that every probed
+// ghost still holds its exact probed state (sameGhost), compares original and
+// ghost-filtered admission in memory, and only releases ghosts on disk when
+// clearing them unblocks admission, changes the admitted role/Hub result, or
+// clears a policy conflict — preserving C25's zero-mutation refusal guarantee
+// and leaving non-blocking ghosts for Collect.
+func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, isConsult bool, at time.Time) (string, core.HubKey, []agent, error) {
+	f, _, err := e.sessionFacts(session, recs, h)
+	if err != nil {
+		return "", "", nil, err
+	}
+	_, inHub, err := e.hubOf(server, cwd)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("resolve the Hub directories: %w", err)
+	}
+	need := contestedStandings(f, role, summoned, unattended, inHub, isConsult)
+	if need == 0 {
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+		return r, key, nil, err
+	}
+	if p.probedSession != session || (need&^p.probedStandings) != 0 {
+		return "", "", nil, errStaleProbe
+	}
+	type ghostTarget struct {
+		idx    int
+		reason string
+	}
+	var targets []ghostTarget
+	for _, g := range p.ghosts {
+		if g.holder.Handle == h {
+			continue
+		}
+		idx := slices.IndexFunc(recs, func(r agent) bool { return r.Handle == g.holder.Handle })
+		if idx < 0 || !recs[idx].Live() {
+			continue
+		}
+		if !sameGhost(recs[idx], g.holder) {
+			return "", "", nil, errStaleProbe
+		}
+		if !need.Has(core.RoleCaps(recs[idx].Role).Standing) {
+			continue
+		}
+		targets = append(targets, ghostTarget{idx: idx, reason: g.reason})
+	}
+	if len(targets) == 0 {
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+		return r, key, nil, err
+	}
+	orig, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+	if err != nil {
+		return "", "", nil, err
+	}
+	trialRecs := slices.Clone(recs)
+	for _, t := range targets {
+		trialRecs[t.idx].lease = nil
+	}
+	trial, err := e.evaluateAdmission(trialRecs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if trial.refusal != nil {
+		warnConflict(session, orig.facts)
+		return "", "", nil, orig.refusal
+	}
+	unblocked := orig.refusal != nil
+	outcomeChanged := trial.role != orig.role || trial.hubKey != orig.hubKey
+	if !unblocked && !outcomeChanged {
+		warnConflict(session, orig.facts)
+		return orig.role, orig.hubKey, nil, nil
+	}
+	var reaped []agent
+	for _, t := range targets {
+		r := recs[t.idx]
+		left, err := e.releaseLease(r, store.Departure{Reason: t.reason, At: at, Unfinished: true})
+		if err != nil {
+			return "", "", reaped, fmt.Errorf("release stale lease %s: %w", r.Handle, err)
+		}
+		recs[t.idx] = left
+		reaped = append(reaped, left)
+		fmt.Fprintf(Diagnostics, "reaped stale lease %s from %s (%s)\n", r.Handle, r.BlockID, t.reason)
+	}
+	warnConflict(session, trial.facts)
+	return trial.role, trial.hubKey, reaped, nil
+}
+
+// ghostReason reports whether live lease r is provably dead (its local process
+// exited or was reused, its block no longer exists, its conversation left its
+// pane, or its Rex server restarted without a positively bound local
+// foreground), and the departure reason. Server-restart evidence is gathered
+// only inside observeBinding after r was read (never from a pre-read Whoami
+// snapshot), and a live local foreground or Deferred (agent_not_foreground)
+// outcome is never treated as gone, matching Collect's parkIfGone. An
+// unreachable server proves nothing.
+func (e Env) ghostReason(ctx context.Context, server string, r agent) (string, bool) {
+	if reason, gone := incarnationGone(r.Server, r.lease.Incarnation); gone {
+		return reason, true
+	}
+	on := e
+	if r.Server != "" && r.Server != server {
+		if e.RexOn == nil {
+			return "", false
+		}
+		on.Rex = e.RexOn(r.Server)
+	}
+	if on.Rex == nil {
+		return "", false
+	}
+	return on.wouldPark(ctx, r)
+}
+
+type admissionOutcome struct {
+	role    string
+	hubKey  core.HubKey
+	facts   core.SessionFacts
+	refusal *HubRefusal
+}
+
+// evaluateAdmission computes the admission decision without mutating records
+// or emitting diagnostics.
+func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (admissionOutcome, error) {
 	f, p, err := e.sessionFacts(session, recs, h)
 	if err != nil {
-		return "", "", err
+		return admissionOutcome{}, err
 	}
 	key, inHub, err := e.hubOf(server, cwd)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve the Hub directories: %w", err)
+		return admissionOutcome{}, fmt.Errorf("resolve the Hub directories: %w", err)
 	}
 	if role == "" && !consult && core.AutoPersonal(f, false, summoned, unattended, inHub) {
 		role = core.PersonalRole
@@ -681,18 +914,35 @@ func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, 
 	if reason == "" && summoned && f.Hub() {
 		reason = core.ReasonSessionPure
 	}
-	warnConflict(session, f)
 	if reason != "" {
 		notice := core.HubRefusalNotice
 		if reason == core.ReasonNoPersonal {
 			notice = "AMQ: this Rex session is an Epic's, and a personal agent lives only in a Hub session, so this agent got no AMQ identity, mailbox, or lease. Start the personal agent in a Rex session of its own, in the Hub directory."
 		}
-		return "", "", &HubRefusal{Reason: reason, Notice: notice}
+		return admissionOutcome{facts: f, refusal: &HubRefusal{Reason: reason, Notice: notice}}, nil
 	}
 	if p.Hub() && p.HubKey != "" {
 		key = p.HubKey
 	}
-	return role, key, nil
+	return admissionOutcome{role: role, hubKey: key, facts: f}, nil
+}
+
+// admitAdoption decides, under the lifecycle lock, the role of an agent
+// arriving in session (a new one, or one resumed or moved there): role is
+// what its record or its pane label says, which an unlabelled launch in a
+// Hub directory (or a Hub session) turns into personal (core.AutoPersonal).
+// A summoned agent never enters a Hub session. A refusal is a *HubRefusal;
+// hubKey is the Hub a personal agent joins.
+func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (string, core.HubKey, error) {
+	out, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, consult)
+	if err != nil {
+		return "", "", err
+	}
+	warnConflict(session, out.facts)
+	if out.refusal != nil {
+		return "", "", out.refusal
+	}
+	return out.role, out.hubKey, nil
 }
 
 // peerOf is r's agent as the session policy sees it.

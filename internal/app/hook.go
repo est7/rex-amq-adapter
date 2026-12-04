@@ -190,8 +190,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		// identity, and why.
 		return Reply{Notice: dup.Error()}, nil
 	}
-	var hr *HubRefusal
-	if errors.As(err, &hr) {
+	if hr, ok := refusedHub(err); ok {
 		// Refused admission (C25): no identity, and the agent hears why.
 		return Reply{Notice: hr.Notice}, nil
 	}
@@ -232,6 +231,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		return Reply{}, err
 	}
 	var identity *core.StartParts
+	var refusalNotice string
 	f := own
 	if ok {
 		f = e.recordFit(kind, rec, in)
@@ -250,20 +250,29 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			}
 		case !hasMailbox && errors.Is(err, ErrStartedInPane):
 			return Reply{}, nil
-		case !hasMailbox && errors.Is(err, ErrHubRefused):
-			// Refused admission (C25): told why at each prompt it submits.
-			var hr *HubRefusal
-			if hook == EventPrompt && errors.As(err, &hr) {
-				return Reply{Notice: hr.Notice}, nil
+		case errors.Is(err, ErrHubRefused):
+			// Refused admission (C25): logged to hooks.log, and told why at
+			// each prompt or Antigravity turn start. Only the lease's own live
+			// process (f == own) keeps reading its existing mailbox; a new
+			// process with a stale or foreign record has no admitted identity
+			// here and stops before turn/mail handling.
+			hr, okRefusal := refusedHub(err)
+			if !hasMailbox || f != own {
+				if okRefusal && refusalSurfaced(hook, in) {
+					return Reply{Notice: hr.Notice}, nil
+				}
+				return Reply{}, nil
 			}
-			return Reply{}, nil
+			if okRefusal && refusalSurfaced(hook, in) {
+				refusalNotice = hr.Notice
+			}
 		case errors.As(err, new(*DuplicateSessionError)):
 			// A refused process is not the record's agent, whatever the
 			// record's fit: it reads none of its mail. It hears why at each
-			// prompt it submits; any other hook says nothing (a Stop that
-			// spoke would keep the turn going).
+			// prompt or Antigravity turn start; any other hook says nothing
+			// (a Stop that spoke would keep the turn going).
 			dup, _ := refusedDuplicate(err)
-			if hook == EventPrompt {
+			if refusalSurfaced(hook, in) {
 				return Reply{Notice: dup.Error()}, nil
 			}
 			return Reply{}, nil
@@ -296,12 +305,22 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		reserve = core.ContextLen(core.TaskNotice(rec.Handle, rec.Role, e.SelfBin+" agent title", "")) + 1
 	}
 	r, err := e.announceMail(ctx, rec, in, event, identity, may.window, sent, core.ContextCap-reserve)
-	if err == nil {
+	switch {
+	case err == nil:
 		r.Title = e.syncTitle(ctx, kind, hook, rec, in.SessionID)
 		// An identity notice carries the request already: it counts as asked.
 		if ask := e.askTask(ctx, kind, hook, rec, in.SessionID); identity == nil {
 			r.Notice = joinNotices(r.Notice, ask)
 		}
+		if refusalNotice != "" {
+			r.Notice = joinNotices(refusalNotice, r.Notice)
+		}
+	case refusalNotice != "":
+		// Mailbox fallback failed after a turn-start refusal was already known:
+		// log the mailbox error and still surface the refusal notice instead of
+		// dropping it behind an error reply.
+		fmt.Fprintf(Diagnostics, "announce mail for %s: %v\n", rec.Handle, err)
+		return Reply{Notice: refusalNotice}, nil
 	}
 	// On Stop/Settle, record idle whenever no continuation will be returned,
 	// including when mail announcement errors (runHook replies {} on error).
@@ -309,6 +328,18 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		e.recordTurn(ctx, rec, core.TurnIdle, in, false)
 	}
 	return r, err
+}
+
+// refusalSurfaced reports whether hook is a turn-start point where an adoption
+// refusal (HubRefusal, DuplicateSessionError) should be returned as a Notice:
+// UserPromptSubmit, or Antigravity's PreInvocation at turn start
+// (invocationNum == 0, or omitted on older payloads). Mid-turn model calls
+// (invocationNum > 0), PostToolUse, and Stop stay silent.
+func refusalSurfaced(hook string, in HookInput) bool {
+	if hook == EventPrompt {
+		return true
+	}
+	return hook == EventPreInvocation && (in.InvocationNum == nil || *in.InvocationNum == 0)
 }
 
 // recordTurnIdleAt writes Phase=idle for the pane's live agent when the hook
