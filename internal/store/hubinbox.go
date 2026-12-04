@@ -191,7 +191,7 @@ func (s Store) AppendHubInbox(ctx context.Context, dir string, e HubInboxEntry, 
 }
 
 // LockHubInboxOp serialises lookup, inbox append, amq delivery, and delivery
-// recording for one narrator op-id request (scoped by Hub dir, Epic session,
+// recording for one Operator op-id request (scoped by Hub dir, Epic session,
 // and opID). It is taken outside inbox.lock (which stays a leaf lock for
 // inbox.jsonl file I/O alone) and outside any lifecycle lock.
 func (s Store) LockHubInboxOp(ctx context.Context, dir, epic, opID string) (func(), error) {

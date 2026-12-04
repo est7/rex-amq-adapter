@@ -18,12 +18,12 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// A live Epic lead (sessionLead: an orchestrator, a pair Epic's implementer,
-// a design Epic's architect) coordinates its Rex session: it owns the goal,
+// A live Epic lead (sessionLead: a delivery Epic's implementer, a design
+// Epic's architect) coordinates its Rex session: it owns the goal,
 // so it hears at once when an agent there departs, even when idle. A session
 // without one reports departures to the user. Session notes wait for a
 // prompt, so these go as mail, which rings a doorbell. One watcher per
-// session reconciles it while its lead or a narrator is live there.
+// session reconciles it while its lead is live there.
 
 const (
 	// watchEvery bounds how late a crash or a closed pane is noticed.
@@ -32,7 +32,7 @@ const (
 	watchBudget = 10 * time.Second
 	// watchGiveUp is how many looks in a row may fail before the watcher
 	// exits: without a Rex server it would otherwise run forever. The
-	// next turn of the session's orchestrator or narrator starts a new one.
+	// next turn of the session's lead starts a new one.
 	watchGiveUp = 12
 )
 
@@ -93,11 +93,10 @@ func watches(r agent, lead leadRule) bool {
 }
 
 // ensureSessionWatcher starts the watcher of rec's session unless one runs.
-// An agent that departs without a hook leaves nothing to react to, and an
-// orchestrator or narrator is often idle, so its session needs a process of
-// its own. Hooks call this; the watcher is the session's, not rec's, so it
-// outlives an orchestrator while a narrator stays, and ends when neither is
-// left.
+// An agent that departs without a hook leaves nothing to react to, and a
+// lead is often idle, so its session needs a process of its own. Hooks call
+// this; the watcher is the session's, not rec's, and ends once the lead is
+// gone.
 func (e Env) ensureSessionWatcher(rec agent) error {
 	if !rec.Live() || !placed(rec) {
 		return nil
@@ -137,9 +136,9 @@ func (e Env) ensureSessionWatcher(rec agent) error {
 // fileName makes a session id safe as part of a file name.
 func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_").Replace(id) }
 
-// WatchSession reconciles session key until neither its lead nor a narrator
-// is live in it, so departures are noticed without a hook, the lead's
-// watchdog runs, and the narrator hears what changed. A second watcher finds
+// WatchSession reconciles session key until its lead is no longer live in
+// it, so departures are noticed without a hook, the lead's watchdog runs,
+// and the session's view follows what changed. A second watcher finds
 // the lock held and returns.
 func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
@@ -184,8 +183,8 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 	}
 }
 
-// superviseWatched brings back the wakers no hook would: an idle lead's or
-// narrator's (keepers), which runs no hook until mail wakes it, and that of
+// superviseWatched brings back the wakers no hook would: an idle lead's
+// (keepers), which runs no hook until mail wakes it, and that of
 // any agent of the session whose adoption ran out of its hook's time before
 // its waker came up, which only its next hook would finish. A failure is
 // logged; the next look tries again.

@@ -37,8 +37,8 @@ func (e Env) endpointOf(h core.Handle) (core.Endpoint, error) {
 }
 
 // gatewayEndpoint is rec as the gateway sees it now: its endpoint, marked
-// Lead when rec leads its Epic (sessionLead), which is whom a narrator's
-// control mail may reach.
+// Lead when rec leads its Epic (sessionLead), which is whom the Operator's
+// relay may reach.
 //
 // A personal agent with a valid lease in a Hub session is a member of that
 // Hub (Endpoint.Hub), from the session's recorded policy alone: never from
@@ -68,7 +68,7 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 // adapter recorded at sending. A message the adapter has no record of (sent
 // with amq directly) is judged by its sender's record now, as an unverified
 // send: its header's labels and sender name prove nothing, so it never
-// reaches a personal agent or a narrator.
+// reaches a personal agent.
 func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.Decision, core.Endpoint, error) {
 	var ac adapterContext
 	h.ContextOf(store.ProvenanceContextKey, &ac)
@@ -640,8 +640,9 @@ func joinHandles(hs []core.Handle) string {
 	return s
 }
 
-// Link grants the Personal agent in loc's session and the Narrator of Epic
-// session epic (on the same server) the right to exchange mail; unlink
+// Link grants the Personal agent in loc's session Epic session epic (on the
+// same server): its view, its close, and the Operator's relay to its lead;
+// unlink
 // (link false) revokes it. Either takes effect on the next decision, for
 // running wakers and hooks too. changed is false when nothing changed.
 func (e Env) Link(ctx context.Context, loc Location, epic string, link bool) (l core.Link, changed bool, err error) {

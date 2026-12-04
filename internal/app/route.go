@@ -8,13 +8,9 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/core"
 )
 
-// A Hub's personal agents share its Epics (C26), so a narrator's mail goes
-// to whichever of them is with the user, not to the one tab that opened the
-// Epic: resolved when it is sent (routeNarratorMail), and delivered again
-// when the personal agent it waits for departs or is collected
-// (redeliverFrom), or, with none live then, when the next one of the Hub is
-// adopted (redeliverPending). Delivery is at least once, deduplicated by the
-// original message's id; historical provenance is never rewritten.
+// A Hub's personal agents share its Epics (C26): the Hub inbox rings
+// whichever of them was last with the user (recency), not the one tab that
+// opened the Epic.
 
 // TouchActivity records that the user spoke to personal agent rec now (its
 // user-prompt-submit hook): what makes it the Hub's most recent. A failure

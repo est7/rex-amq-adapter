@@ -192,7 +192,7 @@ type epicPage struct {
 // epicShow is a session's view: for a personal agent a linked Epic's, for
 // the user in a Rex pane of no agent that pane's session's (ReadSessionView),
 // for any other Operator a Hub's Epic's, by name (the cockpit); and for an
-// Epic's own lead or narrator, whom the guard admits beside the Operator,
+// Epic's own lead, whom the guard admits beside the Operator,
 // its own session's.
 func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	session := in.Arg("session")
@@ -229,7 +229,7 @@ func epicShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: v}, nil
 }
 
-// epicRefresh rebuilds the narrator's view, keeping or replacing its
+// epicRefresh rebuilds the lead's session view, keeping or replacing its
 // narrative and optional Slice progress snapshot. Input validation happens
 // strictly before caller resolution or any disk I/O.
 func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
@@ -284,7 +284,7 @@ func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	return cli.Result{Data: res}, nil
 }
 
-// epicMessages reads messages of the narrator's session by id, each body
+// epicMessages reads messages of the lead's session by id, each body
 // capped (--max-body-bytes) with the whole one spilled to a 0600 file.
 func epicMessages(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	env, loc, err := caller(c)
@@ -439,8 +439,8 @@ func epicLink(c *cli.Ctx, in cli.Input) (cli.Result, error) { return linkEpic(c,
 
 func epicUnlink(c *cli.Ctx, in cli.Input) (cli.Result, error) { return linkEpic(c, in, false) }
 
-// linkEpic links or unlinks the caller's (a personal agent's) session with
-// an Epic's narrator.
+// linkEpic links or unlinks the caller's (a personal agent's) Hub with an
+// Epic.
 func linkEpic(c *cli.Ctx, in cli.Input, link bool) (cli.Result, error) {
 	env, loc, err := caller(c)
 	if err != nil {

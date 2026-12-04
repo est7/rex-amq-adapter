@@ -34,8 +34,8 @@ var ErrCrewTaken = errors.New("this Rex session already works as another crew")
 // handing over what it knows. Without a role it takes the crew's lead. A
 // session works as one crew, which briefs every agent in it, in any tab; a
 // session already working as another crew with other agents in it refuses,
-// since their conventions would change under them. A narrator or personal
-// agent (no crew member, RoleCaps) never joins a crew.
+// since their conventions would change under them. A personal agent or a
+// consultant (no crew member, RoleCaps) never joins a crew.
 func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joined, error) {
 	plan, err := e.joinPlan(ctx, loc, crewName, role)
 	if err != nil {

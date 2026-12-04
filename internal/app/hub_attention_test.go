@@ -1,0 +1,164 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/store"
+)
+
+// attentionWorld is watcherWorld (lead codex-01, reviewer codex-02,
+// implementer codex-03 of session:s) as an Epic of the Hub hub, whose live
+// personal agent claude-09 works in it.
+func attentionWorld(t *testing.T) (Env, core.SessionKey, string) {
+	t.Helper()
+	e, _, key := watcherWorld(t)
+	hub := physical(t, t.TempDir())
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: core.NewHubKey(fakeServer, hub), State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	add(t, e, seed{Handle: "claude-09", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p",
+		SessionID: "session:p", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-09"); err != nil {
+		t.Fatal(err)
+	}
+	return e, key, hub
+}
+
+// attentionRows is the Hub inbox's attention entries, and rings the
+// personal agent's notices of hub inbox entries.
+func attentionRows(t *testing.T, e Env, hub string) (rows []store.HubInboxEntry, rings int) {
+	t.Helper()
+	x, err := e.Store.HubInbox(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range x {
+		if r.Kind == store.InboxAttention {
+			rows = append(rows, r)
+		}
+	}
+	for _, m := range unreadMail(t, e, "claude-09") {
+		if strings.Contains(m, `"subject": "notify hub:`) {
+			rings++
+		}
+	}
+	return rows, rings
+}
+
+// A member blocked on the human past StuckFor is kept in the Hub's inbox as
+// waiting_on_the_human once per wait, however often the watcher looks, and
+// the personal agent is rung once for it; a later wait is kept again.
+func TestAWaitOnTheHumanIsKeptInTheHubOnceAndRung(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	w := recordOf(t, e, "codex-03")
+	since := e.Now().Add(-time.Hour).UTC()
+	wait := func(at time.Time) {
+		t.Helper()
+		if err := e.Store.PutHealthMark(w.BlockID, store.HealthMark{BlockedSince: at, BlockedTold: true, BlockedBy: turnKey(w)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(since)
+	for range 3 {
+		if err := e.watchAttention(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, rings := attentionRows(t, e, hub)
+	if len(rows) != 1 || rows[0].Subject != attentionWaiting || rows[0].By != "codex-03" || rows[0].Epic != key.SessionID || rings != 1 {
+		t.Fatalf("one wait: rows %+v, rings %d; want one waiting_on_the_human row by codex-03 and one ring", rows, rings)
+	}
+	wait(since.Add(30 * time.Minute))
+	if err := e.watchAttention(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 2 || rings != 2 {
+		t.Fatalf("a later wait: rows %+v, rings %d; want two of each", rows, rings)
+	}
+}
+
+// The lead departing other than by retirement or close is kept in the Hub's
+// inbox as lead_departed and rung once, a second finisher of the same
+// departure adding nothing; a member's departure is the lead's to hear, not
+// the Hub's.
+func TestALeadsDepartureIsKeptInTheHubOnceAndRung(t *testing.T) {
+	e, _, hub := attentionWorld(t)
+	ctx := context.Background()
+	reviewer := recordOf(t, e, "codex-02")
+	if err := e.park(ctx, reviewer, store.DepartSessionEnd); err != nil {
+		t.Fatal(err)
+	}
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
+		t.Fatalf("a reviewer's departure reached the Hub: rows %+v, rings %d", rows, rings)
+	}
+	lead := recordOf(t, e, "codex-01")
+	if err := e.park(ctx, lead, store.DepartSessionEnd); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.finishDeparture(ctx, lead); err != nil {
+		t.Fatal(err)
+	}
+	rows, rings := attentionRows(t, e, hub)
+	if len(rows) != 1 || rows[0].Subject != attentionLeadLeft || rows[0].By != "codex-01" || rings != 1 {
+		t.Fatalf("the lead's departure: rows %+v, rings %d; want one lead_departed row by codex-01 and one ring", rows, rings)
+	}
+	if !strings.Contains(rows[0].Body, "epic revive "+lead.SessionID) {
+		t.Errorf("the row does not say how to bring the lead back: %q", rows[0].Body)
+	}
+}
+
+// The session's watcher rebuilds view.json when the session's pulse moved,
+// keeping the narrative the lead recorded, and leaves it alone while the
+// session is quiet.
+func TestTheWatcherRebuildsTheViewWhenThePulseMoves(t *testing.T) {
+	e, _, key := watcherWorld(t)
+	noOpenObligations(e)
+	ctx := context.Background()
+	clock := e.Now()
+	e.Now = func() time.Time { return clock }
+	keepers := []agent{recordOf(t, e, "codex-01")}
+	view := func() SessionView {
+		t.Helper()
+		b, ok, err := e.Store.ReadView(key.SessionID)
+		if err != nil || !ok {
+			t.Fatalf("no view: %v", err)
+		}
+		var v SessionView
+		if err := json.Unmarshal(b, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:o"}, "S1 in review"); err != nil {
+		t.Fatal(err)
+	}
+	first := view()
+	clock = clock.Add(time.Minute)
+	if err := e.watchOnce(ctx, key, keepers); err != nil {
+		t.Fatal(err)
+	}
+	if v := view(); !v.AsOf.At.Equal(first.AsOf.At) {
+		t.Fatalf("a quiet session's view was rebuilt at %v", v.AsOf.At)
+	}
+	leave(t, e, "codex-03")
+	clock = clock.Add(time.Minute)
+	if err := e.watchOnce(ctx, key, keepers); err != nil {
+		t.Fatal(err)
+	}
+	v := view()
+	if !v.AsOf.At.Equal(clock.UTC()) || v.AsOf.Pulse == first.AsOf.Pulse || v.Narrative == nil || v.Narrative.Text != "S1 in review" {
+		t.Fatalf("after codex-03 left: as of %+v (first %+v), narrative %+v", v.AsOf, first.AsOf, v.Narrative)
+	}
+	for _, m := range v.Members {
+		if m.Handle == "codex-03" && m.Live {
+			t.Errorf("the rebuilt view still shows codex-03 live: %+v", m)
+		}
+	}
+}

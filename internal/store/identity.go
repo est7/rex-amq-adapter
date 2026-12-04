@@ -194,7 +194,7 @@ type Placement struct {
 	DepartReason string    `json:"depart_reason"`
 	DepartedAt   time.Time `json:"departed_at"`
 	// Unfinished is set while the departure's notices (core.LeftNotice's
-	// wake of an orchestrator) are owed; collection finishes them.
+	// wake of a lead) are owed; collection finishes them.
 	Unfinished bool `json:"unfinished,omitempty"`
 }
 

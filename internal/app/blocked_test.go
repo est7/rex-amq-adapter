@@ -40,7 +40,7 @@ func TestTheOrchestratorBlockedWithoutMailIsNoticedOnce(t *testing.T) {
 	e.watchdog(context.Background(), orch, s)
 	*now = now.Add(time.Minute)
 	e.watchdog(context.Background(), orch, s)
-	if len(*desktop) != 1 || !strings.Contains((*desktop)[0], "orchestrator orch-01 waits on you") {
+	if len(*desktop) != 1 || !strings.Contains((*desktop)[0], "lead orch-01 waits on you") {
 		t.Fatalf("desktop: %v", *desktop)
 	}
 	if lines := blockedLines(t, e); len(lines) != 1 || !strings.Contains(lines[0], "orch-01") || !strings.Contains(lines[0], "permission") {

@@ -535,13 +535,12 @@ func (e Env) identityNotice(ctx context.Context, a Adoption, unread int) string 
 func (e Env) identityParts(ctx context.Context, a Adoption, unread int) core.StartParts {
 	mates := core.MatesNotice(a.Mates)
 	if !core.RoleCaps(a.Agent.Role).Announced {
-		// A narrator never mails a worker, and a personal agent only a
-		// linked narrator or its Hub's personal agents (its role prompt says
-		// how): neither is told to reach its session's agents.
+		// A personal agent mails only its Hub's personal agents (its role
+		// prompt says how): it is not told to reach its session's agents.
 		mates = ""
 	}
 	// After the briefing, so it reads as the word on whom "the human" means;
-	// an orchestrator hears this from its own role prompt. The Goal and
+	// a lead hears this from its own role prompt. The Goal and
 	// Grant lines end it, where a lead's brief tells it to look.
 	var tail []string
 	if core.RoleCaps(a.Agent.Role).Announced {

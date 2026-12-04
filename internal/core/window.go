@@ -144,7 +144,7 @@ func LeadLeft(p Peer) (subject, body string) {
 // led the goal, one peer to report that. to is empty when no lead is
 // involved.
 // The departure of an agent its role does not announce is nobody's mail, and
-// none is told to one: the session watcher tells a narrator itself.
+// none is told to one.
 func DepartureMail(left Peer, session string, others []Peer) (to []Handle, subject, body string) {
 	if !RoleCaps(left.Role).Announced {
 		return nil, "", ""

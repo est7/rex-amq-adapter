@@ -556,7 +556,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 		e.leaveSession(ctx, c.own)
 	}
 	// Before the mailbox and the waker, which can run out of the hook's
-	// time: a lead's or narrator's watcher then finishes its waker
+	// time: a lead's watcher then finishes its waker
 	// (superviseWatched) though the idle agent runs no further hook.
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
@@ -585,7 +585,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if rec, err = e.finishAdoption(ctx, admitted); err != nil {
 		return Adoption{}, err
 	}
-	// The identity carries the role, so briefing and orchestrator behaviour
+	// The identity carries the role, so briefing and lead behaviour
 	// read one fact: the label was overwritten above, and a resumed agent
 	// may land in any pane. Where it is comes from the same record.
 	out.Unread, out.Role, out.Window, out.Session = unread, rec.Role, rec.WindowID, rec.SessionID
@@ -987,7 +987,7 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 	}
 	mates := core.SessionMates(rec.BlockID, windowOf, peers)
 	if !arrived || !core.RoleCaps(rec.Role).Announced {
-		// A narrator or personal agent arrives unannounced.
+		// A personal agent or a consultant arrives unannounced.
 		return mates
 	}
 	e.tellMates(ctx, leadPeerOf(rec, rule), mates, core.JoinedNotice(peerOf(rec)))

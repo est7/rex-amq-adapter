@@ -6,7 +6,7 @@ import "strings"
 // directory (internal/hub resolves them) on one Rex server. Every personal
 // agent of a Hub shares its Epics: a link names the Hub, not the personal
 // agent that made it, so any live personal tab of the Hub, in any Rex
-// session, reaches the linked narrators and may close their Epics.
+// session, reaches the linked Epics and may close them.
 
 // HubKey names a Hub: "<server>|<canonical dir>". The app computes it from
 // a session's recorded policy, never from an environment variable or a mail
@@ -35,7 +35,7 @@ func (k HubKey) Dir() string {
 
 // LinkMatchesPersonal reports whether link l grants personal agent p (an
 // endpoint the app built: its Hub is set only for a live personal agent of a
-// Hub session) the channel to l's narrator: p is a member of l's Hub, or l
+// Hub session) l's Epic: p is a member of l's Hub, or l
 // is a session-keyed link of p's own session (one made before links named
 // Hubs, or by a personal agent of no Hub). Every decision about a personal
 // agent and an Epic (the gateway, epic list, show, close, link, unlink,

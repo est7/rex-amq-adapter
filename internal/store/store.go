@@ -79,7 +79,7 @@ func fileKey(id string) string {
 }
 
 // LockWatch is held by the watcher of session k, so a session has at most
-// one, whichever orchestrator or narrator started it.
+// one, whichever of its agents' hooks started it.
 func (s Store) LockWatch(ctx context.Context, k core.SessionKey) (func(), error) {
 	return fsutil.Flock(ctx, filepath.Join(s.P.Home, "watch", sessionKey(k)+".lock"))
 }
@@ -140,7 +140,7 @@ func (s Store) injectLog(h core.Handle) string {
 }
 
 // RecordInject appends an injector outcome to the handle's log. Its writers
-// (the handle's waker and the orchestrator watchdog) both run the injector
+// (the handle's waker and the lead's watchdog) both run the injector
 // under the block's inject lock (Env.Inject), which also covers this write
 // and its trim.
 func (s Store) RecordInject(h core.Handle, o core.Outcome, at time.Time) error {
@@ -496,7 +496,7 @@ func (s Store) PutTab(t Tab) error {
 }
 
 // LockInject serialises the writers of one block's prompt: the injector that
-// amq wake runs and the orchestrator watchdog, which re-reads the block under it.
+// amq wake runs and the lead's watchdog, which re-reads the block under it.
 func (s Store) LockInject(ctx context.Context, block string) (func(), error) {
 	return fsutil.Flock(ctx, filepath.Join(s.P.injects(), "."+fileKey(block)+".lock"))
 }
@@ -702,8 +702,7 @@ func (s Store) DeleteSummon(token string) error {
 // PendingSummons counts the launches of session not yet adopted and not
 // yet expired at now.
 func (s Store) PendingSummons(session string, now time.Time) (int, error) {
-	// Only a crew member's launch takes a worker's place (a narrator's does
-	// not).
+	// Only a crew member's launch takes a worker's place.
 	return s.countPending(session, now, func(sm Summon) bool { return core.RoleCaps(sm.For).Crew() })
 }
 

@@ -55,9 +55,9 @@ type CockpitView struct {
 }
 
 // CockpitEpic is one linked (or recently closed, under --include-closed) Epic
-// in the summary. HasView says its narrator has written its view (read it with
+// in the summary. HasView says its view was written (read it with
 // --session). Progress is nil (serialized as null, never fabricated 0%) when
-// the narrator has not recorded Slice progress. Obligation is what the Epic
+// the lead has not recorded Slice progress. Obligation is what the Epic
 // still asks of its Hub, from its lifecycle alone, whatever mail was read:
 // hand_back from the lead's hand-back until the Epic is closed.
 type CockpitEpic struct {

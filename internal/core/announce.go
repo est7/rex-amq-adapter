@@ -126,9 +126,7 @@ func SessionNotice(h Handle, role, bin string, unread int) string {
 		// A consultant writes only to its Hub's personal agents, by handle.
 		s += "Write only to your Hub's personal agents: `" + bin + " mail send --to <their handle> --subject \"…\" --body \"…\"` and `" + bin + " mail reply --id <id> --body \"…\"`; the gateway refuses anything else. "
 	case MailNamed:
-		// A narrator mails no worker and a personal agent only a linked
-		// narrator or its Hub's personal agents: its role prompt names whom
-		// it writes to.
+		// Its role prompt names whom it writes to.
 		s += "Write only to the agents your role prompt names, with the command it gives. "
 	default:
 		s += "Write to an agent with `" + bin + " mail send --to <handle> --subject \"…\" --body \"…\"`; a refusal names its reason. " +
@@ -136,8 +134,8 @@ func SessionNotice(h Handle, role, bin string, unread int) string {
 	}
 	s += "After you send, end your turn: the reply arrives as a notice, so never poll."
 	if RoleCaps(role).StartsPeers() {
-		// A narrator and a personal agent never start a peer: a personal
-		// agent opens an Epic, which its role prompt teaches.
+		// A personal agent never starts a peer: it opens an Epic, which its
+		// role prompt teaches.
 		s += " Before you start or summon a peer, run `" + bin + " skill show peers --text`; `" + bin + " skill list` lists the topics."
 	}
 	if unread > 0 {

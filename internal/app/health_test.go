@@ -142,7 +142,7 @@ func TestHealthAboutTheOrchestratorGoesToAnotherFamily(t *testing.T) {
 		dumpLog(t, e)
 		t.Fatalf("orchestrator %v codex %v desktop %v", inboxOf(t, e, "orch-01"), inboxOf(t, e, "codex"), *desktop)
 	}
-	if body := mailBody(t, e, "codex", inboxOf(t, e, "codex")[0]); !strings.Contains(body, "orch-01") || !strings.Contains(body, "about the orchestrator") {
+	if body := mailBody(t, e, "codex", inboxOf(t, e, "codex")[0]); !strings.Contains(body, "orch-01") || !strings.Contains(body, "about the lead") {
 		t.Fatalf("codex was told without the reason:\n%s", body)
 	}
 	// Without an agent of another family, the orchestrator's own finding reaches the desktop only.

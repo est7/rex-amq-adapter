@@ -183,7 +183,7 @@ func caller(c *cli.Ctx) (app.Env, app.Location, error) {
 // operator is the Operator running c (app.Env.ResolveOperator) with an Env
 // on the default Rex server. A caller that is none gets the guard's
 // refusal, which matches app.ErrRefused: one the registry admitted anyway is
-// an Epic's own lead or narrator (cli.GuardOperatorOrSelf).
+// an Epic's own lead (cli.GuardOperatorOrSelf).
 func operator(c *cli.Ctx) (app.Env, app.Operator, error) {
 	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
 	if err != nil {

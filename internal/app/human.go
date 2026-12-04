@@ -23,8 +23,8 @@ const (
 //
 //  1. a harness session the environment names (sessionVars), adopted or not;
 //  2. ME_UNATTENDED=1;
-//  3. a REX_BLOCK holding a live agent of any role, personal, orchestrator,
-//     and narrator included;
+//  3. a REX_BLOCK holding a live agent of any role, personal and lead
+//     included;
 //  4. this process descending from a live agent of any role, so `env -i`
 //     under an agent is refused too; a walk up the process tree that stopped
 //     at its bound (maxAncestors) before the root proves nothing, so it is

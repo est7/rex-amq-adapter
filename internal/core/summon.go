@@ -35,8 +35,8 @@ func (c SummonCheck) Error() string { return c.Reason }
 
 // GuardSummoner refuses a summoner by its role, before anything is mailed or
 // launched. A personal agent coordinates Epics only: its gateway lets it
-// mail just a linked narrator, so an agent it summoned could never report
-// back to it. It opens an Epic instead, whose orchestrator starts the crew.
+// mail just its Hub's personal agents, so an agent it summoned could never
+// report back to it. It opens an Epic instead, whose lead starts the crew.
 func GuardSummoner(role string) SummonCheck {
 	if role == ConsultantRole {
 		return SummonCheck{Refused: true, Reason: "a consultant answers in its pane and starts no peer; the personal agent that opened it opens an Epic for the work"}

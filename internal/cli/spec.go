@@ -48,7 +48,7 @@ const (
 	// (app.Env.OperatorGate), inside Rex and out alike.
 	GuardOperator Guard = "operator"
 	// GuardOperatorOrSelf is GuardOperator that also admits an Epic's own
-	// lead or narrator, whose command reads its own session only.
+	// lead, whose command reads its own session only.
 	GuardOperatorOrSelf Guard = "operator_or_epic_self"
 )
 

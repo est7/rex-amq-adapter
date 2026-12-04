@@ -173,7 +173,7 @@ func (e Env) Summon(ctx context.Context, loc Location, r SummonRequest) (SummonR
 	}
 	res := SummonResult{Parent: caller.Handle, Depth: caller.Depth + 1, DryRun: r.DryRun}
 	if r.Split && ownTabTarget(recs, target, isHandle) {
-		res.Action, res.Reason = "refused", "a narrator or personal agent never shares a worker's tab: it runs in a tab of its own, so summon it without --split"
+		res.Action, res.Reason = "refused", "a personal agent never shares a worker's tab: it runs in a tab of its own, so summon it without --split"
 		e.summonLog(caller, r, res)
 		return res, nil
 	}
@@ -1013,8 +1013,8 @@ func (e Env) route(dir, role string) (crew.Route, error) {
 // resumeLaunch is what departed resumes on: what it was launched on, checked
 // again, since a record is a file on disk. A record without a launch (an
 // agent launched before records kept them, or one the user started) takes
-// its role's routing on its harness, so a narrator stays on its cheap tier;
-// one with no role keeps its CLI's defaults.
+// its role's routing on its harness; one with no role keeps its CLI's
+// defaults.
 func (e Env) resumeLaunch(cwd string, departed agent) (core.Launch, error) {
 	if departed.Launched || departed.Model != "" || departed.Effort != "" {
 		return core.ParseLaunch(departed.Kind, departed.Model, departed.Effort)

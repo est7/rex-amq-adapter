@@ -15,9 +15,8 @@ import (
 // `rex-amq-adapter epic handback`: the whole text (review queue, PR links,
 // Blocked on me, Decided for you, Changed, Found) goes into
 // sessions/<id>/hand-back.json, the view carries it whole (hand_back), and
-// the session's pulse marks the lead with the hand-back's time and digest,
-// so the watcher wakes the narrator once the report is on disk, never
-// before. A design Epic's lead hands back its drafts with it, byte for byte
+// the Epic's Hub inbox keeps it once (noteHandBackInHub), ringing the
+// Hub's personal agent once the report is on disk, never before. A design Epic's lead hands back its drafts with it, byte for byte
 // (--artifact): they are published read-only under the hand-back's Seq
 // (store.PutArtifacts) before the hand-back is stored.
 
@@ -47,7 +46,7 @@ func (e Env) RecordHandBack(ctx context.Context, loc Location, body string) (sto
 // never changes its digest. The same report with the same artifacts
 // recorded again (the same digest: store.HandBackDigest folded with the
 // artifacts', store.HandBackWithArtifacts) leaves the stored one as it was,
-// time included, so the narrator is not told twice and its Seq stays, and
+// time included, so the Hub is not told twice and its Seq stays, and
 // reports changed false; a different one takes the Seq after the
 // lifecycle's latest, its artifacts published under that Seq, and is
 // stored only once the lifecycle lists it beside the one it replaces. With
@@ -183,7 +182,7 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 		return h, true, nil
 	case latest.Digest == digest && hasPrev && prev.Seq == latest.Seq && prev.Digest == digest:
 		// The same request again: left as it was, time included, so the
-		// narrator is not told twice; a new op id is bound to it all the
+		// Hub is not told twice; a new op id is bound to it all the
 		// same, so that op id with another report is a conflict.
 		h = prev
 		lc.NoteHandBackOp(h.Seq, opHash)

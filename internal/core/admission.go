@@ -10,8 +10,8 @@ import "fmt"
 
 // Reasons an admission refuses (details.reason of a guard_denied refusal).
 const (
-	// ReasonRoleLocked: a personal agent never takes another role, and a
-	// narrator never takes another role either (a one-way lock).
+	// ReasonRoleLocked: a personal agent never takes another role (a one-way
+	// lock).
 	ReasonRoleLocked = "personal_role_locked"
 	// ReasonSessionPure: a Hub session holds personal agents only; work
 	// for other agents opens an Epic.
@@ -67,8 +67,8 @@ func (f SessionFacts) Conflict() bool {
 // new agent) may hold role to in a session with facts f, on its record, its
 // pane label, a role join, or a summon: "" admits it, otherwise the reason
 // it is refused. A consultant is never admitted so (AdmitConsultant is its
-// one way in), and a personal agent, a narrator, and a consultant never
-// take another role.
+// one way in), and a personal agent and a consultant never take another
+// role.
 func AdmitRole(f SessionFacts, from, to string) string {
 	switch {
 	case roleLocked(from) && to != from:

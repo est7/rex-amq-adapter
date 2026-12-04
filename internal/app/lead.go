@@ -8,7 +8,7 @@ import (
 )
 
 // An Epic's lead is the one agent that runs its goal: it hears its grant,
-// takes the narrator's --control mail, reads its session's view and grant,
+// takes the Operator's relayed directives, reads its session's view and grant,
 // records the hand-back, runs the watchdog, and hears departures. Which
 // agent that is, is one fact of the session's policy (store.SessionPolicy):
 // lead_role, written when the Epic opens (epicLead), and lead_handle,
