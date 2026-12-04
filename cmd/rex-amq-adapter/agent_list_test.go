@@ -845,4 +845,42 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 			t.Fatalf("other server's fence changed from %+v to %+v", beforeID.Fence, afterID.Fence)
 		}
 	})
+
+	t.Run("inside Rex session collect does not deliver departure notes to same session ID on another Rex server", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		// whoFixture seeds pi-mate on unix:///test.sock and pi-other-server on
+		// unix:///elsewhere.sock, both in session:1.
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		whoAgent(t, testAgent{
+			Handle: "pi-dead", BlockID: "block:closed", Server: "unix:///test.sock",
+			SessionID: "session:1", AgentPID: gone.Process.Pid,
+		})
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-unadopted")
+
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		if whoRecord(t, "pi-dead").Live() {
+			t.Fatal("agent collect did not park dead local peer pi-dead")
+		}
+		localNotes, err := whoStore().TakeWindowNotes("pi-mate")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(localNotes, func(n string) bool { return strings.Contains(n, "pi-dead") }) {
+			t.Fatalf("local session mate pi-mate did not receive departure note: %v", localNotes)
+		}
+		remoteNotes, err := whoStore().TakeWindowNotes("pi-other-server")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(remoteNotes) != 0 {
+			t.Fatalf("other server's agent pi-other-server wrongly received departure notes: %v", remoteNotes)
+		}
+	})
 }
