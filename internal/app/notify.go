@@ -302,7 +302,7 @@ func notifyBody(n Notify) string {
 	var b strings.Builder
 	if n.own {
 		seq := strings.TrimPrefix(n.ref, "hub:")
-		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it with `rex-amq-adapter hub inbox --since %s --limit 1`; a hand-back is whole in `rex-amq-adapter epic show <session_id> --fields hand_back`.\n", seq, n.summary, previousSeq(seq))
+		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it, a hand-back's report whole, with `rex-amq-adapter hub inbox --since %s --limit 1`.\n", seq, n.summary, previousSeq(seq))
 		return b.String()
 	}
 	b.WriteString("An outside producer signalled an entry for you (notify-personal).\n")

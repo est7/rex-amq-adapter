@@ -235,3 +235,29 @@ func TestAHubEntryRingsOnlyItsOwnServersHub(t *testing.T) {
 		t.Fatalf("the hand-back of %s rang its own Hub %d time(s) and the other server's %d", key.SessionID, own, other)
 	}
 }
+
+// Each hand-back's Hub entry keeps that report whole: one replaced by a
+// later report before anyone read the inbox still reads as written.
+func TestAReplacedHandBackStaysReadableInTheHub(t *testing.T) {
+	e, key, hub := attentionWorld(t)
+	ctx := context.Background()
+	reports := []string{"first report\nPR #9\n", "second report\nPR #9 merged\n"}
+	for _, r := range reports {
+		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x, err := e.Store.HubInbox(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies []string
+	for _, r := range x {
+		if r.Kind == store.InboxHandBack && r.Epic == key.SessionID {
+			bodies = append(bodies, r.Body)
+		}
+	}
+	if len(bodies) != 2 || bodies[0] != reports[0] || bodies[1] != reports[1] {
+		t.Fatalf("hand-back entries %q, want %q", bodies, reports)
+	}
+}

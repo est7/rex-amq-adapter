@@ -164,7 +164,7 @@ func TestHandBackIsKeptInTheHubInbox(t *testing.T) {
 	}
 	got := inbox()
 	if len(got) != 1 || got[0].Kind != store.InboxHandBack || got[0].Epic != key.SessionID || got[0].HandBackSeq != 1 || got[0].Digest != first.Digest ||
-		got[0].By != "codex-01" || got[0].Body != "" || got[0].HubKey != hub || got[0].DedupeKey != "handback:"+key.SessionID+"#1" {
+		got[0].By != "codex-01" || got[0].Body != "## Review queue\nPR #9\n" || got[0].HubKey != hub || got[0].DedupeKey != "handback:"+key.SessionID+"#1" {
 		t.Fatalf("inbox after the retry: %+v", got)
 	}
 	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil || len(inbox()) != 1 {

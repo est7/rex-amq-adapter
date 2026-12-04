@@ -288,7 +288,7 @@ type EpicOpRecord struct {
 	// the launch identity that ties the session to the op when no record
 	// of the open names it.
 	LeadHandle core.Handle `json:"lead_handle,omitempty"`
-	State     string `json:"state"`
+	State      string      `json:"state"`
 	// PriorSessions is every Rex session there was just before an open
 	// asked for its own (EpicCreating): a retry that finds the op without
 	// its session tells the one this op created from those.

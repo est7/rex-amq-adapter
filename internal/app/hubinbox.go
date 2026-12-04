@@ -71,13 +71,15 @@ func (e Env) noteHandBackInHub(ctx context.Context, session string) (kept *store
 	if i < 0 {
 		return nil, nil
 	}
-	return e.noteHandBackRefInHub(ctx, session, lc.Hub, lc.HandBacks[i])
+	return e.noteHandBackRefInHub(ctx, session, lc.Hub, lc.HandBacks[i], stored.Body)
 }
 
 // noteHandBackRefInHub idempotently appends ref to session's Hub inbox (using
-// hub when already loaded from lifecycle, else resolving from links), and
-// returns the entry; nil with no Hub. The caller holds LockEpicLifecycle.
-func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.HubKey, ref store.HandBackRef) (*store.HubInboxEntry, error) {
+// hub when already loaded from lifecycle, else resolving from links), with
+// body, the report's text: the entry keeps it whole after a later hand-back
+// replaces the Epic's stored one. It returns the entry; nil with no Hub. The
+// caller holds LockEpicLifecycle.
+func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.HubKey, ref store.HandBackRef, body string) (*store.HubInboxEntry, error) {
 	if hub == "" {
 		// hub is the lifecycle's, as the caller read it: only a link is left.
 		var err error
@@ -89,7 +91,7 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 		return nil, nil
 	}
 	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
-		Epic: session, HubKey: hub, Kind: store.InboxHandBack, HandBackSeq: ref.Seq, Digest: ref.Digest, By: ref.By, At: ref.At,
+		Epic: session, HubKey: hub, Kind: store.InboxHandBack, HandBackSeq: ref.Seq, Digest: ref.Digest, Body: body, By: ref.By, At: ref.At,
 		DedupeKey: "handback:" + session + "#" + strconv.Itoa(ref.Seq),
 	}, e.Now())
 	if err != nil {
