@@ -507,11 +507,13 @@ OpenAdoptWriteOp(op) ==
     /\ openOpState[op] = "creating"
     /\ openOpSess[op] = NONE
     \* Only evidence of this open binds (adoptCreated): the session its own
-    \* policy or lifecycle names, else one in which its lead holds its lease
-    \* with this launch's identity (the digest of the reservation token the
-    \* op recorded, which a later launch reusing the handle does not carry),
-    \* which only a session the op created can hold (createdByOp stands for
-    \* it). The label alone binds nothing.
+    \* policy or lifecycle names, else the one its lead of this
+    \* launch was first adopted in: the identity carries the digest of the
+    \* reservation token the op recorded (a later launch reusing the handle
+    \* carries another) and the session that adoption ran in (LaunchedIn,
+    \* which a resume elsewhere does not move), and only a session the op
+    \* created holds that first adoption (createdByOp stands for it). The
+    \* label alone binds nothing.
     /\ LET fresh == AdoptFresh(op)
            rec == RecordedSessionForOpen(op)
            owned == IF rec # {} THEN rec \cap fresh ELSE fresh \cap createdByOp[op]

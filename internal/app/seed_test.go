@@ -38,6 +38,7 @@ type seed struct {
 	SummonedFor    string
 	Unattended     bool
 	Launch         string
+	LaunchedIn     store.Place // defaults to the seed's place when Launch is set
 	DepartedAt     *time.Time
 	DepartReason   string
 	// Adopting: the adoption that leased it has not finished. Departing: its
@@ -55,6 +56,12 @@ func (s seed) identity() store.Identity {
 		Launched: s.Launched, Model: s.Model, Effort: s.Effort,
 		Unattended: s.Unattended, Launch: s.Launch, Cwd: s.Cwd, FirstAdoptedAt: s.FirstAdoptedAt,
 		Fence: store.Fence{Server: s.Server, SessionID: s.SessionID, Generation: s.Generation, PlacedAt: s.PlacedAt},
+	}
+	if s.Launch != "" {
+		id.LaunchedIn = s.LaunchedIn
+		if id.LaunchedIn.SessionID == "" {
+			id.LaunchedIn = store.Place{Server: s.Server, SessionID: s.SessionID, WindowID: s.WindowID, BlockID: s.BlockID}
+		}
 	}
 	return id.WithSession(s.AgentSessionID)
 }
