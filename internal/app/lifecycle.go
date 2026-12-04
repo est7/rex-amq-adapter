@@ -339,7 +339,7 @@ func (e Env) leaveSession(ctx context.Context, rec agent) {
 	}
 	note := core.LeftNotice(peerOf(rec))
 	for _, r := range recs {
-		if r.Live() && r.Handle != rec.Handle && together(r, rec) && core.RoleCaps(r.Role).Announced {
+		if r.Live() && r.Handle != rec.Handle && r.Server == rec.Server && together(r, rec) && core.RoleCaps(r.Role).Announced {
 			if err := e.noteWindow(ctx, r.Handle, note); err != nil {
 				fmt.Fprintf(Diagnostics, "tell %s that %s left: %v\n", r.Handle, rec.Handle, err)
 			}

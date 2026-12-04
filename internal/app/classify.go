@@ -57,6 +57,15 @@ func Classify(err error) *fault.Error {
 		return fault.Wrap(err, fault.NotFound).With("kind", "block")
 	case errors.Is(err, amq.ErrNoBinary):
 		return fault.Wrap(err, fault.AMQUnavailable)
+	case errors.As(err, new(*StaleLeaseError)):
+		var stale *StaleLeaseError
+		_ = errors.As(err, &stale)
+		f := fault.Wrap(err, fault.NoIdentity).With("reason", "stale_lease").
+			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `rex-amq-adapter agent collect` in the lease's recorded Rex session or outside Rex")
+		if stale.RexSession != "" {
+			f.With("lease_session", stale.RexSession)
+		}
+		return f
 	case strings.Contains(msg, "no AMQ identity"):
 		return fault.Wrap(err, fault.NoIdentity)
 	case errors.Is(err, ErrRefused):

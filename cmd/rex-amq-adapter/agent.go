@@ -370,18 +370,21 @@ func agentRetire(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 }
 
 // agentCollect reconciles records with Rex now and brings back the dead
-// wakers of live agents: those of the caller's session from inside Rex
-// (what listing agents used to do on the side), every record from outside,
-// which also sweeps the amq roster of handles never to be resumed.
-// A record that fails does not stop the rest; it is reported.
+// wakers of live agents: those of REX_BLOCK's session from inside Rex (without
+// requiring a valid adopted AMQ identity, so a stale or duplicate session
+// lease never deadlocks the command invoked to reap it), or every record from
+// outside Rex, which also sweeps the amq roster of handles never to be resumed
+// and cleans bounded history. A record that fails does not stop the rest; it
+// is reported.
 func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	ctx, cancel := within(c, 30*time.Second)
 	defer cancel()
-	env, loc, err := caller(c)
-	if errors.Is(err, app.ErrNotInRex) {
-		if env, err = app.NewEnv(c.Getenv("REX_SERVER")); err != nil {
-			return cli.Result{}, err
-		}
+	env, err := app.NewEnv(c.Getenv("REX_SERVER"))
+	if err != nil {
+		return cli.Result{}, err
+	}
+	block := c.Getenv("REX_BLOCK")
+	if block == "" {
 		if in.DryRun() {
 			return cli.Result{Data: map[string]any{"dry_run": true, "scope": "all"}}, nil
 		}
@@ -404,10 +407,7 @@ func agentCollect(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		return res, nil
 	}
-	if err != nil {
-		return cli.Result{}, err
-	}
-	s, err := env.FindSession(ctx, loc.Block)
+	s, err := env.FindSession(ctx, block)
 	if err != nil {
 		return cli.Result{}, err
 	}

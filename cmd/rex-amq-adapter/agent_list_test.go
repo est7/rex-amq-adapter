@@ -629,3 +629,258 @@ func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
 		}
 	}
 }
+
+// agent collect inside Rex resolves the target session directly from REX_BLOCK
+// without calling caller(c), so a stale, duplicate, or unadopted harness
+// session lease never deadlocks the command invoked to reap it; outside Rex
+// (REX_BLOCK unset), it still runs scope "all" even when a harness session env
+// var is present.
+func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
+	t.Run("inside Rex with stale lease on caller conversation reaps without deadlocking", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := putAgent(whoStore(), testAgent{
+			Handle: "agy-stale", Kind: core.Agy, Role: core.PersonalRole, Server: "unix:///test.sock", WindowID: "window:1", BlockID: "block:closed",
+			SessionID: "session:1", AgentPID: gone.Process.Pid, AgentSessionID: "conv-stale",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-stale")
+
+		// Control: caller-based command (agent env) fails with stale_lease.
+		envCode, envRes := machine(t, "agent", "env")
+		if envCode != 3 || envRes.Error == nil || envRes.Error.Code != "no_identity" || envRes.Error.Details["reason"] != "stale_lease" || envRes.Error.Details["lease_session"] != "session:1" || envRes.Error.NextAction != nil {
+			t.Fatalf("control agent env = code %d err %+v, want exit 3 no_identity stale_lease with lease_session=session:1 and nil next_action", envCode, envRes.Error)
+		}
+		if strings.Contains(envRes.Error.Message, "is live as") {
+			t.Fatalf("control agent env falsely claims live: %q", envRes.Error.Message)
+		}
+
+		// Control: Operator-gated command (epic list) fails closed with stale_lease (not "is live as").
+		opCode, opRes := machine(t, "epic", "list")
+		if opCode != 6 || opRes.Error == nil || opRes.Error.Code != "guard_denied" || opRes.Error.Details["reason"] != "operator_only" || opRes.Error.Details["stale_lease"] != true || opRes.Error.Details["lease_session"] != "session:1" || opRes.Error.NextAction != nil {
+			t.Fatalf("control epic list = code %d err %+v, want exit 6 guard_denied operator_only stale_lease with lease_session=session:1 and nil next_action", opCode, opRes.Error)
+		}
+		if strings.Contains(opRes.Error.Message, "is live as") {
+			t.Fatalf("control epic list falsely claims live: %q", opRes.Error.Message)
+		}
+
+		// agent collect resolves session:1 from REX_BLOCK and reaps agy-stale.
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect under stale lease: code=%d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		var data struct {
+			Scope     string `json:"scope"`
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(env.Data, &data); err != nil || data.Scope != "session" || data.SessionID != "session:1" {
+			t.Fatalf("collect data = %s (err=%v), want scope=session session_id=session:1", env.Data, err)
+		}
+		if whoRecord(t, "agy-stale").Live() {
+			t.Fatal("agent collect did not reap the stale lease")
+		}
+	})
+
+	t.Run("inside Rex with live duplicate session lease collects session without touching live incumbent", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		inc := exec.Command("/bin/sleep", "30")
+		if err := inc.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inc.Process.Kill(); _ = inc.Wait() })
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		whoAgent(t, testAgent{
+			Handle: "pi-other", WindowID: "window:2", BlockID: "block:other",
+			SessionID: "session:1", AgentPID: inc.Process.Pid, AgentSessionID: "conv-live-dup",
+		})
+		whoAgent(t, testAgent{
+			Handle: "pi-dead", BlockID: "block:closed",
+			SessionID: "session:1", AgentPID: gone.Process.Pid,
+		})
+		t.Setenv("PI_SESSION_ID", "conv-live-dup")
+
+		// Control: caller-based command (agent env) refuses live duplicate.
+		envCode, envRes := machine(t, "agent", "env")
+		if envCode != 3 || envRes.Error == nil || !strings.Contains(envRes.Error.Message, "is live as pi-other") {
+			t.Fatalf("control agent env = code %d err %+v, want live duplicate refusal", envCode, envRes.Error)
+		}
+
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect under live duplicate: code=%d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		if whoRecord(t, "pi-dead").Live() {
+			t.Fatal("agent collect did not reap dead peer pi-dead")
+		}
+		if !whoRecord(t, "pi-other").Live() {
+			t.Fatal("agent collect wrongly parked live incumbent pi-other")
+		}
+	})
+
+	t.Run("inside Rex with unadopted harness conversation still resolves session via REX_BLOCK", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-unadopted")
+
+		code, env := machine(t, "agent", "collect", "--dry-run")
+		if code != 0 {
+			t.Fatalf("agent collect --dry-run with unadopted session: code=%d err=%+v", code, env.Error)
+		}
+		var data struct {
+			DryRun    bool   `json:"dry_run"`
+			Scope     string `json:"scope"`
+			SessionID string `json:"session_id"`
+		}
+		if err := json.Unmarshal(env.Data, &data); err != nil || !data.DryRun || data.Scope != "session" || data.SessionID != "session:1" {
+			t.Fatalf("dry-run data = %s (err=%v)", env.Data, err)
+		}
+	})
+
+	t.Run("outside Rex with harness session env var still runs scope all", func(t *testing.T) {
+		whoFixture(t)
+		t.Setenv("REX_BLOCK", "")
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-outside-rex")
+
+		code, env := machine(t, "agent", "collect", "--dry-run")
+		if code != 0 {
+			t.Fatalf("agent collect --dry-run outside Rex: code=%d err=%+v", code, env.Error)
+		}
+		var data struct {
+			DryRun bool   `json:"dry_run"`
+			Scope  string `json:"scope"`
+		}
+		if err := json.Unmarshal(env.Data, &data); err != nil || !data.DryRun || data.Scope != "all" {
+			t.Fatalf("outside Rex dry-run data = %s (err=%v), want scope=all", env.Data, err)
+		}
+	})
+
+	t.Run("closed REX_BLOCK fails instead of escalating to scope all", func(t *testing.T) {
+		whoFixture(t)
+		t.Setenv("REX_BLOCK", "block:closed")
+
+		code, env := machine(t, "agent", "collect", "--dry-run")
+		if code != 4 || env.Error == nil || env.Error.Code != "not_found" {
+			t.Fatalf("closed REX_BLOCK collect = code %d err %+v, want exit 4 not_found", code, env.Error)
+		}
+	})
+
+	t.Run("stale lease in another Rex session does not advertise bare agent collect as next_action", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := putAgent(whoStore(), testAgent{
+			Handle: "agy-elsewhere", Kind: core.Agy, Role: core.PersonalRole, Server: "unix:///test.sock", WindowID: "window:9", BlockID: "block:closed",
+			SessionID: "session:2", AgentPID: gone.Process.Pid, AgentSessionID: "conv-other-session",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-other-session")
+
+		envCode, envRes := machine(t, "agent", "env")
+		if envCode != 3 || envRes.Error == nil || envRes.Error.Code != "no_identity" || envRes.Error.Details["reason"] != "stale_lease" || envRes.Error.Details["lease_session"] != "session:2" || envRes.Error.NextAction != nil {
+			t.Fatalf("cross-session agent env = code %d err %+v, want exit 3 no_identity stale_lease with lease_session=session:2 and nil next_action", envCode, envRes.Error)
+		}
+		if !strings.Contains(envRes.Error.Message, "session:2") || !strings.Contains(envRes.Error.Hint, "recorded Rex session") {
+			t.Fatalf("cross-session agent env message/hint missing session scoping guidance: msg=%q hint=%q", envRes.Error.Message, envRes.Error.Hint)
+		}
+
+		opCode, opRes := machine(t, "epic", "list")
+		if opCode != 6 || opRes.Error == nil || opRes.Error.Code != "guard_denied" || opRes.Error.Details["reason"] != "operator_only" || opRes.Error.Details["stale_lease"] != true || opRes.Error.Details["lease_session"] != "session:2" || opRes.Error.NextAction != nil {
+			t.Fatalf("cross-session epic list = code %d err %+v, want exit 6 guard_denied stale_lease with lease_session=session:2 and nil next_action", opCode, opRes.Error)
+		}
+		if !strings.Contains(opRes.Error.Message, "session:2") || !strings.Contains(opRes.Error.Hint, "recorded Rex session") {
+			t.Fatalf("cross-session epic list message/hint missing session scoping guidance: msg=%q hint=%q", opRes.Error.Message, opRes.Error.Hint)
+		}
+
+		// Bare agent collect inside session:1 stays scoped to session:1 and leaves session:2 untouched.
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect in session:1 = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		if !whoRecord(t, "agy-elsewhere").Live() {
+			t.Fatal("session:1 agent collect wrongly reaped a lease belonging to session:2")
+		}
+	})
+
+	t.Run("inside Rex session collect does not rewrite a colliding block ID on another Rex server", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		// Seed a live agent on another Rex server sharing BlockID "block:mate"
+		// with test.sock's session:1 layout, placed in a distinct session/window.
+		whoAgent(t, testAgent{
+			Handle: "pi-other-server", BlockID: "block:mate", Server: "unix:///elsewhere.sock",
+			SessionID: "session:2", WindowID: "window:9", AgentPID: os.Getpid(),
+		})
+		beforeID, ok, err := whoStore().IdentityOf("pi-other-server")
+		if err != nil || !ok {
+			t.Fatalf("seed identity: ok=%v err=%v", ok, err)
+		}
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-unadopted")
+
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		got := whoRecord(t, "pi-other-server")
+		if !got.Live() || got.Server != "unix:///elsewhere.sock" || got.SessionID != "session:2" || got.WindowID != "window:9" {
+			t.Fatalf("other server's colliding block was rewritten by test.sock collect: %+v", got)
+		}
+		afterID, ok, err := whoStore().IdentityOf("pi-other-server")
+		if err != nil || !ok {
+			t.Fatalf("after identity: ok=%v err=%v", ok, err)
+		}
+		if afterID.Fence != beforeID.Fence {
+			t.Fatalf("other server's fence changed from %+v to %+v", beforeID.Fence, afterID.Fence)
+		}
+	})
+
+	t.Run("inside Rex session collect does not deliver departure notes to same session ID on another Rex server", func(t *testing.T) {
+		whoFixture(t)
+		whoWorkingAmq(t)
+		// whoFixture seeds pi-mate on unix:///test.sock and pi-other-server on
+		// unix:///elsewhere.sock, both in session:1.
+		gone := exec.Command("/usr/bin/true")
+		if err := gone.Run(); err != nil {
+			t.Fatal(err)
+		}
+		whoAgent(t, testAgent{
+			Handle: "pi-dead", BlockID: "block:closed", Server: "unix:///test.sock",
+			SessionID: "session:1", AgentPID: gone.Process.Pid,
+		})
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-unadopted")
+
+		code, env := machine(t, "agent", "collect")
+		if code != 0 || len(env.Warnings) != 0 {
+			t.Fatalf("agent collect = code %d warnings=%v err=%+v", code, env.Warnings, env.Error)
+		}
+		if whoRecord(t, "pi-dead").Live() {
+			t.Fatal("agent collect did not park dead local peer pi-dead")
+		}
+		localNotes, err := whoStore().TakeWindowNotes("pi-mate")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(localNotes, func(n string) bool { return strings.Contains(n, "pi-dead") }) {
+			t.Fatalf("local session mate pi-mate did not receive departure note: %v", localNotes)
+		}
+		remoteNotes, err := whoStore().TakeWindowNotes("pi-other-server")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(remoteNotes) != 0 {
+			t.Fatalf("other server's agent pi-other-server wrongly received departure notes: %v", remoteNotes)
+		}
+	})
+}

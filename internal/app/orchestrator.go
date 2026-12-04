@@ -50,7 +50,7 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) error {
 	}
 	var others []core.Peer
 	for _, r := range recs {
-		if r.Live() && together(r, rec) {
+		if r.Live() && r.Server == rec.Server && together(r, rec) {
 			p := peerOf(r)
 			p.Lead = rule.holds(r)
 			others = append(others, p)

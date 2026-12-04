@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -213,7 +214,20 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 	if slices.ContainsFunc(ancestors, func(p proc) bool { return p.PID == rec.pid() }) && sameStart(rec.lease.Incarnation) {
 		return nil
 	}
-	return operatorRefused(GuardOperatorOnly, "%v", duplicateOf(session, rec))
+	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
+		stale := staleLeaseOf(session, rec, reason)
+		f := operatorRefused(GuardOperatorOnly, "%v", stale).
+			WithCause(errors.Join(ErrRefused, stale)).
+			With("stale_lease", true).
+			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `rex-amq-adapter agent collect` in the lease's recorded Rex session or outside Rex")
+		if stale.RexSession != "" {
+			f.With("lease_session", stale.RexSession)
+		}
+		return f
+	}
+	dup := duplicateOf(session, rec)
+	return operatorRefused(GuardOperatorOnly, "%v", dup).
+		WithCause(errors.Join(ErrRefused, dup))
 }
 
 // operatorOf is r as an Operator, or the guard_denied refusal of the rule
@@ -382,7 +396,7 @@ func OperatorGate(getenv func(string) string, self bool) error {
 	return e.OperatorGate(getenv, self)
 }
 
-func operatorRefused(reason, format string, a ...any) error {
+func operatorRefused(reason, format string, a ...any) *fault.Error {
 	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
 		WithCause(ErrRefused).With("reason", reason).
 		WithHint("an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead or narrator instead")
