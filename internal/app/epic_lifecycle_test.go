@@ -527,6 +527,35 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	}
 }
 
+// An unrecorded `epic --op-id` whose lead was launched in a session since
+// renamed starts no second Epic on retry: its lead's launch receipt proves
+// the op made a session, so with none of its label left it refuses.
+func TestOpenEpicOpIDStartsNothingWhenItsSessionWasRenamed(t *testing.T) {
+	e, term, loc, goal := openEpicWorld(t)
+	req := EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal, OpID: "me:board:epic-13#open"}
+	repair := breakOpRecord(t, e, term, req.OpID)
+	if _, err := openWithin(e, loc, req, time.Second); err == nil {
+		t.Fatal("the record did not fail")
+	}
+	repair()
+	for _, f := range []string{"policy.json", "lifecycle.json"} {
+		if err := os.Remove(filepath.Join(e.Paths.SessionDir("session:epic-1"), f)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	op, _, _ := e.Store.EpicOp(store.EpicOpOpen, req.OpID)
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
+	term.mu.Lock()
+	if term.sessionLabels == nil {
+		term.sessionLabels = map[string]string{}
+	}
+	term.sessionLabels["session:epic-1"] = "renamed by hand"
+	term.mu.Unlock()
+	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "was launched in session:epic-1") || len(term.sessions_) != 1 {
+		t.Fatalf("a retry whose session was renamed: %v; sessions %d", err, len(term.sessions_))
+	}
+}
+
 // An `epic --op-id` whose op record failed after its session was created,
 // and whose session is closed since, is bound to that session on retry,
 // which its policy names, never to a later session of the same label with
