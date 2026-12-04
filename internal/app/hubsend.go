@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -102,18 +103,10 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 	if err != nil {
 		return res, err
 	}
-	lead, err := e.liveLead(link.Epic)
-	if err != nil {
-		return res, err
-	}
-	res.Lead = lead.Handle
 	if parent != nil && parent.Thread != "" {
 		res.Thread = parent.Thread
 	}
-	if r.DryRun {
-		return res, nil
-	}
-	if r.OpID != "" {
+	if r.OpID != "" && !r.DryRun {
 		// Serialise lookup, append, delivery check, and AMQ relay per
 		// (Hub, opID) while keeping inbox.lock strictly a leaf lock off AMQ.
 		unlockOp, err := e.Store.LockHubInboxOp(ctx, scope.hubDir, "operator", r.OpID)
@@ -121,6 +114,28 @@ func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSe
 			return res, err
 		}
 		defer unlockOp()
+		// A relay this op id already delivered replays with no live lead
+		// needed: one that has left since got the message.
+		x, d, ok, err := e.settledRelay(scope.hubDir, "operator:"+r.OpID)
+		if err != nil {
+			return res, err
+		}
+		if ok {
+			if x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo {
+				return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
+			}
+			res.Seq, res.Replayed, res.Control, res.MsgID, res.Thread = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), d.MsgID, cmp.Or(d.Thread, x.Thread, res.Thread)
+			res.Lead = d.RoutedTo
+			return res, nil
+		}
+	}
+	lead, err := e.liveLead(link.Epic)
+	if err != nil {
+		return res, err
+	}
+	res.Lead = lead.Handle
+	if r.DryRun {
+		return res, nil
 	}
 	name := r.OpID
 	if name == "" {
@@ -345,4 +360,22 @@ func summaryLine(body string) string {
 		line = string(r[:60]) + "…"
 	}
 	return line
+}
+
+// settledRelay is the Hub inbox entry kept under key and its delivery,
+// when that delivery is recorded delivered; ok is false otherwise.
+func (e Env) settledRelay(hubDir, key string) (x store.HubInboxEntry, d store.HubInboxDelivery, ok bool, err error) {
+	all, err := e.hubInbox(hubDir)
+	if err != nil {
+		return x, d, false, err
+	}
+	i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.DedupeKey == key })
+	if i < 0 || all[i].Delivery == "" {
+		return x, d, false, nil
+	}
+	d, has, err := e.Store.HubInboxDelivery(hubDir, all[i].Delivery)
+	if err != nil || !has || d.State != store.DeliveryDelivered || d.MsgID == "" {
+		return x, d, false, nil
+	}
+	return all[i], d, true, nil
 }

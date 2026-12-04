@@ -499,7 +499,7 @@ func commands() []*cli.Command {
 				num("since", "0", 0, 1000000000, "only entries after this seq (a page's next_since)"),
 				f("wait", cli.KindDuration, "wait up to this long for an entry after --since"),
 				f("epic", cli.KindSessionID, "only this Epic's entries: an Epic of the Hub"),
-				enum("kind", []string{"handback", "attention", "operator"}, "only entries of this kind"),
+				enum("kind", []string{"handback", "attention", "operator", "narrator", "reply"}, "only entries of this kind (narrator and reply: rows an older adapter kept)"),
 				num("limit", "100", 1, 1000, "at most this many entries")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:   "{hub, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, by, dedupe_key}], next_since, truncated}",

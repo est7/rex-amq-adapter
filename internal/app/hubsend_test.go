@@ -145,6 +145,52 @@ func TestOperatorReplyAnswersAnInboxEntry(t *testing.T) {
 	}
 }
 
+// A reply to an entry on a thread with a message of its own, as the
+// narrator rows an older adapter kept, stays on that thread and names the
+// message it answers.
+func TestOperatorReplyKeepsTheThreadAndParentOfItsEntry(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	q, _, err := e.Store.AppendHubInbox(ctx, hub, store.HubInboxEntry{Epic: "session:e", HubKey: core.NewHubKey(fakeServer, hub), Kind: "narrator",
+		MsgID: "2026-12-04T10-00-00.000Z_pid1_parent01", Thread: "p2p/agy-05__claude-02", Body: "PR #3 is green: merge it?", By: "agy-05", DedupeKey: "narrator:old-1"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SendToLead(ctx, userEnv, HubSendRequest{Hub: hub, ReplyTo: q.Seq, Body: "yes, merge it"})
+	if err != nil || res.InReplyTo != q.Seq || res.Thread != q.Thread {
+		t.Fatalf("reply: %+v %v", res, err)
+	}
+	hdr, err := amq.ReadHeader(e.Paths.Root(), "agy-05", amq.BoxUnread, res.MsgID)
+	if err != nil || hdr.Thread != q.Thread {
+		t.Errorf("the relay is not on its entry's thread %s: %+v %v", q.Thread, hdr, err)
+	}
+	if b, err := readMessage(e, "agy-05", res.MsgID); err != nil || !strings.Contains(b, q.MsgID) {
+		t.Errorf("the relay does not name the message it answers (%s): %s %v", q.MsgID, b, err)
+	}
+}
+
+// A reply delivered under an op id replays after the lead leaves: the
+// message reached it, and the retry reports that, mailing nothing.
+func TestADeliveredReplyReplaysAfterTheLeadLeaves(t *testing.T) {
+	e, hub := relayWorld(t)
+	ctx := context.Background()
+	req := HubSendRequest{Hub: hub, Session: "session:e", Body: "merge PR #3", OpID: "reply-gone-1"}
+	first, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || first.MsgID == "" {
+		t.Fatalf("send: %+v %v", first, err)
+	}
+	leave(t, e, "agy-05")
+	again, err := e.SendToLead(ctx, userEnv, req)
+	if err != nil || !again.Replayed || again.MsgID != first.MsgID || again.Seq != first.Seq || again.Lead != "agy-05" {
+		t.Fatalf("the replay with its lead gone: %+v %v", again, err)
+	}
+	other := req
+	other.Body = "something else"
+	if _, err := e.SendToLead(ctx, userEnv, other); !isCode(err, fault.Conflict) {
+		t.Errorf("the op id with another message, its lead gone: %v", err)
+	}
+}
+
 // readMessage is message id in h's mailbox, whole.
 func readMessage(e Env, h, id string) (string, error) {
 	for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained} {

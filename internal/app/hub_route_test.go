@@ -286,6 +286,34 @@ func TestConsultantRefusedFollowUpAndNewsWithin(t *testing.T) {
 	}
 }
 
+// A reminder rides a message to one recipient: an agent's reply, with
+// --follow-up, to a multicast it sent is a usage error (exit 2), as is its
+// preview.
+func TestAReplyToOwnMulticastWithAReminderIsRejected(t *testing.T) {
+	e := routeWorld(t)
+	ctx := context.Background()
+	multiSent, err := managedSend(t, e, "block:claude-01", "send", "--to", "claude-02,claude-03", "--thread", "t/peers", "--subject", "s", "--body", "b")
+	if err != nil {
+		t.Fatalf("peer multicast send: %v", err)
+	}
+	multiID := multiSent["id"].(string)
+	var out, errb bytes.Buffer
+	if code, err := e.ManagedMail(ctx, Location{Block: "block:claude-01"}, "reply",
+		[]string{"--id", multiID, "--body", "follow up", "--follow-up", "15m"}, nil, &out, &errb); code != 2 || !errors.Is(err, ErrUsage) {
+		t.Fatalf("reply to own multicast with --follow-up: code=%d err=%v, want 2 ErrUsage", code, err)
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-01"}, PostPreviewOptions{
+		ReplyTo: multiID, HasReminder: true,
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview reply to own multicast with reminder: err=%v, want ErrUsage", err)
+	}
+	if _, err := e.PreviewPostWithOptions(Location{Block: "block:claude-01"}, PostPreviewOptions{
+		To: []core.Handle{"claude-02", "claude-03"}, HasReminder: true,
+	}); !errors.Is(err, ErrUsage) {
+		t.Fatalf("preview multicast with reminder: err=%v, want ErrUsage", err)
+	}
+}
+
 // pausingPostQueue runs the real Queue.Post, signals posted, and blocks before
 // returning until release is closed — exercising a native AMQ reminder notice
 // promoted and drained while Env.post is still in flight.
