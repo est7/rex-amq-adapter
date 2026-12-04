@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -340,4 +341,102 @@ func TestTheLeadsDirStaysInsideItsSlot(t *testing.T) {
 func hasReason(err error, reason string) bool {
 	_, r := guardReason(err)
 	return r == reason
+}
+
+// A git-slot that made the op's branch and then failed after it (a
+// post-assign hook) leaves the slot the op's: once the hook is fixed, the
+// op's retry takes it back; another op's claim on the branch name never.
+func TestAnOpKeepsTheSlotAFailedHookLeftIt(t *testing.T) {
+	e, _, _, goal, slots := worktreeWorld(t)
+	repo := physical(t, filepath.Dir(goal))
+	ctx := context.Background()
+	branch, _ := epicBranch("x", "op-h")
+	allocated := filepath.Join(slots.root, "slot-07")
+	slots.err = &SlotError{Code: "hook_failed", Message: "post-assign exited 42", Allocated: &Slot{Path: allocated, Branch: branch, CreatedBranch: true}}
+	if _, _, err := e.openWorktree(ctx, "x", "", repo, "op-h"); !hasReason(err, "worktree_hook_failed") {
+		t.Fatalf("the failed hook: %v", err)
+	}
+	if c, _, _ := e.Store.EpicSlotClaim("op-h"); !c.Owned || c.Path != allocated {
+		t.Fatalf("the claim after the failed hook: %+v", c)
+	}
+	slots.err = nil
+	if err := os.MkdirAll(allocated, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	slots.slots = map[string]string{branch: allocated}
+	wt, _, err := e.openWorktree(ctx, "x", "", repo, "op-h")
+	if err != nil || wt == nil || wt.Dir != allocated {
+		t.Fatalf("the retry once the hook is fixed: %+v %v", wt, err)
+	}
+}
+
+// The real git-slot's envelope for a post-assign hook that fails names the
+// slot it made the branch in, and the same branch from the same commit is
+// that slot once the hook passes.
+func TestGitSlotNamesTheSlotAFailedHookLeft(t *testing.T) {
+	bin, err := exec.LookPath("git-slot")
+	if err != nil {
+		t.Skip("git-slot is not on PATH")
+	}
+	repo := filepath.Join(physical(t, t.TempDir()), "app")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitCommitted(t, repo)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	state := t.TempDir()
+	t.Setenv("GIT_SLOT_STATE_DIR", state)
+	cfg := filepath.Join(state, "config.toml")
+	if err := os.WriteFile(cfg, []byte("post-assign = \"exit 42\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(string(out))
+	g := GitSlot{Bin: bin}
+	_, err = g.Assign(context.Background(), repo, "epic/x-00aa", base)
+	var se *SlotError
+	if !errors.As(err, &se) || se.Code != "hook_failed" || se.Allocated == nil || se.Allocated.Branch != "epic/x-00aa" || se.Allocated.Path == "" {
+		t.Fatalf("a failed post-assign hook: %#v %v", se, err)
+	}
+	if err := os.WriteFile(cfg, []byte("post-assign = \"true\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := g.Assign(context.Background(), repo, "epic/x-00aa", base)
+	if err != nil || again.Path != se.Allocated.Path || again.CreatedBranch {
+		t.Fatalf("the same branch once the hook passes: %+v %v", again, err)
+	}
+}
+
+// Any git-slot failure whose envelope says it changed something and names
+// the branch it made, with its path, gives the slot (submodules_incomplete
+// as well as hook_failed); one that changed nothing, or names another
+// branch, gives none.
+func TestGitSlotKeepsAnAllocationFromAnyChangedFailure(t *testing.T) {
+	dir := t.TempDir()
+	stub := func(envelope string) GitSlot {
+		bin := filepath.Join(dir, "git-slot")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat <<'JSON'\n"+envelope+"\nJSON\nexit 7\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return GitSlot{Bin: bin}
+	}
+	for _, c := range []struct {
+		name, envelope string
+		allocated      bool
+	}{
+		{"submodules_incomplete", `{"ok":false,"v":1,"error":{"code":"submodules_incomplete","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":true}}`, true},
+		{"changed nothing", `{"ok":false,"v":1,"error":{"code":"submodules_incomplete","message":"m"},"changed":false,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":true}}`, false},
+		{"another branch", `{"ok":false,"v":1,"error":{"code":"hook_failed","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/y-01","created_branch":true}}`, false},
+		{"a branch it did not make", `{"ok":false,"v":1,"error":{"code":"hook_failed","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":false}}`, false},
+	} {
+		_, err := stub(c.envelope).Assign(context.Background(), dir, "epic/x-01", "HEAD")
+		var se *SlotError
+		if !errors.As(err, &se) || (se.Allocated != nil) != c.allocated || c.allocated && (se.Allocated.Path != "/s/slot-02" || se.Allocated.Branch != "epic/x-01") {
+			t.Errorf("%s: %#v %v", c.name, se, err)
+		}
+	}
 }
