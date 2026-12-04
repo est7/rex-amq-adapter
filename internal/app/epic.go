@@ -59,6 +59,9 @@ type EpicPlan struct {
 	Crew        string    `json:"crew,omitempty"`
 	Hub         string    `json:"hub,omitempty"`
 	LeadHarness core.Kind `json:"lead_harness"`
+	// NoWorktree says why the lead would start in the main checkout; ""
+	// means epic open would ask git-slot for a worktree (worktree.go).
+	NoWorktree string `json:"no_worktree,omitempty"`
 }
 
 // EpicAgent is where one of the Epic's agents was started and how its
@@ -80,7 +83,11 @@ type EpicResult struct {
 	// Narrator is always the zero agent: an Epic starts none. The key stays
 	// because deployed callers decode it (an empty one reads as no narrator).
 	Narrator EpicAgent `json:"narrator"`
-	Linked   bool      `json:"linked"`
+	// Worktree is where the lead started when git-slot gave it a worktree
+	// (worktree.go); otherwise NoWorktree says why it started in Dir.
+	Worktree   *EpicWorktree `json:"worktree,omitempty"`
+	NoWorktree string        `json:"no_worktree,omitempty"`
+	Linked     bool          `json:"linked"`
 	// Hub is the Hub directory the Epic is linked to; NoHub says no Hub
 	// directory is configured, so the Epic of an Operator that is no
 	// personal agent opened unlinked: its hand-backs reach no Hub inbox, and
@@ -349,8 +356,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{}, err
 	}
 	if r.DryRun {
+		_, none := e.worktreePlan(ctx, crewName, physical)
 		return EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
-			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind}}, nil
+			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind, NoWorktree: none}}, nil
 	}
 	o, err := e.newOpener(ctx, op, hubDir)
 	if err != nil {
@@ -414,9 +422,31 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		release = unlock
 		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
 	}
+	// The Epic's own directory passes the trust gate before git-slot is
+	// asked, so a refused open takes no slot; a slot is a linked worktree,
+	// trusted through its main checkout, and is checked again below.
+	if err := e.trustGate().Preflight(ctx, dir, kind); err != nil {
+		if trust.Refusal(err) {
+			return EpicResult{}, fmt.Errorf("%w: %v", ErrRefused, err)
+		}
+		return EpicResult{}, fmt.Errorf("trust preflight: %w", err)
+	}
+	// The lead's worktree, before its trust and its pane: a retry of the op
+	// gets the slot its first run took.
+	wt, noWorktree, err := e.openWorktree(ctx, name, crewName, physical, r.OpID)
+	if err != nil {
+		return EpicResult{OpID: r.OpID}, err
+	}
+	start := dir
+	if wt != nil {
+		start = wt.Dir
+		brief += worktreeBrief(wt, physical)
+	} else {
+		fmt.Fprintf(Diagnostics, "the Epic's lead starts in %s: %s\n", dir, noWorktree)
+	}
 	// The lead's folder trust before the session exists: an Epic either
 	// starts with no dialog in its pane or does not start.
-	if err := e.trustGate().Preflight(ctx, dir, kind); err != nil {
+	if err := e.trustGate().Preflight(ctx, start, kind); err != nil {
 		if trust.Refusal(err) {
 			return EpicResult{}, fmt.Errorf("%w: %v", ErrRefused, err)
 		}
@@ -431,7 +461,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("reserve the %s's handle: %w", lead, err)
 	}
 	panes := []rex.Pane{
-		{Label: lead + core.PaneSeparator + task, Dir: dir, Command: withReservation(leadRes, withUnattendedEnv(withLaunchEnv(leadLaunch, e.withTrust(dir, leadLaunch.Args(kind, startCommand(kind, brief))))))},
+		{Label: lead + core.PaneSeparator + task, Dir: start, Command: withReservation(leadRes, withUnattendedEnv(withLaunchEnv(leadLaunch, e.withTrust(start, leadLaunch.Args(kind, startCommand(kind, brief))))))},
 	}
 	if rec != nil {
 		// Recorded before Rex is asked, with the sessions it has, so a retry
@@ -442,6 +472,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
 		}
 		rec.State, rec.PriorSessions, rec.LeadHandle, rec.LeadLaunch, rec.UpdatedAt = store.EpicCreating, prior, leadHandle, store.LaunchID(leadRes), e.Now().UTC()
+		if wt != nil {
+			rec.WorktreeDir, rec.WorktreeBranch = wt.Dir, wt.Branch
+		}
 		if err := e.Store.PutEpicOp(*rec); err != nil {
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err)
@@ -460,7 +493,8 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("create the Epic's session: %w", err)
 	}
-	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0]}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub()}
+	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0]}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
+		Worktree: wt, NoWorktree: noWorktree}
 	if res.NoHub {
 		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `rex-amq-adapter hub add DIR`, or ~/me links one)\n", session)
 	}

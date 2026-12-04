@@ -226,6 +226,9 @@ func fill[T comparable](dst *T, v T) {
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
 	res := EpicResult{SessionID: op.SessionID, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock}}}
+	if op.WorktreeDir != "" {
+		res.Worktree = &EpicWorktree{Dir: op.WorktreeDir, Branch: op.WorktreeBranch}
+	}
 	lc, ok, err := e.Store.EpicLifecycle(op.SessionID)
 	if err != nil {
 		return res, err
