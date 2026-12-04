@@ -72,6 +72,8 @@ export const step = (action, from, to) => {
       return "reconcile clears adopting under lock";
     case "ProcessDies":
       return "incumbent process exits";
+    case "ServerRestarts":
+      return "Rex server restarts to a new instance";
     case "MoveBlockSession":
       return "block moves to new Rex session";
     case "SnapshotDepart":

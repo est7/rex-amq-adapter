@@ -231,6 +231,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		return Reply{}, err
 	}
 	var identity *core.StartParts
+	var refusalNotice string
 	f := own
 	if ok {
 		f = e.recordFit(kind, rec, in)
@@ -249,13 +250,22 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 			}
 		case !hasMailbox && errors.Is(err, ErrStartedInPane):
 			return Reply{}, nil
-		case !hasMailbox && errors.Is(err, ErrHubRefused):
+		case errors.Is(err, ErrHubRefused):
 			// Refused admission (C25): logged to hooks.log, and told why at
-			// each prompt or Antigravity turn start.
-			if hr, ok := refusedHub(err); ok && refusalSurfaced(hook, in) {
-				return Reply{Notice: hr.Notice}, nil
+			// each prompt or Antigravity turn start. Only the lease's own live
+			// process (f == own) keeps reading its existing mailbox; a new
+			// process with a stale or foreign record has no admitted identity
+			// here and stops before turn/mail handling.
+			hr, okRefusal := refusedHub(err)
+			if !hasMailbox || f != own {
+				if okRefusal && refusalSurfaced(hook, in) {
+					return Reply{Notice: hr.Notice}, nil
+				}
+				return Reply{}, nil
 			}
-			return Reply{}, nil
+			if okRefusal && refusalSurfaced(hook, in) {
+				refusalNotice = hr.Notice
+			}
 		case errors.As(err, new(*DuplicateSessionError)):
 			// A refused process is not the record's agent, whatever the
 			// record's fit: it reads none of its mail. It hears why at each
@@ -300,6 +310,9 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		// An identity notice carries the request already: it counts as asked.
 		if ask := e.askTask(ctx, kind, hook, rec, in.SessionID); identity == nil {
 			r.Notice = joinNotices(r.Notice, ask)
+		}
+		if refusalNotice != "" {
+			r.Notice = joinNotices(refusalNotice, r.Notice)
 		}
 	}
 	// On Stop/Settle, record idle whenever no continuation will be returned,

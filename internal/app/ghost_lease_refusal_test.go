@@ -5,12 +5,15 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 func spawnDeadPID(t *testing.T) int {
@@ -416,4 +419,379 @@ func TestAgyPreInvocationSurfacesRefusalsAndLogsDiagnostics(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("ErrHubRefused surfaced on agy PreInvocation when same pane holds stale lease for same conversation", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		deadOldPersonal := spawnDeadPID(t)
+		liveAgy := sbAgent(t)
+
+		term.mu.Lock()
+		term.windows["block:moved"] = "window:moved"
+		term.sessions["window:moved"] = "session:epic"
+		term.fgs["block:moved"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		if err := e.Store.PutSessionPolicy(epicPolicy("session:epic", fakeServer, "", "claude-01", e.Now())); err != nil {
+			t.Fatal(err)
+		}
+		// Same block still holds the stale lease from session:hub before followMoves ran,
+		// with the old dead process PID -> recordFit returns staleLease (hasMailbox == true).
+		put(t, e, seed{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, BlockID: "block:moved", SessionID: "session:hub", WindowID: "window:old", AgentPID: deadOldPersonal, AgentSessionID: "conv-61", Cwd: hubDir, AdoptedAt: e.Now().Add(-time.Hour)})
+
+		for _, c := range []struct {
+			name       string
+			event      string
+			in         HookInput
+			wantNotice bool
+		}{
+			{"PreInvocation invocationNum=0", EventPreInvocation, HookInput{ConversationID: "conv-61", InvocationNum: &zero}, true},
+			{"PreInvocation invocationNum omitted", EventPreInvocation, HookInput{ConversationID: "conv-61"}, true},
+			{"PreInvocation invocationNum=1", EventPreInvocation, HookInput{ConversationID: "conv-61", InvocationNum: &one}, false},
+			{"Stop", EventStop, HookInput{ConversationID: "conv-61"}, false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				diag := captureDiagnostics(t)
+				r, err := e.Hook(context.Background(), c.event, core.Agy, Location{Block: "block:moved"}, c.in)
+				if err != nil {
+					t.Fatalf("Hook %s failed: %v", c.event, err)
+				}
+				if c.wantNotice {
+					if !strings.Contains(r.Notice, "personal agent lives only in a Hub session") {
+						t.Errorf("notice = %q, want HubRefusal notice", r.Notice)
+					}
+				} else if r.Notice != "" {
+					t.Errorf("notice = %q, want empty", r.Notice)
+				}
+				if !strings.Contains(diag.String(), core.ReasonNoPersonal) {
+					t.Errorf("ErrHubRefused not logged to Diagnostics:\n%s", diag.String())
+				}
+			})
+		}
+	})
+	t.Run("ErrHubRefused on own unfinished adoption preserves mailbox fallback and surfaces notice at turn start only", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		liveAgy := sbAgent(t)
+
+		term.mu.Lock()
+		term.windows["block:own"] = "window:own"
+		term.sessions["window:own"] = "session:epic"
+		term.label = core.PersonalRole + " | x"
+		term.fgs["block:own"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		if err := e.Store.PutSessionPolicy(epicPolicy("session:epic", fakeServer, "", "claude-01", e.Now())); err != nil {
+			t.Fatal(err)
+		}
+		// Live roleless agent in session:epic whose adoption is unfinished (Adopting=true)
+		// and whose pane label now says "personal | x": recordFit is own, Adopt returns
+		// ErrHubRefused (epic_session_no_personal), and its existing mailbox must remain readable.
+		put(t, e, seed{Handle: "agy-20", Kind: core.Agy, Role: "", BlockID: "block:own", SessionID: "session:epic", WindowID: "window:own", AgentPID: liveAgy.Process.Pid, AgentSessionID: "conv-own", Adopting: true, AdoptedAt: e.Now().Add(-time.Minute)})
+		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "agy-20"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(e.Paths.Root(), "agents", "agy-20", "inbox", "new", "2026-12-04T00-00-00.000Z_pid1_aaaa0001.md"),
+			[]byte("---json\n{\"schema\":1,\"id\":\"2026-12-04T00-00-00.000Z_pid1_aaaa0001\",\"from\":\"claude-01\",\"to\":[\"agy-20\"],\"thread\":\"t1\",\"subject\":\"hi\",\"created\":\"2026-12-04T00:00:00Z\",\"kind\":\"status\"}\n---\nhello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:lead", SessionID: "session:epic", WindowID: "window:lead", AgentPID: os.Getpid(), AdoptedAt: e.Now().Add(-time.Minute)})
+
+		diag := captureDiagnostics(t)
+		r0, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, Location{Block: "block:own"}, HookInput{ConversationID: "conv-own", InvocationNum: &zero})
+		if err != nil {
+			t.Fatalf("PreInvocation(0) failed: %v", err)
+		}
+		if !strings.Contains(r0.Notice, "personal agent lives only in a Hub session") {
+			t.Errorf("PreInvocation(0) missing HubRefusal notice: %q", r0.Notice)
+		}
+		if !strings.Contains(r0.Notice, "unread message") {
+			t.Errorf("PreInvocation(0) dropped mailbox announcement on own unfinished adoption: %q", r0.Notice)
+		}
+		if !strings.Contains(diag.String(), core.ReasonNoPersonal) {
+			t.Errorf("PreInvocation(0) did not log ErrHubRefused:\n%s", diag.String())
+		}
+
+		// Mid-turn invocationNum=1 must not repeat the refusal notice.
+		r1, err := e.Hook(context.Background(), EventPreInvocation, core.Agy, Location{Block: "block:own"}, HookInput{ConversationID: "conv-own", InvocationNum: &one})
+		if err != nil {
+			t.Fatalf("PreInvocation(1) failed: %v", err)
+		}
+		if strings.Contains(r1.Notice, "personal agent lives only in a Hub session") {
+			t.Errorf("PreInvocation(1) leaked refusal notice mid-turn: %q", r1.Notice)
+		}
+	})
+}
+
+// restartAfterFirstWhoami simulates a Rex server restarting right after
+// probeAdoption's initial Whoami call and a fresh crew agent acquiring a lease
+// on the new server instance before Probe reads agents().
+type restartAfterFirstWhoami struct {
+	*fakeTerm
+	mu          sync.Mutex
+	whoamiCalls int
+	instance    string
+	onRestart   func()
+}
+
+func (r *restartAfterFirstWhoami) Whoami(ctx context.Context) (rex.Server, error) {
+	s, err := r.fakeTerm.Whoami(ctx)
+	r.mu.Lock()
+	r.whoamiCalls++
+	call := r.whoamiCalls
+	if call == 1 {
+		s.InstanceID = "i-old"
+		r.instance = "i-new"
+		cb := r.onRestart
+		r.onRestart = nil
+		r.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+		return s, err
+	}
+	s.InstanceID = r.instance
+	r.mu.Unlock()
+	return s, err
+}
+
+// Review finding S1: a stale pre-read Whoami instance must never cause
+// ghostReason to evict a live crew agent acquired on the new Rex instance, and
+// a positively bound local foreground must always win as observeBinding does.
+func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
+	t.Run("fresh crew lease on restarted instance is not evicted by stale Probe Whoami", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		liveCrew := sbAgent(t)
+		liveAgy := sbAgent(t)
+		deadOldPersonal := spawnDeadPID(t)
+
+		term.mu.Lock()
+		term.windows["block:crew"] = "window:crew"
+		term.windows["block:new"] = "window:new"
+		term.sessions["window:crew"] = "session:solar"
+		term.sessions["window:new"] = "session:solar"
+		term.closed = append(term.closed, "block:old-personal")
+		term.fgs["block:crew"] = rex.Process{PID: liveCrew.Process.Pid, Name: "codex"}
+		term.fgs["block:new"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		put(t, e, seed{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, BlockID: "block:old-personal", SessionID: "session:old-hub", WindowID: "window:old", AgentPID: deadOldPersonal, AgentSessionID: "conv-61", Cwd: hubDir, AdoptedAt: e.Now().Add(-time.Hour)})
+
+		rt := &restartAfterFirstWhoami{
+			fakeTerm: term,
+			instance: "i-old",
+			onRestart: func() {
+				// Rex restarted to "i-new" and a live crew agent acquired its lease on "i-new"
+				// before probeAdoption read e.agents().
+				if err := e.Store.PutIdentity(store.Identity{Handle: "codex-09", Kind: core.Codex, Role: "implementer", FirstAdoptedAt: e.Now(), Sessions: []string{"conv-crew"}}); err != nil {
+					t.Errorf("PutIdentity fresh crew: %v", err)
+					return
+				}
+				if _, err := e.Store.AcquireLease(store.Lease{
+					Handle:         "codex-09",
+					Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew"},
+					ServerInstance: "i-new",
+					Incarnation:    incarnation(fakeServer, liveCrew.Process.Pid),
+					AcquiredAt:     e.Now(),
+				}, e.Now()); err != nil {
+					t.Errorf("AcquireLease fresh crew: %v", err)
+				}
+			},
+		}
+		e.Rex = rt
+		e.RexOn = func(string) Terminal { return rt }
+
+		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
+		var hr *HubRefusal
+		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
+		}
+		crew := recordNamed(t, e, "codex-09")
+		if !crew.Live() {
+			t.Fatalf("fresh live crew agent codex-09 was evicted: %+v", crew)
+		}
+	})
+
+	t.Run("positively bound local foreground wins even if ServerInstance differs", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		liveCrew := sbAgent(t)
+		liveAgy := sbAgent(t)
+		deadOldPersonal := spawnDeadPID(t)
+
+		term.mu.Lock()
+		term.windows["block:crew"] = "window:crew"
+		term.windows["block:new"] = "window:new"
+		term.sessions["window:crew"] = "session:solar"
+		term.sessions["window:new"] = "session:solar"
+		term.closed = append(term.closed, "block:old-personal")
+		term.fgs["block:crew"] = rex.Process{PID: liveCrew.Process.Pid, Name: "codex"}
+		term.fgs["block:new"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		put(t, e, seed{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, BlockID: "block:old-personal", SessionID: "session:old-hub", WindowID: "window:old", AgentPID: deadOldPersonal, AgentSessionID: "conv-61", Cwd: hubDir, AdoptedAt: e.Now().Add(-time.Hour)})
+		if err := e.Store.PutIdentity(store.Identity{Handle: "codex-09", Kind: core.Codex, Role: "implementer", FirstAdoptedAt: e.Now(), Sessions: []string{"conv-crew"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Store.AcquireLease(store.Lease{
+			Handle:         "codex-09",
+			Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:crew", BlockID: "block:crew"},
+			ServerInstance: "i-older",
+			Incarnation:    incarnation(fakeServer, liveCrew.Process.Pid),
+			AcquiredAt:     e.Now(),
+		}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-61"})
+		var hr *HubRefusal
+		if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+			t.Fatalf("Adopt err = %v, want HubRefusal %s", err, core.ReasonNoPersonal)
+		}
+		if crew := recordNamed(t, e, "codex-09"); !crew.Live() {
+			t.Fatalf("positively bound local crew agent was evicted: %+v", crew)
+		}
+	})
+
+	t.Run("ServerInstance update between Probe and Commit triggers errStaleProbe via sameGhost", func(t *testing.T) {
+		e, term, hubDir := hubWorld(t)
+		liveAgy := sbAgent(t)
+		deadOldPersonal := spawnDeadPID(t)
+
+		term.mu.Lock()
+		term.windows["block:ghost"] = "window:ghost"
+		term.windows["block:new"] = "window:new"
+		term.sessions["window:ghost"] = "session:solar"
+		term.sessions["window:new"] = "session:solar"
+		term.closed = append(term.closed, "block:old-personal")
+		// Block exists, PID=0 (unknown), so observeBinding checks serverRestarted
+		// and finds ServerInstance "i-old" != fakeTerm's "i".
+		term.fgs["block:new"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+		term.mu.Unlock()
+		e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+		put(t, e, seed{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, BlockID: "block:old-personal", SessionID: "session:old-hub", WindowID: "window:old", AgentPID: deadOldPersonal, AgentSessionID: "conv-61", Cwd: hubDir, AdoptedAt: e.Now().Add(-time.Hour)})
+		if err := e.Store.PutIdentity(store.Identity{Handle: "codex-09", Kind: core.Codex, Role: "implementer", FirstAdoptedAt: e.Now(), Sessions: []string{"conv-crew"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Store.AcquireLease(store.Lease{
+			Handle:         "codex-09",
+			Place:          store.Place{Server: fakeServer, SessionID: "session:solar", WindowID: "window:ghost", BlockID: "block:ghost"},
+			ServerInstance: "i-old",
+			AcquiredAt:     e.Now(),
+		}, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		in := HookInput{SessionID: "conv-61"}
+		p, err := e.probeAdoption(context.Background(), Location{Block: "block:new"}, core.Agy, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.ghosts) != 1 || p.ghosts[0].holder.Handle != "codex-09" {
+			t.Fatalf("setup: Probe should detect restarted-server ghost codex-09, got %+v", p.ghosts)
+		}
+		// Before Commit, codex-09 re-acquires on the current server instance "i"
+		// with the same epoch (same process / PID=0 in-place refresh).
+		cur := leaseOf(t, e, "codex-09")
+		cur.ServerInstance = "i"
+		if _, err := e.Store.AcquireLease(cur, e.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.commitAdoption(context.Background(), p, core.Agy, in); !errors.Is(err, errStaleProbe) {
+			t.Fatalf("commitAdoption after ghost ServerInstance refresh = %v, want errStaleProbe", err)
+		}
+		if after := leaseOf(t, e, "codex-09"); after.ServerInstance != "i" {
+			t.Fatalf("refreshed ghost lease lost: %+v", after)
+		}
+	})
+}
+
+// Review finding S3: when a live crew peer keeps AutoPersonal disabled in both
+// the original and ghost-filtered views, Adopt must not reap the unrelated
+// dead ghost lease (leaving it for Collect).
+func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) {
+	e, term, hubDir := hubWorld(t)
+	liveCrew := sbAgent(t)
+	deadGhost := spawnDeadPID(t)
+	liveAgy := sbAgent(t)
+
+	term.mu.Lock()
+	term.windows["block:crew"] = "window:crew"
+	term.windows["block:new"] = "window:new"
+	term.sessions["window:crew"] = "session:plain"
+	term.sessions["window:new"] = "session:plain"
+	term.closed = append(term.closed, "block:ghost")
+	term.fgs["block:crew"] = rex.Process{PID: liveCrew.Process.Pid, Name: "codex"}
+	term.fgs["block:new"] = rex.Process{PID: liveAgy.Process.Pid, Name: "agy", Cwd: hubDir}
+	term.mu.Unlock()
+	e.Ancestors = agyAncestors(liveAgy.Process.Pid)
+
+	put(t, e,
+		seed{Handle: "codex-09", Kind: core.Codex, Role: "implementer", BlockID: "block:crew", SessionID: "session:plain", WindowID: "window:crew", AgentPID: liveCrew.Process.Pid, AgentSessionID: "conv-crew", AdoptedAt: e.Now().Add(-time.Minute)},
+		seed{Handle: "agy-79", Kind: core.Agy, Role: "", BlockID: "block:ghost", SessionID: "session:plain", WindowID: "window:ghost", AgentPID: deadGhost, AgentSessionID: "conv-79", AdoptedAt: e.Now().Add(-time.Hour)},
+	)
+
+	a, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-new"})
+	if err != nil {
+		t.Fatalf("Adopt failed: %v", err)
+	}
+	if a.Agent.Role != "" {
+		t.Fatalf("role = %q, want empty (live crew disables AutoPersonal)", a.Agent.Role)
+	}
+	if ghost := recordNamed(t, e, "agy-79"); !ghost.Live() {
+		t.Fatalf("unrelated dead ghost agy-79 was reaped even though admission outcome did not change: %+v", ghost)
+	}
+}
+
+// Review finding S4: a valid consult authenticated by ancestry alone (without
+// REX_AMQ_CONSULT token) in a Hub session with a ghost crew peer must agree
+// between Probe and Commit and reap the ghost rather than exhausting retries.
+func TestTokenlessConsultReapsGhostCrewWithoutStaleProbeExhaustion(t *testing.T) {
+	e, term, hubDir := hubWorld(t)
+	e.FenceDir = filepath.Join(t.TempDir(), "fence")
+	deadGhost := spawnDeadPID(t)
+	liveConsult := sbAgent(t)
+
+	term.mu.Lock()
+	term.windows["block:consult"] = "window:consult"
+	term.sessions["window:consult"] = "session:hub"
+	term.label = "consultant | ask"
+	term.closed = append(term.closed, "block:ghost")
+	term.fgs["block:consult"] = rex.Process{PID: liveConsult.Process.Pid, Name: "agy", Cwd: hubDir}
+	term.mu.Unlock()
+	e.Ancestors = agyAncestors(liveConsult.Process.Pid)
+
+	putHub(t, e, "session:hub", core.NewHubKey(fakeServer, hubDir))
+	put(t, e, seed{Handle: "agy-79", Kind: core.Agy, Role: "", BlockID: "block:ghost", SessionID: "session:hub", WindowID: "window:ghost", AgentPID: deadGhost, AgentSessionID: "conv-79", AdoptedAt: e.Now().Add(-time.Hour)})
+
+	const receiptID = "consult-tokenless-1"
+	if err := e.Store.PutConsult(store.ConsultReceipt{
+		ID:        receiptID,
+		Server:    fakeServer,
+		SessionID: "session:hub",
+		State:     store.ConsultBound,
+		Window:    "window:consult",
+		Block:     "block:consult",
+		Harness:   core.Agy,
+		OpenedAt:  e.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.bindConsultProcess(context.Background(), receiptID, liveConsult.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty Consult token: consultOfAdoption authenticates via ancestry alone.
+	a, err := e.Adopt(context.Background(), Location{Block: "block:consult"}, core.Agy, HookInput{SessionID: "conv-consult"})
+	if err != nil {
+		t.Fatalf("tokenless consult Adopt failed: %v", err)
+	}
+	if a.Agent.Role != core.ConsultantRole {
+		t.Fatalf("consult role = %q, want %q", a.Agent.Role, core.ConsultantRole)
+	}
+	if ghost := recordNamed(t, e, "agy-79"); ghost.Live() {
+		t.Fatalf("ghost crew lease agy-79 was not reaped for tokenless consult: %+v", ghost)
+	}
 }
