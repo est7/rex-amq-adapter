@@ -513,10 +513,17 @@ func TestOpenEpicOpIDRefusesToGuessItsSession(t *testing.T) {
 	if _, err := openWithin(e, loc, req, 100*time.Millisecond); err == nil || !strings.Contains(err.Error(), "nothing recorded ties one to this op") {
 		t.Fatalf("its handle under another launch: %v", err)
 	}
-	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: op.LeadLaunch})
+	// Its lead, launched in its session and resumed since in another
+	// session of its label, binds the session it was launched in.
+	elsewhere, _, _, err := term.NewSession(ctx, "login revamp", epicPanes(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, e, seed{Handle: op.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-3-1", SessionID: elsewhere, AdoptedAt: time.Now(), Launch: op.LeadLaunch,
+		LaunchedIn: store.Place{SessionID: "session:epic-1", BlockID: "block:epic-1-1"}})
 	again, err := openWithin(e, loc, req, 100*time.Millisecond)
-	if !again.Replayed || again.SessionID != "session:epic-1" || len(term.sessions_) != 2 {
-		t.Fatalf("with its lead started: %+v (%v); sessions %d", again, err, len(term.sessions_))
+	if again.SessionID != "session:epic-1" || len(term.sessions_) != 3 {
+		t.Fatalf("with its lead launched in its session, resumed in %s: %+v (%v); sessions %d", elsewhere, again, err, len(term.sessions_))
 	}
 }
 

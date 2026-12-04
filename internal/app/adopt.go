@@ -459,6 +459,9 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		id.FirstAdoptedAt = own.InitialAdoptedAt()
 	} else {
 		id.Task, id.Launch = core.InitialTask(blk.Label), launch
+		if launch != "" {
+			id.LaunchedIn = store.Place{Server: server, SessionID: blk.SessionID, WindowID: blk.WindowID, BlockID: loc.Block}
+		}
 	}
 	id.Role = role
 	id = id.WithSession(in.SessionID)

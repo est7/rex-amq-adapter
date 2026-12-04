@@ -235,8 +235,8 @@ func TestAReservationKeepsItsNameForItsLaunchOnly(t *testing.T) {
 	}
 	// The identity names the launch whose reservation named it; one named
 	// afresh names none.
-	if r, _, _ := e.agentOf(h2); r.Launch != store.LaunchID(tok2) || r.Launch == "" {
-		t.Errorf("%s's launch %q, want %q", h2, r.Launch, store.LaunchID(tok2))
+	if r, _, _ := e.agentOf(h2); r.Launch != store.LaunchID(tok2) || r.Launch == "" || r.LaunchedIn.BlockID != block {
+		t.Errorf("%s's launch %q in %+v, want %q in %s", h2, r.Launch, r.LaunchedIn, store.LaunchID(tok2), block)
 	}
 	if r, _, _ := e.agentOf(other.Agent.Handle); r.Launch != "" {
 		t.Errorf("an agent named afresh has launch %q", r.Launch)

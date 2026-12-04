@@ -581,25 +581,25 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 	return true, nil
 }
 
-// launchedBy is the sessions of candidates in which op's own lead holds
-// its lease: the agent of the handle op reserved, adopted by this launch's
-// reservation (its identity's Launch is op's), not a later launch that
-// reused the handle. That is the launch identity of an open no record names.
+// launchedBy is the sessions of candidates op's own lead was launched in:
+// the agent of the handle op reserved, adopted by this launch's reservation
+// (its identity's Launch is op's, not a later launch that reused the
+// handle), in the session that first adoption recorded (LaunchedIn), not
+// wherever the conversation has resumed since. That is the launch identity
+// of an open no record names.
 func (e Env) launchedBy(op store.EpicOpRecord, candidates []string) ([]string, error) {
 	if op.LeadHandle == "" || op.LeadLaunch == "" {
 		return nil, nil
 	}
-	l, ok, err := e.Store.LeaseOf(op.LeadHandle)
-	if err != nil || !ok {
+	r, ok, err := e.agentOf(op.LeadHandle)
+	if err != nil || !ok || r.Launch != op.LeadLaunch {
 		return nil, err
 	}
-	if r, ok, err := e.agentOf(op.LeadHandle); err != nil || !ok || r.Launch != op.LeadLaunch {
-		return nil, err
-	}
-	if !slices.Contains(candidates, l.SessionID) || op.Server != "" && l.Server != "" && l.Server != op.Server {
+	in := r.LaunchedIn
+	if in.SessionID == "" || !slices.Contains(candidates, in.SessionID) || op.Server != "" && in.Server != "" && in.Server != op.Server {
 		return nil, nil
 	}
-	return []string{l.SessionID}, nil
+	return []string{in.SessionID}, nil
 }
 
 // ensureEpicPolicy records the unattended policy of op's Epic unless one is:

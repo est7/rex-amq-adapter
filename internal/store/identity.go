@@ -82,7 +82,10 @@ type Identity struct {
 	// its first adoption (a digest of the reservation token, LaunchID); an
 	// agent named afresh has none. A handle a later launch reuses gets that
 	// launch's, so an open that reserved it can tell its own agent.
-	Launch string `json:"launch,omitempty"`
+	// LaunchedIn is where that first adoption ran: the Rex session the
+	// launch started it in, which a later resume elsewhere does not move.
+	Launch     string `json:"launch,omitempty"`
+	LaunchedIn Place  `json:"launched_in,omitzero"`
 	// Cwd is the directory the agent runs in, from its foreground process at
 	// adoption; a resume starts there.
 	Cwd string `json:"cwd,omitempty"`
