@@ -206,15 +206,14 @@ func TestHubSessionPure(t *testing.T) {
 }
 
 // A personal agent never takes another role, with or without a crew, for
-// real or as a preview, and a narrator is locked likewise; a personal role
-// is refused in an Epic's session. Each refusal is guard_denied (exit 6)
+// real or as a preview; a personal role is refused in an Epic's session. Each refusal is guard_denied (exit 6)
 // with its reason, and leaves the role and the session's crew as they were.
 func TestHubRoleLock(t *testing.T) {
 	e, term, _ := hubWorld(t)
 	hookAs(t, e, term, "block:a", "s1", "", HookInput{})
 	me, _, _ := e.agentAt("block:a")
 	ctx := context.Background()
-	for _, role := range []string{core.OrchestratorRole, "implementer", core.NarratorRole} {
+	for _, role := range []string{implementerRole, architectRole, "reviewer"} {
 		_, err := e.Join(ctx, Location{Block: "block:a"}, "", role)
 		if code, reason := guardReason(err); code != fault.GuardDenied || reason != core.ReasonRoleLocked || fault.ExitCode(code) != 6 {
 			t.Errorf("personal -> %s: %v", role, err)
@@ -230,19 +229,9 @@ func TestHubRoleLock(t *testing.T) {
 		t.Fatalf("the personal agent's role became %q", r.Role)
 	}
 
-	// An Epic's session: a narrator is locked, and nobody becomes personal.
-	term.mu.Lock()
-	term.fgs["block:c"] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: t.TempDir()}
-	term.mu.Unlock()
+	// An Epic's session: nobody becomes personal.
 	if err := e.Store.PutSessionPolicy(epicPolicy("session:t", fakeServer, "", "claude-09", e.Now())); err != nil {
 		t.Fatal(err)
-	}
-	narr := hookAs(t, e, term, "block:c", "n1", core.NarratorRole+" | epic", HookInput{})
-	_ = narr
-	if _, err := e.Join(ctx, Location{Block: "block:c"}, "", "implementer"); err == nil {
-		t.Error("a narrator took another role")
-	} else if _, reason := guardReason(err); reason != core.ReasonRoleLocked {
-		t.Errorf("narrator -> implementer: %v", err)
 	}
 	put(t, e, seed{Handle: "codex-08", Kind: core.Codex, Role: "implementer", BlockID: "block:w", SessionID: "session:t", AgentPID: os.Getpid(), AdoptedAt: time.Now()})
 	term.mu.Lock()
@@ -313,8 +302,8 @@ func TestHubLinkAcrossSessions(t *testing.T) {
 		seed{Handle: "claude-02", Role: core.PersonalRole, SessionID: "session:p2"},
 		seed{Handle: "claude-03", Role: core.PersonalRole, SessionID: "session:p3"},
 		seed{Handle: "claude-04", Role: core.PersonalRole, SessionID: "session:p4"},
-		seed{Handle: "agy-05", Role: core.NarratorRole, SessionID: "session:e"},
-		seed{Handle: "agy-06", Role: core.NarratorRole, SessionID: "session:f"})
+		seed{Handle: "agy-05", Role: implementerRole, SessionID: "session:e"},
+		seed{Handle: "agy-06", Role: implementerRole, SessionID: "session:f"})
 	putHub(t, e, "session:p1", key)
 	putHub(t, e, "session:p2", key)
 	putHub(t, e, "session:p3", other)
@@ -334,31 +323,21 @@ func TestHubLinkAcrossSessions(t *testing.T) {
 	if _, changed, err := e.Link(ctx, Location{Block: "block:claude-02"}, "session:e", true); err != nil || changed {
 		t.Fatalf("the Hub's other personal agent linking again: %v %v", changed, err)
 	}
-	send := func(narr, to string) error {
-		var out strings.Builder
-		_, err := e.ManagedMail(ctx, Location{Block: "block:" + narr}, "send", []string{"--to", to, "--kind", "status", "--subject", "s", "--body", "b"}, nil, &out, &out)
-		return err
-	}
-	for _, to := range []string{"claude-01", "claude-02"} {
-		if err := send("agy-05", to); err != nil {
-			t.Errorf("the narrator to %s of its Hub: %v", to, err)
+	linked := func(epic string) []core.Link {
+		var out []core.Link
+		all, err := e.Store.Links()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if kept, err := e.admit(context.Background(), recordNamed(t, e, core.Handle(to))); err != nil || len(kept) != 1 {
-			t.Errorf("%s admitted %v %v", to, kept, err)
+		for _, l := range all {
+			if l.Epic.SessionID == epic {
+				out = append(out, l)
+			}
 		}
+		return out
 	}
-	if err := send("agy-05", "claude-03"); !errors.Is(err, ErrRefused) {
-		t.Errorf("the narrator to another Hub's personal agent: %v", err)
-	}
-	// A session-keyed link grants its session only.
-	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p4"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:f"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := send("agy-06", "claude-04"); err != nil {
-		t.Errorf("a session-keyed link: %v", err)
-	}
-	if err := send("agy-06", "claude-01"); !errors.Is(err, ErrRefused) {
-		t.Errorf("a session-keyed link reached another session: %v", err)
+	if ls := linked("session:e"); len(ls) != 1 || ls[0].Hub != key {
+		t.Fatalf("the Hub's link %+v", ls)
 	}
 	p1, p4 := core.Endpoint{Handle: "claude-01", Server: fakeServer, SessionID: "session:p1", Hub: key}, core.Endpoint{Handle: "claude-04", Server: fakeServer, SessionID: "session:p4"}
 	if !core.LinkMatchesPersonal(l, p1) || core.LinkMatchesPersonal(l, p4) || core.LinkMatchesPersonal(core.Link{Epic: l.Epic}, core.Endpoint{}) {
@@ -368,8 +347,8 @@ func TestHubLinkAcrossSessions(t *testing.T) {
 	if _, changed, err := e.Link(ctx, Location{Block: "block:claude-02"}, "session:e", false); err != nil || !changed {
 		t.Fatalf("unlink by the Hub's other personal agent: %v %v", changed, err)
 	}
-	if err := send("agy-05", "claude-01"); !errors.Is(err, ErrRefused) {
-		t.Errorf("after the unlink: %v", err)
+	if ls := linked("session:e"); len(ls) != 0 {
+		t.Errorf("after the unlink: %+v", ls)
 	}
 }
 

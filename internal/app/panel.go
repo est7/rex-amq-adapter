@@ -31,12 +31,12 @@ type PanelProjection struct {
 	SessionLabel string `json:"session_label"`
 	// Crew is the crew the session claimed, if any.
 	Crew *PanelCrew `json:"crew,omitempty"`
-	// Attention is, for each live agent of the session, narrator or not,
+	// Attention is, for each live agent of the session,
 	// what waits on someone in its pane (Env.attention): turn_error@<ts>,
 	// waiting_on_the_human@<ts>, stalled@<ts>; [] when nothing does.
 	Attention map[core.Handle][]string `json:"attention"`
 	// View is the session's stored view with its hand-back and lifecycle as
-	// recorded (withStored); before its narrator writes one, the lifecycle
+	// recorded (withStored); before its watcher writes one, the lifecycle
 	// or hand-back alone with a no_view gap.
 	View *SessionView `json:"view,omitempty"`
 	// Cockpit is set only in a session holding a live personal agent: the
@@ -54,8 +54,8 @@ type PanelCrew struct {
 }
 
 // PanelEpic is a linked Epic in a personal agent's panel: its cockpit
-// summary, its narrator's narrative, how many of its agents are live (the
-// narrator and personal agents not counted), and how many attention marks
+// summary, its lead's narrative, how many of its agents are live (personal
+// agents not counted), and how many attention marks
 // and open obligations wait in it.
 type PanelEpic struct {
 	CockpitEpic
@@ -209,7 +209,7 @@ func (e Env) panelView(key core.SessionKey) (*SessionView, error) {
 	return &v, nil
 }
 
-// handBackView is the view of key before its narrator wrote one and with no
+// handBackView is the view of key before its watcher wrote one and with no
 // lifecycle recorded: its hand-back alone, built as cockpitSession builds
 // the lifecycle's.
 func (e Env) handBackView(key core.SessionKey) (*SessionView, error) {
@@ -219,7 +219,7 @@ func (e Env) handBackView(key core.SessionKey) (*SessionView, error) {
 	}
 	return &SessionView{Schema: ViewSchema, Session: ViewSession{Server: key.Server, SessionID: key.SessionID}, HandBack: &hb,
 		Members: []ViewMember{}, Obligations: []ViewObligation{}, Activity: []ViewMessage{}, ControlPlane: []ViewMessage{},
-		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the narrator has not written the view yet; only the recorded hand-back is shown"}},
+		CoverageGaps: []CoverageGap{{Kind: GapNoView, Note: "the session's watcher has not written the view yet; only the recorded hand-back is shown"}},
 		Sources:      []string{"hand-back.json"}}, nil
 }
 
@@ -271,7 +271,7 @@ func (e Env) panelCockpit(personal agent, all []agent) ([]PanelEpic, error) {
 }
 
 // panelKey is p as compared for a change: the view's as_of cursor and its
-// obligations' ages, which move with every narrator refresh and every
+// obligations' ages, which move with every view refresh and every
 // second, are left out.
 func panelKey(p PanelProjection) ([]byte, error) {
 	if p.View != nil {

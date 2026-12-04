@@ -50,21 +50,21 @@ func TestOpenEpicRunsItsAgentsUnattended(t *testing.T) {
 			e, term, loc, goal := openEpicWorld(t)
 			now := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 			e.Now = func() time.Time { return now }
-			adoptPane(t, e, "block:epic-1-1", "agy-02", core.NarratorRole)
-			adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+			adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if _, err := e.OpenEpic(ctx, loc, req(goal)); err != nil {
 				t.Fatal(err)
 			}
 			panes := term.sessions_[0].panes
-			for i, agent := range []struct{ role, harness string }{{"narrator", "agy"}, {"orchestrator", "claude"}} {
-				if cmd := panes[i].Command; !unattendedPrefix(cmd) || program(cmd)[0] != agent.harness {
-					t.Errorf("%s command %q: want %s=1 in its env prefix before %s", agent.role, cmd, UnattendedEnv, agent.harness)
-				}
+			if len(panes) != 1 {
+				t.Fatalf("%d panes, want the lead's alone", len(panes))
+			}
+			if cmd := panes[0].Command; !unattendedPrefix(cmd) || program(cmd)[0] != "claude" {
+				t.Errorf("lead command %q: want %s=1 in its env prefix before claude", cmd, UnattendedEnv)
 			}
 			p, ok, err := e.Store.SessionPolicy("session:epic-1")
-			want := store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:epic-1", Server: fakeServer, LeadRole: core.OrchestratorRole, Unattended: true, CreatedBy: "claude-01", CreatedAt: now}
+			want := store.SessionPolicy{Kind: store.PolicyEpic, SessionID: "session:epic-1", Server: fakeServer, LeadRole: implementerRole, Unattended: true, CreatedBy: "claude-01", CreatedAt: now}
 			if err != nil || !ok || p != want {
 				t.Errorf("policy %+v ok=%v err=%v, want %+v", p, ok, err, want)
 			}
@@ -87,7 +87,7 @@ func putPolicy(t *testing.T, e Env, session string) {
 }
 
 // A worker started in an Epic's session runs unattended; so does one an
-// unattended caller starts, and an orchestrator or narrator anywhere. A
+// unattended caller starts. A
 // worker an attended caller starts outside any Epic does not. The summon
 // token stays the first assignment, which binds the launch to its adoption.
 func TestSummonStartsUnattendedInAnEpic(t *testing.T) {
@@ -104,7 +104,6 @@ func TestSummonStartsUnattendedInAnEpic(t *testing.T) {
 			me.Unattended = true
 			add(t, e, seedOf(me))
 		}, "implementer", true},
-		{"orchestrator", func(*testing.T, Env, Location) {}, core.OrchestratorRole, true},
 		{"attended, no epic", func(*testing.T, Env, Location) {}, "implementer", false},
 		{"another session's epic", func(t *testing.T, e Env, _ Location) { putPolicy(t, e, "session:other") }, "implementer", false},
 	}
@@ -166,7 +165,7 @@ func TestSummonResumesUnattendedWorkersButNeverAPersonalAgent(t *testing.T) {
 		e, _, _ := summonWorld(t)
 		putPolicy(t, e, "session:s")
 		p := gone(e, "claude-05", core.PersonalRole, true).asAgent()
-		for _, caller := range []seed{{Role: core.OrchestratorRole, Unattended: true}, {Role: core.NarratorRole}} {
+		for _, caller := range []seed{{Role: implementerRole, Unattended: true}, {Role: "reviewer"}} {
 			if got, err := e.launchUnattended("session:s", core.PersonalRole, caller.asAgent(), &p); err != nil || got {
 				t.Errorf("a personal agent resumed by %+v: unattended %v err %v", caller, got, err)
 			}

@@ -38,7 +38,7 @@ const (
 	EpicPartialStart = "partial_start"
 	// EpicOpened: both agents were adopted.
 	EpicOpened = "opened"
-	// EpicHandBack: its orchestrator recorded a hand-back.
+	// EpicHandBack: its lead recorded a hand-back.
 	EpicHandBack = "hand_back"
 	// EpicClosed: the personal agent closed it, on the user's words.
 	EpicClosed = "closed"
@@ -82,7 +82,7 @@ func (r HandBackRef) withOp(opHash string) HandBackRef {
 
 // EpicLifecycle is lifecycle.json. Hub is the Hub that opened (and may
 // close) the Epic; PersonalHandle is the personal agent that opened it, a
-// preference for where its narrator's mail goes first (preferred_personal),
+// preference for which personal agent is rung first (preferred_personal),
 // never who may act on it.
 type EpicLifecycle struct {
 	SessionID         string        `json:"session_id"`
@@ -280,9 +280,19 @@ type EpicOpRecord struct {
 	ClosedLinks       []core.Link `json:"closed_links,omitempty"`
 	PersonalHandle    core.Handle `json:"personal_handle"`
 	PersonalSessionID string      `json:"personal_session_id"`
-	OrchestratorBlock string      `json:"orchestrator_block,omitempty"`
-	NarratorBlock     string      `json:"narrator_block,omitempty"`
-	State             string      `json:"state"`
+	// LeadBlock is the lead's pane; its key keeps the name records were
+	// written under.
+	LeadBlock string `json:"orchestrator_block,omitempty"`
+	// LeadHandle is the handle an open reserved for its lead before it asked
+	// Rex for the session (EpicCreating): the lead adopted under it, with
+	// this launch's identity, ties the session to the op when no record of
+	// the open names it.
+	LeadHandle core.Handle `json:"lead_handle,omitempty"`
+	// LeadLaunch is the launch identity of that reservation (LaunchID): the
+	// handle alone may be reused by a later launch once the reservation
+	// expires unclaimed.
+	LeadLaunch string `json:"lead_launch,omitempty"`
+	State      string `json:"state"`
 	// PriorSessions is every Rex session there was just before an open
 	// asked for its own (EpicCreating): a retry that finds the op without
 	// its session tells the one this op created from those.

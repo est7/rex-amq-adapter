@@ -251,52 +251,57 @@ func (e Env) settleDeparture(ctx context.Context, left agent) {
 }
 
 // finishDeparture does what a departure must not lose: its waker retired,
-// its window notes cleared, and, unless it was quiet (quietDeparture), an
-// idle orchestrator told and a personal agent's narrator mail delivered
-// again. Nothing else would ever tell an idle orchestrator, so this runs
-// until it succeeds, which may tell it twice. Notes about leaving are advice
-// and are not repeated here. It runs under the handle's lock, so two
-// finishers of one departure do not interleave, and only for the departure
-// rec read (sameDeparture): a handle taken back, or forgotten and named
-// afresh, since owes nothing for it.
+// its window notes cleared, and, unless it was quiet (quietDeparture), its
+// session told (wakeForDeparture), a lead's departure kept in its Hub's
+// inbox. Nothing else would ever tell an idle lead, so this runs until it
+// succeeds, which may tell it twice. Notes about leaving are advice and are
+// not repeated here. It runs under the handle's lock, so two finishers of
+// one departure do not interleave, and only for the departure rec read
+// (sameDeparture): a handle taken back, or forgotten and named afresh, since
+// owes nothing for it. The Hub's personal agent is rung after the lock is
+// released.
 func (e Env) finishDeparture(ctx context.Context, rec agent) error {
+	ring, err := e.finishDepartureLocked(ctx, rec)
+	if ring != nil {
+		e.ringHub(ctx, *ring)
+	}
+	return err
+}
+
+func (e Env) finishDepartureLocked(ctx context.Context, rec agent) (*store.HubInboxEntry, error) {
 	unlockHandle, err := e.Store.LockHandle(ctx, rec.Handle)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlockHandle()
 	if _, err := e.reconcileWakerHeld(ctx, rec.Handle); err != nil {
-		return fmt.Errorf("retire the waker: %w", err)
+		return nil, fmt.Errorf("retire the waker: %w", err)
 	}
 	// A second finisher of the same departure (two collectors from one
 	// snapshot) finds it finished and owes nothing.
 	if now, ok, err := e.agentOf(rec.Handle); err != nil || !ok || !sameDeparture(now, rec) || !now.departure().Unfinished {
-		return err
+		return nil, err
 	}
 	// Notes about who joined are about the session it was in; a resume may
 	// be elsewhere, much later.
 	if err := e.clearWindowNotes(ctx, rec.Handle); err != nil {
-		return err
+		return nil, err
 	}
+	var ring *store.HubInboxEntry
 	if !quietDeparture(rec.departReason()) {
-		if err := e.wakeForDeparture(ctx, rec); err != nil {
-			return err
-		}
-		// A personal agent's unread narrator mail goes to the Hub's personal
-		// agent that is live, or waits for the next one (C26).
-		if err := e.redeliverFrom(ctx, rec); err != nil {
-			return err
+		if ring, err = e.wakeForDeparture(ctx, rec); err != nil {
+			return ring, err
 		}
 	}
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
-		return err
+		return ring, err
 	}
 	defer unlock()
 	if now, ok, err := e.agentOf(rec.Handle); err != nil || !ok || !sameDeparture(now, rec) {
-		return err
+		return ring, err
 	}
-	return e.Store.FinishDeparture(rec.Handle)
+	return ring, e.Store.FinishDeparture(rec.Handle)
 }
 
 // quietDeparture reports whether a departure for reason tells nobody: an
@@ -403,11 +408,6 @@ func (e Env) collectOne(ctx context.Context, rec agent) error {
 			ctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
 			defer cancel()
 			return e.finishDeparture(ctx, rec)
-		}
-		if rec.Role == core.PersonalRole && placed(rec) && !quietDeparture(rec.departReason()) {
-			ctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
-			defer cancel()
-			return e.redeliverFrom(ctx, rec)
 		}
 		return nil
 	}

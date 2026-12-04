@@ -53,7 +53,7 @@ var stageWeight = map[SliceStage]int{
 
 const validStagesText = "queued, implementing, review, rework, approved, done, blocked"
 
-// ProgressInput is the declarative Slice progress payload a narrator passes to
+// ProgressInput is the declarative Slice progress payload a lead passes to
 // `epic refresh`. Derived fields (percent, total_slices, done_slices, counts,
 // revision, updated_at) are computed solely in Go and rejected if supplied.
 type ProgressInput struct {

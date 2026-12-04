@@ -12,7 +12,7 @@ func TestGuardSummonerRefusesAPersonalAgent(t *testing.T) {
 	if !g.Refused || !strings.Contains(g.Reason, "rex-amq-adapter epic open <name> --cwd <dir>") {
 		t.Fatalf("personal: %+v", g)
 	}
-	for _, role := range []string{"", OrchestratorRole, NarratorRole, "implementer", "reviewer"} {
+	for _, role := range []string{"", "implementer", "architect", "reviewer"} {
 		if g := GuardSummoner(role); g.Refused {
 			t.Errorf("%q refused: %+v", role, g)
 		}

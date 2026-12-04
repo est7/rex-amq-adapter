@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 const (
@@ -16,14 +18,33 @@ const (
 	watcherTick = 6 * time.Second
 )
 
-// goalTab starts an orchestrator and a reviewer beside it.
+// goalTab starts an Epic's lead and a reviewer beside it.
 func goalTab(w *world) (tb *tab, reviewer string) {
 	w.t.Helper()
-	tb = w.newTab("lead", "orchestrator")
+	tb = w.leadTab("lead")
 	w.ready("lead")
 	reviewer = tb.split("rev", "reviewer")
 	w.ready("rev")
 	return tb, reviewer
+}
+
+// leadTab opens a tab in a new session recorded as an Epic's, as epic open
+// records it (lead_role implementer), with an implementer called name in
+// it: that agent leads the session.
+func (w *world) leadTab(name string) *tab {
+	w.t.Helper()
+	var doc struct {
+		Session string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(w.rex("new", "e2e-"+name, "-c", w.dir, "--json")), &doc); err != nil {
+		w.t.Fatal(err)
+	}
+	st := store.Store{P: store.Paths{Home: w.home}}
+	if err := st.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: doc.Session, Server: w.server, LeadRole: "implementer", CreatedAt: time.Now().UTC()}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.lastBlock = firstBlock(w, []byte(w.rex(w.start("run", name, "implementer", "-s", doc.Session)...)))
+	return &tab{w: w, session: doc.Session, first: w.lastBlock}
 }
 
 // handleOf is the handle the scripted agent called name holds: its session
@@ -120,7 +141,7 @@ func TestOnlyTheOrchestratorIsWokenWhenAPeerExits(t *testing.T) {
 func TestAnOrchestratorInAnotherSessionHearsNothing(t *testing.T) {
 	w := newWorld(t)
 	_, reviewer := goalTab(w)
-	w.newTab("other", "orchestrator") // a new session
+	w.leadTab("other") // another Epic's session
 	w.ready("other")
 	w.typeInto(reviewer, "quit")
 	w.until("the session's own orchestrator to be woken", goalHears, func() bool { return w.doorbell("lead") })
@@ -204,7 +225,7 @@ func (w *world) recordedWindow(handle string) string {
 
 func TestAnOrchestratorHearsAPeerMovedIntoItsTab(t *testing.T) {
 	w := newWorld(t)
-	tb := w.newTab("lead", "orchestrator")
+	tb := w.leadTab("lead")
 	w.ready("lead")
 	peer := tb.otherTab("rev", "reviewer")
 	w.ready("rev")

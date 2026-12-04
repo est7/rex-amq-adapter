@@ -79,7 +79,7 @@ func (w *world) newTabWithEnv(name, role string, env ...string) *tab {
 }
 
 // An Epic's agents run unattended in a private Rex server: the tool shells
-// of its orchestrator, its narrator, a worker the orchestrator summons, and
+// of its lead, a worker the lead summons, and
 // that worker resumed after it ended all read ME_UNATTENDED=1, which the
 // test's own environment does not carry. A personal agent's shell reads
 // none, and one that inherited the marker keeps it: env never sets or
@@ -111,19 +111,17 @@ func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
 		Lead struct{ Role, Block string } `json:"lead"`
 	}
 	line, _, _ := strings.Cut(out, "\n")
-	if err := envelopeData(line, &res); err != nil || res.Lead.Block == "" || res.Lead.Role != "orchestrator" {
+	if err := envelopeData(line, &res); err != nil || res.Lead.Block == "" || res.Lead.Role != "implementer" {
 		t.Fatalf("output %q: %v", out, err)
 	}
 	// Adoption, which epic awaits, comes before the probes.
-	w.ready("orchestrator")
-	w.ready("narrator")
-	w.wantProbe("orchestrator", "1")
-	w.wantProbe("narrator", "1")
+	w.ready("lead")
+	w.wantProbe("lead", "1")
 
-	summons := func() int { return strings.Count(w.joined("orchestrator"), "exit=") }
-	w.typeInto(res.Lead.Block, "agent summon implementer --harness claude --asked start-a-worker --subject work --body e2e-worker")
+	summons := func() int { return strings.Count(w.joined("lead"), "exit=") }
+	w.typeInto(res.Lead.Block, "agent summon reviewer --harness claude --asked start-a-worker --subject work --body e2e-worker")
 	w.until("the summon to finish", 60*time.Second, func() bool { return summons() == 1 })
-	if got := w.joined("orchestrator"); !strings.Contains(got, "exit=0") {
+	if got := w.joined("lead"); !strings.Contains(got, "exit=0") {
 		t.Fatalf("summon:\n%s\n%s", got, w.dump())
 	}
 	w.ready("worker")
@@ -144,7 +142,7 @@ func TestAnEpicsAgentsRunUnattendedButNotPersonal(t *testing.T) {
 	})
 	w.typeInto(res.Lead.Block, "agent summon "+worker+" --subject again --body again")
 	w.until("the resume to finish", 60*time.Second, func() bool { return summons() == 2 })
-	if got := w.joined("orchestrator"); strings.Count(got, "exit=0") != 2 || !strings.Contains(got, `"action":"resume"`) {
+	if got := w.joined("lead"); strings.Count(got, "exit=0") != 2 || !strings.Contains(got, `"action":"resume"`) {
 		t.Fatalf("resume:\n%s\n%s", got, w.dump())
 	}
 	w.ready("worker")

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,14 +15,15 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// A live Epic lead (sessionLead: an orchestrator, a pair Epic's implementer,
-// a design Epic's architect) coordinates its Rex session: it owns the goal,
+// A live Epic lead (sessionLead: a delivery Epic's implementer, a design
+// Epic's architect) coordinates its Rex session: it owns the goal,
 // so it hears at once when an agent there departs, even when idle. A session
 // without one reports departures to the user. Session notes wait for a
 // prompt, so these go as mail, which rings a doorbell. One watcher per
-// session reconciles it while its lead or a narrator is live there.
+// session reconciles it while its lead is live there.
 
 const (
 	// watchEvery bounds how late a crash or a closed pane is noticed.
@@ -30,34 +32,33 @@ const (
 	watchBudget = 10 * time.Second
 	// watchGiveUp is how many looks in a row may fail before the watcher
 	// exits: without a Rex server it would otherwise run forever. The
-	// next turn of the session's orchestrator or narrator starts a new one.
+	// next turn of the session's lead starts a new one.
 	watchGiveUp = 12
 )
 
 // wakeForDeparture tells rec's session that rec departed, when its lead is
-// involved (core.DepartureMail).
-func (e Env) wakeForDeparture(ctx context.Context, rec agent) error {
+// involved (core.DepartureMail), and keeps a lead's departure in the Epic's
+// Hub inbox: that entry is returned for the caller to ring once it holds no
+// lock (ringHub takes the handle locks of the Hub's personal agents).
+func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEntry, error) {
 	if !placed(rec) {
-		return nil
+		return nil, nil
 	}
 	recs, err := e.agents()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rule, err := e.leadRuleOf(rec.Endpoint().Session(), recs)
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var others []core.Peer
 	for _, r := range recs {
 		if r.Live() && r.Server == rec.Server && together(r, rec) {
-			p := peerOf(r)
-			p.Lead = rule.holds(r)
-			others = append(others, p)
+			others = append(others, leadPeerOf(r, rule))
 		}
 	}
-	left := peerOf(rec)
-	left.Lead = rule.holds(rec)
+	left := leadPeerOf(rec, rule)
 	to, subject, body := core.DepartureMail(left, rec.Session(), others)
 	var errs []error
 	for _, h := range to {
@@ -68,27 +69,39 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) error {
 	// The mail went out in rec's name, which is not rec's doing: should rec
 	// resume, it is not told about it.
 	e.seedSentCursor(rec.Handle)
-	return errors.Join(errs...)
+	if left.Lead {
+		// Nobody in the Epic runs its goal now: the user hears it through
+		// the Hub, once per departure.
+		at := e.Now().UTC()
+		if t := rec.departedAt(); t != nil {
+			at = t.UTC()
+		}
+		body := fmt.Sprintf("%s (%s), the lead of Epic %s, left its Rex session: it quit, crashed, or its pane closed. `rex-amq-adapter epic show %s --fields lifecycle,hand_back` says what it handed back; `rex-amq-adapter epic revive %s` brings it back.", rec.Handle, rec.Role, rec.SessionID, rec.SessionID, rec.SessionID)
+		x, err := e.keepAttentionInHub(ctx, rec, attentionLeadLeft, at.Format(time.RFC3339Nano), body)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		return x, errors.Join(errs...)
+	}
+	return nil, errors.Join(errs...)
 }
 
 // watches reports whether r keeps its session's watcher running under its
-// session's lead rule: its live lead (the watchdog reports to it) or a live
-// narrator (the watcher tells it what changed).
+// session's lead rule: its live lead (the watchdog reports to it).
 func watches(r agent, lead leadRule) bool {
-	return r.Live() && placed(r) && (r.Role == core.NarratorRole || lead.holds(r))
+	return r.Live() && placed(r) && lead.holds(r)
 }
 
 // ensureSessionWatcher starts the watcher of rec's session unless one runs.
-// An agent that departs without a hook leaves nothing to react to, and an
-// orchestrator or narrator is often idle, so its session needs a process of
-// its own. Hooks call this; the watcher is the session's, not rec's, so it
-// outlives an orchestrator while a narrator stays, and ends when neither is
-// left.
+// An agent that departs without a hook leaves nothing to react to, and a
+// lead is often idle, so its session needs a process of its own. Hooks call
+// this; the watcher is the session's, not rec's, and ends once the lead is
+// gone.
 func (e Env) ensureSessionWatcher(rec agent) error {
 	if !rec.Live() || !placed(rec) {
 		return nil
 	}
-	lead, err := e.leadRuleOf(rec.Endpoint().Session(), nil)
+	lead, err := e.leadRuleOf(rec.Endpoint().Session())
 	if err != nil {
 		return err
 	}
@@ -123,9 +136,9 @@ func (e Env) ensureSessionWatcher(rec agent) error {
 // fileName makes a session id safe as part of a file name.
 func fileName(id string) string { return strings.NewReplacer(":", "_", "/", "_").Replace(id) }
 
-// WatchSession reconciles session key until neither its lead nor a narrator
-// is live in it, so departures are noticed without a hook, the lead's
-// watchdog runs, and the narrator hears what changed. A second watcher finds
+// WatchSession reconciles session key until its lead is no longer live in
+// it, so departures are noticed without a hook, the lead's watchdog runs,
+// and the session's view follows what changed. A second watcher finds
 // the lock held and returns.
 func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 	lockCtx, cancel := context.WithTimeout(ctx, time.Second)
@@ -140,7 +153,7 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 		if err != nil {
 			return err
 		}
-		lead, err := e.leadRuleOf(key, recs)
+		lead, err := e.leadRuleOf(key)
 		if err != nil {
 			return err
 		}
@@ -170,8 +183,8 @@ func (e Env) WatchSession(ctx context.Context, key core.SessionKey) error {
 	}
 }
 
-// superviseWatched brings back the wakers no hook would: an idle lead's or
-// narrator's (keepers), which runs no hook until mail wakes it, and that of
+// superviseWatched brings back the wakers no hook would: an idle lead's
+// (keepers), which runs no hook until mail wakes it, and that of
 // any agent of the session whose adoption ran out of its hook's time before
 // its waker came up, which only its next hook would finish. A failure is
 // logged; the next look tries again.
@@ -195,12 +208,13 @@ func (e Env) superviseWatched(ctx context.Context, key core.SessionKey, keepers 
 }
 
 // watchOnce looks at session key once: it reconciles the session, runs the
-// watchdog for its live lead (among keepers), and tells each live narrator
-// what changed.
+// watchdog for its live lead (among keepers), rebuilds the session's view
+// when it moved (refreshMovedView), and keeps each wait on the user in the
+// Epic's Hub inbox (watchAttention).
 func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent) error {
 	ctx, cancel := context.WithTimeout(ctx, watchBudget)
 	defer cancel()
-	lead, err := e.leadRuleOf(key, nil)
+	lead, err := e.leadRuleOf(key)
 	if err != nil {
 		return err
 	}
@@ -223,10 +237,59 @@ func (e Env) watchOnce(ctx context.Context, key core.SessionKey, keepers []agent
 			e.watchdog(ctx, r, s)
 		}
 	}
+	// Like the watchdog's, a failed rebuild is logged, never counted against
+	// the watcher.
+	if err := e.refreshMovedView(ctx, key); err != nil {
+		fmt.Fprintf(Diagnostics, "rebuild the view of %s: %v\n", key.SessionID, err)
+	}
+	return e.watchAttention(ctx, key)
+}
+
+// refreshMovedView rebuilds session key's view.json (refreshView, keeping
+// the lead's narrative and progress) when the session's pulse moved since
+// the view was written; a quiet session costs no amq read.
+func (e Env) refreshMovedView(ctx context.Context, key core.SessionKey) error {
+	pulse, err := e.sessionPulse(key)
+	if err != nil {
+		return err
+	}
+	if b, ok, err := e.Store.ReadView(key.SessionID); err != nil {
+		return err
+	} else if ok {
+		var prev SessionView
+		if json.Unmarshal(b, &prev) == nil && prev.AsOf.Pulse == pulse.Digest() {
+			return nil
+		}
+	}
+	_, err = e.refreshView(ctx, key, RefreshRequest{})
+	return err
+}
+
+// watchAttention keeps in the Epic's Hub inbox, once per wait, each live
+// member of session key whose attention marks a wait on the user
+// (attention), and rings the Hub's personal agent for it.
+func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
+	members, err := e.sessionMembers(key)
+	if err != nil {
+		return err
+	}
 	var errs []error
-	for _, r := range keepers {
-		if r.Role == core.NarratorRole {
-			errs = append(errs, e.tellNarrator(ctx, key, r))
+	for _, r := range members {
+		if !r.Live() {
+			continue
+		}
+		marks, err := e.attention(r)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, m := range marks {
+			since, ok := strings.CutPrefix(m, attentionWaiting+"@")
+			if !ok {
+				continue
+			}
+			body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `rex-amq-adapter epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
+			errs = append(errs, e.noteAttentionInHub(ctx, r, attentionWaiting, since, body))
 		}
 	}
 	return errors.Join(errs...)

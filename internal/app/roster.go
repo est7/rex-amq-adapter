@@ -209,7 +209,7 @@ func (e Env) retireEpicRoster(ctx context.Context, epic core.SessionKey) (Roster
 
 // SweepRoster takes every handle that will never be resumed out of the root:
 // the records departed for epic_closed (identities forgotten), those retired
-// (identities forgotten once their Epic is closed, kept for its narrator's
+// (identities forgotten once their Epic is closed, kept for its view's
 // pulse until then), and mailboxes of handles with no identity that the
 // adapter named (core.LooksLikeHandle). Mailboxes of other names are left.
 func (e Env) SweepRoster(ctx context.Context) (RosterReport, error) {

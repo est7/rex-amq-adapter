@@ -22,11 +22,6 @@ claude = { model = "opus", effort = "high" }
 agy = { model = "gemini-4-carbon-high", effort = "high" }
 codex = { model = "gpt-6.1-sol", effort = "high" }
 
-[role.narrator]
-harness = ["agy", "claude"]
-agy = { model = "gemini-4-hydrogen-low" }
-claude = { model = "haiku", effort = "low" }
-
 [role.architect]
 harness = ["claude", "codex", "agy"]
 claude = { model = "opus", effort = "max" }

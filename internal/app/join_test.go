@@ -120,12 +120,12 @@ func TestJoiningTheSessionsOwnCrewOrARole(t *testing.T) {
 	}
 }
 
-// A narrator or personal agent never joins a crew, and is never briefed with
-// its session's crew.
+// A personal agent or a consultant never joins a crew, and a refused join
+// claims nothing.
 func TestStealthAgentsTakeNoCrew(t *testing.T) {
 	e, _ := joinWorld(t, "Window 1a2b3c4d", "block:b")
 	ctx := context.Background()
-	for _, role := range []string{core.NarratorRole, core.PersonalRole} {
+	for _, role := range []string{core.ConsultantRole, core.PersonalRole} {
 		if _, err := e.Join(ctx, Location{Block: "block:a"}, "pair", role); !errors.Is(err, ErrRefused) {
 			t.Errorf("join pair --role %s: %v, want ErrRefused", role, err)
 		}
@@ -133,33 +133,22 @@ func TestStealthAgentsTakeNoCrew(t *testing.T) {
 	if _, ok, _ := e.Store.SessionCrew("session:s"); ok {
 		t.Error("a refused stealth join claimed the crew")
 	}
-	if _, err := e.Join(ctx, Location{Block: "block:b"}, "pair", ""); err != nil {
-		t.Fatal(err)
-	}
-	j, err := e.Join(ctx, Location{Block: "block:a"}, "", core.NarratorRole)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(j.Briefing, "Team conventions") || !strings.Contains(j.Briefing, "narrator") {
-		t.Errorf("a narrator in a crew's session was briefed with the crew:\n%s", j.Briefing)
-	}
-	if _, err := e.Join(ctx, Location{Block: "block:a"}, "pair", "implementer"); !errors.Is(err, ErrRefused) {
-		t.Errorf("a narrator joining a crew: %v, want ErrRefused", err)
-	}
-	if _, n := startPi(t, e, "block:a", "s1"); strings.Contains(n, "Team conventions") {
-		t.Errorf("a narrator's start notice carried the crew:\n%s", n)
-	}
 }
 
-func TestJoiningAsTheOrchestratorStartsItsWatcher(t *testing.T) {
+// Joining as the role an Epic's policy names its lead makes the agent the
+// lead, whose join starts the session's watcher.
+func TestJoiningAsTheLeadStartsItsWatcher(t *testing.T) {
 	e, _ := joinWorld(t, "Window 1a2b")
+	if err := e.Store.PutSessionPolicy(epicPolicy("session:s", fakeServer, "", "claude-90", e.Now())); err != nil {
+		t.Fatal(err)
+	}
 	started := filepath.Join(t.TempDir(), "started")
 	self := filepath.Join(t.TempDir(), "self.sh")
 	if err := os.WriteFile(self, []byte("#!/bin/sh\necho \"$*\" >>'"+started+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	e.SelfBin = self
-	if _, err := e.Join(context.Background(), Location{Block: "block:a"}, "", "orchestrator"); err != nil {
+	if _, err := e.Join(context.Background(), Location{Block: "block:a"}, "", implementerRole); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
@@ -167,7 +156,7 @@ func TestJoiningAsTheOrchestratorStartsItsWatcher(t *testing.T) {
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatal("joining as the orchestrator did not start its watcher")
+			t.Fatal("joining as the lead did not start its watcher")
 		}
 	}
 }

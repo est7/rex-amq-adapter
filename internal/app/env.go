@@ -42,7 +42,7 @@ type Terminal interface {
 	// NewSession creates a session with one window per pane, all or none
 	// (Epics, internal/app/epic.go).
 	NewSession(ctx context.Context, label string, panes []rex.Pane) (session string, windows, blocks []string, err error)
-	// The orchestrator watchdog's layout calls (internal/app/watchdog.go).
+	// The lead's watchdog's layout calls (internal/app/watchdog.go).
 	Size(ctx context.Context, block string) (rex.Size, error)
 	DetachBlock(ctx context.Context, session, block string) error
 	ResizeBlock(ctx context.Context, block string, columns, rows int) error

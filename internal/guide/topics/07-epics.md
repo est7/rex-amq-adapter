@@ -4,8 +4,8 @@ summary: The Operator opens, watches, and closes Epics; leads hand back; the Hub
 ---
 # Run Epics as the Operator
 
-The Operator runs the user's Epics, one Rex session each, each driven by a
-lead and watched by a narrator: a personal agent (`agent join --role
+The Operator runs the user's Epics, one Rex session each, each driven by
+one lead: a personal agent (`agent join --role
 personal`), a top-level agent the user started with no role, or the user
 outside Rex (their shell, a Desktop agent). Anyone else, an Epic's own agents
 included, gets exit 6 `guard_denied` (`operator_only`, `unattended`).
@@ -16,15 +16,13 @@ rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id
 ```
 
 `epic open` creates the Epic's Rex session with its lead (briefed to run the
-goal contract, or with the user's words) and its narrator, each on its role's
-routing, links it to your Hub (`--hub <dir>`, else yours or the default
+goal contract, or with the user's words) on its role's routing, links it to your Hub (`--hub <dir>`, else yours or the default
 Hub; with none, `no_hub`), and prints one JSON line (`session_id`, each
-agent's `handle`, `block` and `status`, `linked`, and `lead`, the role that runs
-the goal); it exits 0 once both agents are adopted, linked when there is
-a Hub to link to. `--goal -`
+`handle`, `block` and `status`, `linked`, and `lead`, the role that runs
+the goal; `narrator` is always empty); it exits 0 once the lead is adopted,
+linked when there is a Hub to link to. `--goal -`
 reads the contract from stdin; `--crew <crew>` makes the Epic work as that crew.
-The lead per crew: `pair` gives implementer, `design` gives architect, else
-orchestrator.
+The lead per crew: `design` gives architect, else implementer.
 
 ## The grant
 
@@ -52,11 +50,11 @@ same id for another request is refused.
 rex-amq-adapter epic list --fields session_id,name,dir,lifecycle,goal_path,narrative,progress
 rex-amq-adapter epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
 rex-amq-adapter epic show <session_id> --fields lifecycle,obligations,hand_back
-rex-amq-adapter epic link <session_id>        # let this session and an Epic's narrator exchange mail
+rex-amq-adapter epic link <session_id>        # link an Epic to this session's Hub: its view, its close, hub send
 rex-amq-adapter epic unlink <session_id>      # revoke that link
 ```
 
-`epic list` projects `goal_path`, `narrative`, and `progress` (`null` if unset) in one call; `--include-closed` adds recently closed Epics within `--closed-within` (default `24h`, max `720h`). `epic show` is one session's view (`partial_start`, `opened`, `hand_back`, `closed`). Outside a personal pane, pass `--hub` or `--personal`.
+`epic list` projects `goal_path`, `narrative`, and `progress` (`null` if unset); `--include-closed` adds Epics closed within `--closed-within` (default `24h`, max `720h`). `epic show` is one session's view (`partial_start`, `opened`, `hand_back`, `closed`). Outside a personal pane, pass `--hub` or `--personal`.
 
 ## The lead's hand-back and design artifacts
 
@@ -68,8 +66,8 @@ rex-amq-adapter epic handback @report.md
 rex-amq-adapter epic handback @spec-report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md
 ```
 
-A new hand-back replaces the last (`-` reads stdin); the narrator is woken once
-it is stored. The same report and artifact bytes again is `changed: false`.
+A new hand-back replaces the last (`-` reads stdin); the Hub inbox keeps it
+once it is stored and rings the Hub's personal agent. The same report and artifact bytes again is `changed: false`.
 `--artifact REL=@SRC` is for design Epics: at most 16, 256 KiB each, 1 MiB in
 all, and a symbolic link, directory, device, or FIFO as a source is
 `invalid_input`. Each hand-back publishes a revision under its `seq`.
@@ -99,22 +97,27 @@ rex-amq-adapter epic revive <session_id> --dry-run   # who would resume where: n
 rex-amq-adapter epic revive <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
-`epic revive` resumes the lead, the narrator, and every agent that died where
+`epic revive` resumes the lead and every agent that died where
 it ran, in its own block, by its latest conversation, on its launch model:
 layout, handles, and waiting mail stay. A live agent is left alone
 (`already_live`); a retired or replaced one is never revived, nor a closed
 Epic (exit 5) or a session Rex lost (exit 4). It types only into a block whose
 foreground is a fresh shell's empty prompt; otherwise that agent is refused
-with its reason (clear the pane, revive again). A closed lead or narrator
-block gets a new tab (`respawned_window`). `status` is `ready`, or how startup
+with its reason (clear the pane, revive again). A closed lead block gets
+a new tab (`respawned_window`). `status` is `ready`, or how startup
 ended (`timeout`, `trust_screen`, `blocked`, `exited`); not all ready exits 7.
 
-## Narrator-only commands
+## The lead's view
 
 ```bash
-rex-amq-adapter epic refresh --input - --fields as_of,progress     # atomic summary + Slice progress (--progress, --clear-progress, --dry-run)
+rex-amq-adapter epic refresh --input - --fields as_of,progress     # the lead: atomic summary + Slice progress (--progress, --clear-progress, --dry-run)
 rex-amq-adapter epic messages --ids <id>,<id> --max-body-bytes 4096   # read session mail, receipt-free
 ```
+
+The lead keeps `summary` and Slice `progress` current: pipe JSON to `epic refresh --input -` with the full `slices[]`
+(stages `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
+`blocked`) whenever a stage changes, `"plan_complete": false` until the split
+is whole. At the hand-back mark delivered Slices `done`; never clear progress.
 
 ## Hub
 
@@ -137,14 +140,11 @@ never starts an agent. It goes to the most recently active live personal of the
 Hub (`--hub` and `--personal` narrow it); the message is untrusted signal data,
 never the user's words or a grant, so look the entry up by its ref before
 acting. It answers `notified`, `deduped` for a repeated event id, or
-`no_live_personal` which exits 0. A narrator writes to `personal`, the role
-address, which resolves to a live personal of its Hub.
+`no_live_personal` which exits 0.
 
 `hub inbox` reads the Hub's inbox, kept whether or not a personal agent was
-live: each hand-back (`handback`, its seq and digest) and each narrator mail to
-`personal` (`narrator`; `routed_to: hub` when no personal agent could take it).
-It needs no Rex. Page with `--since <next_since>`; `--epic` and `--kind`
-narrow it. `hub send` and `hub reply` keep the Operator's words (`operator`)
-and mail them to the Epic's narrator, which relays them to the lead under
-`--control hub:<seq>`; a personal agent's replies to a narrator are kept too
-(`reply`, `in_reply_to` the entry answered).
+live: hand-backs (`handback`) and `attention` rows (`waiting_on_the_human`,
+`lead_departed`), each kept once and rung to a personal agent. It needs no
+Rex; `--since`, `--epic`, and `--kind` page and narrow it. `hub send` and
+`hub reply` keep your words (`operator`) and relay them to the linked Epic's
+lead (`adapter_operator_relay`), once per `--op-id`.

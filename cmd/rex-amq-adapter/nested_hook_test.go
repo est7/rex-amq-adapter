@@ -38,7 +38,7 @@ func TestNestedHarnessHookExitsZeroAndLeavesTheOwner(t *testing.T) {
 
 	s := store.Store{P: store.Paths{Home: dir}}
 	now := time.Now().UTC()
-	owner := testAgent{Handle: "claude-07", Kind: core.Claude, Role: core.OrchestratorRole, Server: "unix:///test.sock", BlockID: "block:pane",
+	owner := testAgent{Handle: "claude-07", Kind: core.Claude, Role: "implementer", Server: "unix:///test.sock", BlockID: "block:pane",
 		SessionID: "session:1", WindowID: "window:1", AgentPID: os.Getppid(), AgentSessionID: "owner", AdoptedAt: now, FirstAdoptedAt: now}
 	if err := putAgent(s, owner); err != nil {
 		t.Fatal(err)

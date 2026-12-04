@@ -15,7 +15,7 @@ func flaggedSet(hs ...Handle) func(Handle) bool {
 func TestErrorRecipientFallbackAvoidsEverySkippedFamily(t *testing.T) {
 	rec := Peer{Handle: "codex-01", Kind: Codex, Role: "implementer", Parent: "claude-01"}
 	summoner := Peer{Handle: "claude-01", Kind: Claude}
-	orch := Peer{Handle: "pi-01", Kind: Pi, Role: OrchestratorRole}
+	orch := Peer{Handle: "pi-01", Kind: Pi, Role: "implementer", Lead: true}
 	orchSibling := Peer{Handle: "pi-02", Kind: Pi}
 	other := Peer{Handle: "agy-01", Kind: Agy}
 	isFlagged := flaggedSet("claude-01", "pi-01")
@@ -56,7 +56,7 @@ func TestErrorRecipientFallbackAvoidsFamiliesOfSkippedTabOwners(t *testing.T) {
 func TestErrorRecipientTurnLimitNeverFallsBackAcrossFamilies(t *testing.T) {
 	rec := Peer{Handle: "codex-01", Kind: Codex, Parent: "claude-01"}
 	summoner := Peer{Handle: "claude-01", Kind: Claude}
-	orch := Peer{Handle: "pi-01", Kind: Pi, Role: OrchestratorRole}
+	orch := Peer{Handle: "pi-01", Kind: Pi, Role: "implementer", Lead: true}
 	other := Peer{Handle: "agy-01", Kind: Agy}
 
 	for name, tc := range map[string]struct {
@@ -82,7 +82,7 @@ func TestErrorRecipientPrecedence(t *testing.T) {
 	summoner := Peer{Handle: "claude-01", Kind: Claude, Window: "w2", AdoptedAt: t0}
 	lead := Peer{Handle: "claude-02", Kind: Claude, Role: "architect", Window: "w1", AdoptedAt: t0.Add(3 * time.Minute)}
 	tabOwner := Peer{Handle: "claude-03", Kind: Claude, Window: "w1", AdoptedAt: t0}
-	orch := Peer{Handle: "claude-09", Kind: Claude, Role: OrchestratorRole, Window: "w2", AdoptedAt: t0}
+	orch := Peer{Handle: "claude-09", Kind: Claude, Role: "implementer", Window: "w2", AdoptedAt: t0, Lead: true}
 	other := Peer{Handle: "agy-01", Kind: Agy, Window: "w2", AdoptedAt: t0}
 	// Lowest precedence first, so slice order cannot stand in for the chain.
 	peers := []Peer{other, orch, tabOwner, lead, summoner, rec}
@@ -94,7 +94,7 @@ func TestErrorRecipientPrecedence(t *testing.T) {
 		{"claude-01", "its summoner"},
 		{"claude-02", "its crew lead"},
 		{"claude-03", "its tab owner"},
-		{"claude-09", "the session's orchestrator"},
+		{"claude-09", "the session's lead"},
 		{"agy-01", "another model family because claude-01 is flagged"},
 		{"", ""},
 	}

@@ -12,14 +12,14 @@ export const state = (v) => {
       : "Reason prepared, placement unchanged";
   }
   if (v.gatePC === "snapshotted") {
-    if (v.msgState === "inbox" && v.role === "orchestrator" && v.snapRole === "none") {
-      return "Stale snapshot, OpControl in inbox";
+    if (v.msgState === "inbox" && v.role === "lead" && v.snapRole === "none") {
+      return "Stale snapshot, relay in inbox";
     }
-    if (v.msgState === "inbox") return "Fresh snapshot, OpControl in inbox";
-    if (v.role === "orchestrator" && v.snapRole === "none") return "Stale snapshot, role changed";
+    if (v.msgState === "inbox") return "Fresh snapshot, relay in inbox";
+    if (v.role === "lead" && v.snapRole === "none") return "Stale snapshot, role changed";
     return "Snapshot held, inbox empty";
   }
-  return v.role === "orchestrator" ? "Idle, reader is orchestrator" : "Idle, reader has no role";
+  return v.role === "lead" ? "Idle, reader is the lead" : "Idle, reader has no role";
 };
 
 export const group = (v) => {
@@ -41,9 +41,9 @@ export const step = (action, from, to) => {
     case "GateReadSnapshot":
       return "gate reads agent snapshot";
     case "CommitRoleChange":
-      return "agent takes orchestrator role";
-    case "NarratorPostControl":
-      return "narrator sends OpControl";
+      return "agent becomes the lead";
+    case "OperatorRelay":
+      return "Operator relays to the lead";
     case "MoveReader":
       return "reader moves to another Epic";
     case "ReplaceOrDepartReader":

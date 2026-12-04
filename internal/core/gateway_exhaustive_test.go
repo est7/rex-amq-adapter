@@ -39,9 +39,8 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	roles := []string{
 		"",
 		"implementer",
-		OrchestratorRole,
+		"reviewer",
 		PersonalRole,
-		NarratorRole,
 		ConsultantRole,
 	}
 
@@ -50,7 +49,6 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	opKinds := []OpKind{
 		OpSend,
 		OpReply,
-		OpControl,
 		OpNotify,
 		OpOperatorRelay,
 	}
@@ -127,10 +125,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	}
 	var baseOps []baseOpSpec
 	for _, kind := range opKinds {
-		reqIDs := []string{""}
-		if kind == OpControl {
-			reqIDs = []string{"", "req-1"}
-		}
+		reqIDs := []string{"", "req-1"}
 		opHubs := []HubKey{""}
 		if kind == OpOperatorRelay {
 			opHubs = []HubKey{"", hub1, hub2}
@@ -156,8 +151,8 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	// non-fence historical metadata (Handle, Role, Lead, Hub) differs, reflecting
 	// real provenance records stored before an in-place role/lead/Hub change.
 	driftedAddressed := func(r Endpoint) Endpoint {
-		otherRole := OrchestratorRole
-		if r.Role == OrchestratorRole {
+		otherRole := "implementer"
+		if r.Role == "implementer" {
 			otherRole = "implementer"
 		}
 		otherHub := hub1
@@ -200,17 +195,6 @@ func TestCanExchangeExhaustive(t *testing.T) {
 	hasHubEpicLink := func(links []Link, epic SessionKey, hub HubKey) bool {
 		return hub != "" && slices.ContainsFunc(links, func(l Link) bool {
 			return l.Epic == epic && l.Hub == hub
-		})
-	}
-
-	hasPersonalNarratorLink := func(links []Link, personal, narrator Endpoint) bool {
-		return slices.ContainsFunc(links, func(l Link) bool {
-			if l.Epic != narrator.Session() {
-				return false
-			}
-			hubMatch := l.Hub != "" && personal.Hub == l.Hub
-			sessMatch := l.Personal.Server != "" && l.Personal.SessionID != "" && l.Personal == personal.Session()
-			return hubMatch || sessMatch
 		})
 	}
 
@@ -263,11 +247,11 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						}
 					}
 
-					// Obligation 2: Unverified fail-closed for Stealth (Personal, Narrator,
-					// and Consultant) recipients; Unverified must not alter decisions for
+					// Obligation 2: Unverified fail-closed for Stealth (Personal and
+					// Consultant) recipients; Unverified must not alter decisions for
 					// non-Stealth recipients.
 					if baseOp.Unverified {
-						if r.Role == PersonalRole || r.Role == NarratorRole || r.Role == ConsultantRole {
+						if r.Role == PersonalRole || r.Role == ConsultantRole {
 							if got.Allow || got.Reason != ReasonUnverified {
 								t.Fatalf("Unverified fail-closed violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 							}
@@ -285,7 +269,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 					// Checked before OpNotify, OpOperatorRelay, self, and all generic rules:
 					// a consultant exchanges only verified, non-system OpSend/OpReply with a
 					// placed Personal agent in the same session or same nonempty Hub, never
-					// with itself, another consultant, a worker, a narrator, or via links.
+					// with itself, another consultant, an Epic member, or via links.
 					if s.Role == ConsultantRole || r.Role == ConsultantRole {
 						otherIsPersonal := (s.Role == ConsultantRole && r.Role == PersonalRole) ||
 							(r.Role == ConsultantRole && s.Role == PersonalRole)
@@ -305,10 +289,11 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 4: OpOperatorRelay is dedicated to system self-relay to a placed,
-					// Hub-linked Narrator and never falls through to self or generic linked rules.
+					// Obligation 4: OpOperatorRelay is dedicated to system self-mail to the
+					// placed lead of a Hub-linked Epic and never falls through to self or
+					// generic rules.
 					if baseOp.Kind == OpOperatorRelay {
-						wantAllow := baseOp.System && s.Handle == r.Handle && r.Role == NarratorRole &&
+						wantAllow := baseOp.System && s.Handle == r.Handle && r.Lead &&
 							rPlaced && hasHubEpicLink(links, r.Session(), baseOp.Hub)
 						if got.Allow != wantAllow {
 							t.Fatalf("OpOperatorRelay policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
@@ -358,20 +343,13 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 7: Personal <-> Non-Personal, non-Consultant channel
-					// (only a linked Narrator qualifies; Consultant was handled in Obligation 3).
+					// Obligation 7: a Personal agent mails no Epic member, linked or not
+					// (Consultant was handled in Obligation 3): what an Epic tells the
+					// user goes through the Hub's inbox.
 					if s.Role == PersonalRole || r.Role == PersonalRole {
-						p, other := s, r
-						if r.Role == PersonalRole {
-							p, other = r, s
-						}
-						wantAllow := other.Role == NarratorRole && sPlaced && rPlaced && hasPersonalNarratorLink(links, p, other)
-						if got.Allow != wantAllow {
-							t.Fatalf("Personal/Narrator channel violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
-								got, wantAllow, s, r, baseOp, links)
-						}
-						if wantAllow && got.Reason != ReasonLinked {
-							t.Fatalf("Personal/Narrator allowed with wrong reason: got=%+v", got)
+						if got.Allow || got.Reason != ReasonPersonalOnly {
+							t.Fatalf("Personal/member isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
+								got, s, r, baseOp, links)
 						}
 						continue
 					}
@@ -384,18 +362,11 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 9: Outside (unplaced) sender reaches placed non-Narrators only
+					// Obligation 9: Outside (unplaced) sender reaches placed members
 					// (Personal and Consultant were handled in Obligations 3, 6, and 7).
 					if !sPlaced {
-						wantAllow := r.Role != NarratorRole
-						if got.Allow != wantAllow {
-							t.Fatalf("Outside sender rule violated: got=%+v wantAllow=%v for s=%+v r=%+v", got, wantAllow, s, r)
-						}
-						if wantAllow && got.Reason != ReasonOutside {
-							t.Fatalf("Outside sender allowed with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && got.Reason != ReasonNarratorObserves {
-							t.Fatalf("Outside sender to narrator denied with wrong reason: got=%+v", got)
+						if !got.Allow || got.Reason != ReasonOutside {
+							t.Fatalf("Outside sender rule violated: got=%+v for s=%+v r=%+v", got, s, r)
 						}
 						continue
 					}
@@ -409,43 +380,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						continue
 					}
 
-					// Obligation 11: Same-Epic Narrator inbound (system non-narrator mail only).
-					if r.Role == NarratorRole {
-						wantAllow := baseOp.System && s.Role != NarratorRole
-						if got.Allow != wantAllow {
-							t.Fatalf("Narrator inbound rule violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
-								got, wantAllow, s, r, baseOp)
-						}
-						if wantAllow && got.Reason != ReasonSystem {
-							t.Fatalf("Narrator system inbound allowed with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && got.Reason != ReasonNarratorObserves {
-							t.Fatalf("Narrator inbound denied with wrong reason: got=%+v", got)
-						}
-						continue
-					}
-
-					// Obligation 12: Same-Epic Narrator outbound (OpControl with RequestID to Orchestrator/Lead only).
-					if s.Role == NarratorRole {
-						targetIsLead := r.Role == OrchestratorRole || r.Lead
-						wantAllow := targetIsLead && baseOp.Kind == OpControl && baseOp.ControlRequestID != ""
-						if got.Allow != wantAllow {
-							t.Fatalf("Narrator outbound rule violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
-								got, wantAllow, s, r, baseOp)
-						}
-						if wantAllow && got.Reason != ReasonControl {
-							t.Fatalf("Narrator control allowed with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && targetIsLead && got.Reason != ReasonNarratorRoutine {
-							t.Fatalf("Narrator routine mail to lead denied with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && !targetIsLead && got.Reason != ReasonNarratorWorker {
-							t.Fatalf("Narrator mail to worker denied with wrong reason: got=%+v", got)
-						}
-						continue
-					}
-
-					// Obligation 13: Same-Epic ordinary peers positive obligation.
+					// Obligation 11: Same-Epic ordinary peers positive obligation.
 					if !got.Allow || got.Reason != ReasonSameEpic {
 						t.Fatalf("Same-Epic peer positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
 					}
@@ -463,23 +398,19 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		c1 := Endpoint{Handle: "c1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Generation: 1, Hub: hub1}
 		c2SameHub := Endpoint{Handle: "c2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Generation: 1, Hub: hub1}
 		cUnplaced := Endpoint{Handle: "c2", Role: ConsultantRole, Generation: 1, Hub: hub1}
-		narrA := Endpoint{Handle: "n1", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1}
-		narrA2 := Endpoint{Handle: "n2", Role: NarratorRole, Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
-		orchA := Endpoint{Handle: "o1", Role: OrchestratorRole, Server: srv1, SessionID: sessA, Generation: 1}
-		pairLeadA := Endpoint{Handle: "i1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
+		leadA := Endpoint{Handle: "o1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: true}
 		workerA := Endpoint{Handle: "w1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1}
 
 		priorGen := p1
 		priorGen.Generation = 0
 		priorGenC1 := c1
 		priorGenC1.Generation = 0
-		driftedOrchAddr := Endpoint{Handle: "o1", Role: "implementer", Server: srv1, SessionID: sessA, Generation: 1, Lead: false}
+		driftedLeadAddr := Endpoint{Handle: "o1", Role: "reviewer", Server: srv1, SessionID: sessA, Generation: 1, Lead: false}
 		driftedPeerAddr := Endpoint{Handle: "p2", Role: "", Server: srv1, SessionID: sessB, Generation: 1, Hub: ""}
 		driftedConsultAddr := Endpoint{Handle: "c2", Role: "", Server: srv1, SessionID: sessB, Generation: 1, Hub: ""}
 		driftedFromConsultAddr := Endpoint{Handle: "o1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Generation: 1, Hub: hub1}
 
-		hubLink := []Link{{Hub: hub1, Epic: narrA.Session()}}
-		degenerateLink := []Link{{Personal: SessionKey{}, Epic: narrA.Session()}}
+		hubLink := []Link{{Hub: hub1, Epic: leadA.Session()}}
 
 		for _, tc := range []struct {
 			name   string
@@ -500,13 +431,31 @@ func TestCanExchangeExhaustive(t *testing.T) {
 				reason: ReasonFenced,
 			},
 			{
-				name:   "unverified beats operator relay to linked narrator",
-				from:   narrA,
-				to:     narrA,
-				op:     Operation{Kind: OpOperatorRelay, System: true, Hub: hub1, Unverified: true},
+				name:   "operator relay reaches the lead of the linked Epic",
+				from:   leadA,
+				to:     leadA,
+				op:     Operation{Kind: OpOperatorRelay, ControlRequestID: "hub:1", System: true, Hub: hub1},
+				links:  hubLink,
+				allow:  true,
+				reason: ReasonOperatorRelay,
+			},
+			{
+				name:   "operator relay refuses a member that does not lead",
+				from:   workerA,
+				to:     workerA,
+				op:     Operation{Kind: OpOperatorRelay, ControlRequestID: "hub:1", System: true, Hub: hub1},
 				links:  hubLink,
 				allow:  false,
-				reason: ReasonUnverified,
+				reason: ReasonRelayNotLinked,
+			},
+			{
+				name:   "operator relay refuses a lead linked to another Hub",
+				from:   leadA,
+				to:     leadA,
+				op:     Operation{Kind: OpOperatorRelay, ControlRequestID: "hub:1", System: true, Hub: hub2},
+				links:  hubLink,
+				allow:  false,
+				reason: ReasonRelayNotLinked,
 			},
 			{
 				name:   "unverified beats personal peer same hub",
@@ -541,38 +490,30 @@ func TestCanExchangeExhaustive(t *testing.T) {
 				reason: ReasonPersonalOnly,
 			},
 			{
-				name:   "personal to non-narrator denied as personal_only",
+				name:   "personal to the lead of a linked Epic denied as personal_only",
 				from:   p1,
-				to:     orchA,
+				to:     leadA,
 				op:     Operation{Kind: OpSend},
 				links:  hubLink,
 				allow:  false,
 				reason: ReasonPersonalOnly,
 			},
 			{
-				name:   "degenerate unplaced personal link never matches",
-				from:   p1,
-				to:     narrA,
+				name:   "linked lead to personal denied as personal_only",
+				from:   leadA,
+				to:     p1,
 				op:     Operation{Kind: OpSend},
-				links:  degenerateLink,
+				links:  hubLink,
 				allow:  false,
-				reason: ReasonNotLinked,
+				reason: ReasonPersonalOnly,
 			},
 			{
-				name:   "narrator to second narrator denied even with system and lead flags",
-				from:   narrA,
-				to:     narrA2,
-				op:     Operation{Kind: OpControl, ControlRequestID: "req-1", System: true},
-				allow:  false,
-				reason: ReasonNarratorObserves,
-			},
-			{
-				name:   "drifted historical role in Addressed still allows narrator OpControl to orchestrator",
-				from:   narrA,
-				to:     orchA,
-				op:     Operation{Kind: OpControl, ControlRequestID: "req-1", Addressed: &driftedOrchAddr},
+				name:   "drifted historical role and lead in Addressed still allow a same-Epic send to the lead",
+				from:   workerA,
+				to:     leadA,
+				op:     Operation{Kind: OpSend, Addressed: &driftedLeadAddr},
 				allow:  true,
-				reason: ReasonControl,
+				reason: ReasonSameEpic,
 			},
 			{
 				name:   "drifted historical role/hub in Addressed still allows same-Hub personal peer",
@@ -581,22 +522,6 @@ func TestCanExchangeExhaustive(t *testing.T) {
 				op:     Operation{Kind: OpSend, Addressed: &driftedPeerAddr},
 				allow:  true,
 				reason: ReasonPersonalPeer,
-			},
-			{
-				name:   "narrator OpControl reaches pair lead",
-				from:   narrA,
-				to:     pairLeadA,
-				op:     Operation{Kind: OpControl, ControlRequestID: "req-2"},
-				allow:  true,
-				reason: ReasonControl,
-			},
-			{
-				name:   "narrator OpControl refuses ordinary worker",
-				from:   narrA,
-				to:     workerA,
-				op:     Operation{Kind: OpControl, ControlRequestID: "req-2"},
-				allow:  false,
-				reason: ReasonNarratorWorker,
 			},
 			{
 				name:   "fenced beats unverified and consultant isolation",
@@ -682,7 +607,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 			{
 				name:   "drifted historical consultant role in Addressed still allows live same-Epic peer",
 				from:   workerA,
-				to:     orchA,
+				to:     leadA,
 				op:     Operation{Kind: OpSend, Addressed: &driftedFromConsultAddr},
 				allow:  true,
 				reason: ReasonSameEpic,
@@ -697,27 +622,26 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		}
 	})
 
-	// Auxiliary irrelevance invariants: sender.Lead, ControlRequestID outside OpControl,
-	// and op.Hub outside OpOperatorRelay must never change any gateway decision.
+	// Auxiliary irrelevance invariants: sender.Lead, ControlRequestID, and op.Hub
+	// outside OpOperatorRelay must never change any gateway decision.
 	t.Run("auxiliary_invariance", func(t *testing.T) {
 		probeSenders := []Endpoint{
 			{Handle: "h1", Role: "", Server: srv1, SessionID: sessA},
 			{Handle: "h1", Role: "implementer", Server: srv1, SessionID: sessA},
-			{Handle: "h1", Role: OrchestratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h1", Role: "implementer", Server: srv1, SessionID: sessA},
 			{Handle: "h1", Role: PersonalRole, Server: srv1, SessionID: sessA, Hub: hub1},
-			{Handle: "h1", Role: NarratorRole, Server: srv1, SessionID: sessA},
 			{Handle: "h1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Hub: hub1},
 		}
 		probeRecipients := []Endpoint{
 			{Handle: "h1", Role: PersonalRole, Server: srv1, SessionID: sessA, Hub: hub1},
-			{Handle: "h1", Role: NarratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h1", Role: "implementer", Server: srv1, SessionID: sessA, Lead: true},
 			{Handle: "h1", Role: ConsultantRole, Server: srv1, SessionID: sessA, Hub: hub1},
 			{Handle: "h2", Role: "implementer", Server: srv1, SessionID: sessA},
 			{Handle: "h2", Role: "implementer", Server: srv1, SessionID: sessA, Lead: true},
-			{Handle: "h2", Role: OrchestratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h2", Role: "implementer", Server: srv1, SessionID: sessA},
 			{Handle: "h2", Role: PersonalRole, Server: srv1, SessionID: sessB, Hub: hub1},
 			{Handle: "h2", Role: PersonalRole, Server: srv1, SessionID: sessB, Hub: hub2},
-			{Handle: "h2", Role: NarratorRole, Server: srv1, SessionID: sessA},
+			{Handle: "h2", Role: "reviewer", Server: srv1, SessionID: sessB},
 			{Handle: "h2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Hub: hub1},
 			{Handle: "h2", Role: ConsultantRole, Server: srv1, SessionID: sessB, Hub: hub2},
 		}
@@ -730,9 +654,6 @@ func TestCanExchangeExhaustive(t *testing.T) {
 						for _, sys := range []bool{false, true} {
 							for _, unv := range []bool{false, true} {
 								base := Operation{Kind: kind, System: sys, Unverified: unv}
-								if kind == OpControl {
-									base.ControlRequestID = "req-1"
-								}
 								if kind == OpOperatorRelay {
 									base.Hub = hub1
 								}
@@ -740,12 +661,10 @@ func TestCanExchangeExhaustive(t *testing.T) {
 								if dWithLead := CanExchange(sLead, r, base, links); dNoLead != dWithLead {
 									t.Fatalf("sender.Lead affected CanExchange: s=%+v r=%+v op=%+v noLead=%+v withLead=%+v", s, r, base, dNoLead, dWithLead)
 								}
-								if kind != OpControl {
-									opWithReq := base
-									opWithReq.ControlRequestID = "req-1"
-									if got := CanExchange(s, r, opWithReq, links); got != dNoLead {
-										t.Fatalf("ControlRequestID leaked into %s: got=%+v want=%+v", kind, got, dNoLead)
-									}
+								opWithReq := base
+								opWithReq.ControlRequestID = "req-1"
+								if got := CanExchange(s, r, opWithReq, links); got != dNoLead {
+									t.Fatalf("ControlRequestID leaked into %s: got=%+v want=%+v", kind, got, dNoLead)
 								}
 								if kind != OpOperatorRelay {
 									opWithHub := base

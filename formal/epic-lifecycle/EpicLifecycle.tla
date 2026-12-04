@@ -107,7 +107,7 @@ VARIABLES
     \* ---------------------------------------------------------------------
     rexSessions,     \* SUBSET Sessions currently alive in Rex
     everAllocated,   \* SUBSET Sessions ever allocated in Rex (deterministic fresh pick)
-    sessionIsEpic,   \* [Sessions -> BOOLEAN] (holds 1 narrator + 1 lead)
+    sessionIsEpic,   \* [Sessions -> BOOLEAN] (holds the Epic's lead)
 
     \* ---------------------------------------------------------------------
     \* Persistent Store state on disk
@@ -196,12 +196,6 @@ AdoptFresh(op) ==
         /\ ~\E o \in OpenOps \ {op} : openOpSess[o] = s
         /\ ~(lcExists[s] /\ lcOpenOp[s] # op /\ (lcOpenOp[s] # NONE \/ lcOpenedAt[s]))
     }
-
-\* Ambiguity check against another unfinished open (epic_lifecycle.go:351-355)
-AdoptAmbiguous(op, s) ==
-    \E o \in OpenOps \ {op} :
-        /\ openOpState[o] = "creating"
-        /\ s \notin openOpPrior[o]
 
 \* Persisted session matching open op-id (recordedSessionForOpenOp, epic_lifecycle.go:338-361)
 RecordedSessionForOpen(op) ==
@@ -512,11 +506,20 @@ OpenAdoptWriteOp(op) ==
     /\ openPC = "idle"
     /\ openOpState[op] = "creating"
     /\ openOpSess[op] = NONE
+    \* Only evidence of this open binds (adoptCreated): the session its own
+    \* policy or lifecycle names, else the one its lead of this
+    \* launch was first adopted in: the identity carries the digest of the
+    \* reservation token the op recorded (a later launch reusing the handle
+    \* carries another) and the session that adoption ran in (LaunchedIn,
+    \* which a resume elsewhere does not move), and only a session the op
+    \* created holds that first adoption (createdByOp stands for it). The
+    \* label alone binds nothing.
     /\ LET fresh == AdoptFresh(op)
-       IN /\ Cardinality(fresh) = 1
-          /\ LET s == CHOOSE x \in fresh : TRUE
-             IN /\ ~AdoptAmbiguous(op, s)
-                /\ sessionIsEpic[s]
+           rec == RecordedSessionForOpen(op)
+           owned == IF rec # {} THEN rec \cap fresh ELSE fresh \cap createdByOp[op]
+       IN /\ Cardinality(owned) = 1
+          /\ LET s == CHOOSE x \in owned : TRUE
+             IN /\ sessionIsEpic[s]
                 /\ epicLock' = "open"
                 /\ openPC' = "op_written"
                 /\ openCurOp' = op
@@ -535,9 +538,10 @@ OpenAdoptWriteOp(op) ==
         hbPanicked, hbLostStored, revivedClosed, closeReviveOverlap, unlinkEffective
        >>
 
-\* OpenAdoptRecorded: retry of an EpicCreating open op finds 0 live candidates
-\* in Rex, checks persisted lifecycles and session policies for op.OpID
-\* (recordedSessionForOpenOp), binds op to that session via bindCreatingOpen,
+\* OpenAdoptRecorded: retry of an EpicCreating open op whose persisted
+\* lifecycle or session policy names a session for op.OpID
+\* (recordedSessionForOpenOp) that Rex no longer shows as a new session,
+\* whatever strangers of its label it does show, binds op to that session via bindCreatingOpen,
 \* and releases LockEpicLifecycle so reconcileOpen fails closed without creating
 \* a second Rex session. Maps to epic_lifecycle.go:338-361, 558-571.
 OpenAdoptRecorded(op) ==
@@ -545,9 +549,8 @@ OpenAdoptRecorded(op) ==
     /\ openPC = "idle"
     /\ openOpState[op] = "creating"
     /\ openOpSess[op] = NONE
-    /\ AdoptFresh(op) = {}
-    /\ RecordedSessionForOpen(op) # {}
-    /\ LET s == CHOOSE x \in RecordedSessionForOpen(op) : TRUE
+    /\ RecordedSessionForOpen(op) \ AdoptFresh(op) # {}
+    /\ LET s == CHOOSE x \in RecordedSessionForOpen(op) \ AdoptFresh(op) : TRUE
        IN /\ openOpState' = [openOpState EXCEPT ![op] = AdvanceOpenOp(@, "partial_start")]
           /\ openOpSess' = [openOpSess EXCEPT ![op] = s]
           /\ openOpPrior' = [openOpPrior EXCEPT ![op] = {}]
@@ -1385,6 +1388,17 @@ CloseOpImpliesClosedTombstone ==
 \*    and retries.
 AtMostOneSessionPerOpenOp ==
     \A op \in OpenOps : Cardinality(createdByOp[op]) <= 1
+
+\* 3b. A live session an open --op-id is bound to, and no close is killing,
+\*     is one that op created: a retry that lost its record never takes a
+\*     stranger of its label (only the open's own policy, lifecycle, or
+\*     lead lease tells). A close may still bind the session it is closing
+\*     to a creating op by PriorSessions and label (creatingOpenForClose),
+\*     so that op's retry creates no second session; that session dies.
+OpenBindsOnlyItsOwnSession ==
+    \A op \in OpenOps :
+        LET s == openOpSess[op]
+        IN (s # NONE /\ s \in rexSessions /\ ~\E c \in CloseOps : closeOpSess[c] = s) => s \in createdByOp[op]
 
 \* 4. Hand-back Seq -> Digest immutability without panic, op-id uniqueness,
 \*    and no silent loss of a replaced stored hand-back.

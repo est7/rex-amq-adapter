@@ -18,10 +18,12 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/trust"
 )
 
-// An Epic is one Rex session: an orchestrator that owns its goal and starts
-// its crew, and a narrator that watches it for the user's personal agent.
-// OpenEpic is the whole start, so a personal agent runs one command and
-// tells the user only that the Epic started.
+// An Epic is one Rex session: a lead that owns its goal and starts any peers
+// it needs. What the Epic tells the user reaches the Hub's inbox from the
+// adapter itself (hubinbox.go), and the Operator's word reaches the lead the
+// same way (hubsend.go): no agent watches the Epic for the user. OpenEpic is
+// the whole start, so a personal agent runs one command and tells the user
+// only that the Epic started.
 
 // EpicRequest is what the Operator asks for.
 type EpicRequest struct {
@@ -34,7 +36,7 @@ type EpicRequest struct {
 	// notarized beside one when there is (store.Grant). Starting agents needs
 	// a contract or the words, as summon does, and takes both.
 	Goal, GoalText, Asked string
-	Harness               string // the orchestrator's CLI; "" is the role's default
+	Harness               string // the lead's CLI; "" is the role's default
 	// Crew is the crew the Epic's session works as (Env.Join); "" for none.
 	Crew string
 	// Hub is the Hub directory to link the Epic to: a personal agent's own
@@ -52,12 +54,11 @@ type EpicRequest struct {
 
 // EpicPlan is what a dry run of OpenEpic would start.
 type EpicPlan struct {
-	Name            string    `json:"name"`
-	Dir             string    `json:"dir"`
-	Crew            string    `json:"crew,omitempty"`
-	Hub             string    `json:"hub,omitempty"`
-	LeadHarness     core.Kind `json:"lead_harness"`
-	NarratorHarness core.Kind `json:"narrator_harness"`
+	Name        string    `json:"name"`
+	Dir         string    `json:"dir"`
+	Crew        string    `json:"crew,omitempty"`
+	Hub         string    `json:"hub,omitempty"`
+	LeadHarness core.Kind `json:"lead_harness"`
 }
 
 // EpicAgent is where one of the Epic's agents was started and how its
@@ -73,15 +74,17 @@ type EpicAgent struct {
 // lifecycle state when the command ended (store.EpicLifecycle).
 type EpicResult struct {
 	SessionID string `json:"session_id"`
-	// Lead is the agent that runs the goal (epicLead): an orchestrator, a
-	// pair Epic's implementer, or a design Epic's architect.
-	Lead     EpicLead  `json:"lead"`
+	// Lead is the agent that runs the goal (epicLead): an implementer, or a
+	// design Epic's architect.
+	Lead EpicLead `json:"lead"`
+	// Narrator is always the zero agent: an Epic starts none. The key stays
+	// because deployed callers decode it (an empty one reads as no narrator).
 	Narrator EpicAgent `json:"narrator"`
 	Linked   bool      `json:"linked"`
 	// Hub is the Hub directory the Epic is linked to; NoHub says no Hub
 	// directory is configured, so the Epic of an Operator that is no
-	// personal agent opened unlinked: its narrator mails nobody, and the
-	// Operator reads it with `epic show`.
+	// personal agent opened unlinked: its hand-backs reach no Hub inbox, and
+	// the Operator reads it with `epic show`.
 	Hub            string `json:"hub,omitempty"`
 	NoHub          bool   `json:"no_hub,omitempty"`
 	OpID           string `json:"op_id,omitempty"`
@@ -107,35 +110,31 @@ type EpicLead struct {
 // bounds a hand-back.
 const EpicGoalMax = handBackMax
 
-// A pair Epic (epic --crew pair) runs one Slice with no orchestrator: its
-// implementer leads, runs the goal itself, and hands back. A design Epic
-// (epic --crew design) argues a design with no orchestrator either: its
-// architect chairs the council and hands back the drafts (sessionLead).
+// A delivery Epic is led by an implementer, which runs the goal itself and
+// summons any peer it needs. A design Epic (epic --crew design) argues a
+// design instead: its architect chairs the council and hands back the drafts
+// (sessionLead).
 const (
-	pairCrew        = "pair"
 	designCrew      = "design"
 	implementerRole = "implementer"
 	architectRole   = "architect"
 )
 
-// epicLead is the role of the agent that leads an Epic of crewName: a pair
-// Epic's implementer, a design Epic's architect, else its orchestrator.
+// epicLead is the role of the agent that leads an Epic of crewName: a design
+// Epic's architect, else an implementer.
 // OpenEpic records it as the session's lead_role (store.SessionPolicy).
 func epicLead(crewName string) string {
-	switch crewName {
-	case pairCrew:
-		return implementerRole
-	case designCrew:
+	if crewName == designCrew {
 		return architectRole
 	}
-	return core.OrchestratorRole
+	return implementerRole
 }
 
-// Ready reports whether the Epic is fully up: both agents adopted, and the
+// Ready reports whether the Epic is fully up: its lead adopted, and the
 // Epic linked to its Hub (or its personal agent's session), unless no Hub
 // is configured to link it to.
 func (r EpicResult) Ready() bool {
-	return (r.Linked || r.NoHub) && r.Lead.Status == core.StartupAdopted && r.Narrator.Status == core.StartupAdopted
+	return (r.Linked || r.NoHub) && r.Lead.Status == core.StartupAdopted
 }
 
 // opener is the Operator opening an Epic, with the Rex server its session
@@ -270,23 +269,6 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 	return true, e.Store.PutLink(l)
 }
 
-// narratorBrief is the narrator's first prompt: whom it narrates for, and
-// to mail nobody yet.
-func narratorBrief(name string, op Operator) string {
-	if op.Personal() {
-		h := op.Agent.Handle
-		return fmt.Sprintf("Narrate the Epic %q for its Hub's personal agent (%s opened it). On this first turn, refresh the view, add your reading with --summary, and end your turn: do not mail %s now, nor any personal agent. Mail one only when your role prompt says so (its question, a hand-back or orchestrator departure, a wait on the human), always as `rex-amq-adapter mail send --to personal`: the adapter delivers to whichever personal agent of the Hub is with the user.", name, h, h)
-	}
-	who := "the user opened it"
-	switch {
-	case op.Agent != nil:
-		who = "the user's agent " + string(op.Agent.Handle) + " opened it"
-	case op.Harness != "":
-		who = "the user's " + string(op.Harness) + " agent opened it from outside Rex"
-	}
-	return fmt.Sprintf("Narrate the Epic %q for its Hub's personal agent (%s). On this first turn, refresh the view, add your reading with --summary, and end your turn: do not mail any personal agent now. Mail one only when your role prompt says so (its question, a hand-back or orchestrator departure, a wait on the human), always as `rex-amq-adapter mail send --to personal`: the adapter delivers to whichever personal agent of the Hub is with the user.", name, who)
-}
-
 // OpenEpic is OpenEpicFor the agent in loc, which must be an Operator's.
 func (e Env) OpenEpic(ctx context.Context, loc Location, r EpicRequest) (EpicResult, error) {
 	op, err := e.operatorIn(loc)
@@ -297,11 +279,11 @@ func (e Env) OpenEpic(ctx context.Context, loc Location, r EpicRequest) (EpicRes
 }
 
 // OpenEpicFor starts an Epic for the Operator op: a session labelled
-// r.Name with a tab for its orchestrator, briefed with the goal contract or
-// the user's words, and one for its narrator, told whom it narrates for; then it links the session to the caller and
-// waits, until ctx ends, for both agents to be adopted. The Epic's lifecycle
-// is partial_start from the moment its session exists, opened once both
-// agents are adopted. With r.OpID, the op is recorded before Rex is asked
+// r.Name with a tab for its lead, briefed with the goal contract or the
+// user's words; then it links the session to the caller and waits, until
+// ctx ends, for the lead to be adopted. The Epic's lifecycle is
+// partial_start from the moment its session exists, opened once the lead is
+// adopted. With r.OpID, the op is recorded before Rex is asked
 // for the session (store.EpicCreating, with the sessions Rex had then) and
 // again with the session and its blocks before any wait, so a retry of the
 // same request, however the first run ended, reconciles that session
@@ -330,29 +312,24 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	}
 	crewName := crew.Name(r.Crew)
 	lead := epicLead(crewName)
-	// Each agent starts on its role's first harness (--harness overrides the
-	// lead's), with that harness's model and effort.
-	orchRoute, err := e.route(dir, lead)
+	// The lead starts on its role's first harness (--harness overrides it),
+	// with that harness's model and effort.
+	leadRoute, err := e.route(dir, lead)
 	if err != nil {
 		return EpicResult{}, fmt.Errorf("%w: %v", ErrUsage, err)
 	}
-	narrRoute, err := e.route(dir, core.NarratorRole)
-	if err != nil {
-		return EpicResult{}, fmt.Errorf("%w: %v", ErrUsage, err)
-	}
-	kind := orchRoute.Harnesses[0]
+	kind := leadRoute.Harnesses[0]
 	if r.Harness != "" {
 		if kind, err = core.ParseKind(r.Harness); err != nil {
 			return EpicResult{}, fmt.Errorf("%w: %v", ErrUsage, err)
 		}
 	}
-	narrator := narrRoute.Harnesses[0]
-	orchLaunch, narrLaunch := orchRoute.Launch(kind), narrRoute.Launch(narrator)
+	leadLaunch := leadRoute.Launch(kind)
 	grant, err := readEpicGrant(r)
 	if err != nil {
 		return EpicResult{}, err
 	}
-	brief := orchestratorBrief(kind, grant, crewName, dir)
+	brief := leadBrief(kind, grant, crewName, dir)
 	if crewName != "" {
 		if e.Crews == nil {
 			return EpicResult{}, fmt.Errorf("%w: no crews are available", ErrUsage)
@@ -373,7 +350,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	}
 	if r.DryRun {
 		return EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
-			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind, NarratorHarness: narrator}}, nil
+			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind}}, nil
 	}
 	o, err := e.newOpener(ctx, op, hubDir)
 	if err != nil {
@@ -437,46 +414,35 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		release = unlock
 		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
 	}
-	// Both agents' folder trust before the session exists: an Epic either
-	// starts with no dialog in its panes or does not start.
-	if err := e.trustGate().Preflight(ctx, dir, narrator, kind); err != nil {
+	// The lead's folder trust before the session exists: an Epic either
+	// starts with no dialog in its pane or does not start.
+	if err := e.trustGate().Preflight(ctx, dir, kind); err != nil {
 		if trust.Refusal(err) {
 			return EpicResult{}, fmt.Errorf("%w: %v", ErrRefused, err)
 		}
 		return EpicResult{}, fmt.Errorf("trust preflight: %w", err)
 	}
-	narrate := narratorBrief(name, op)
-	// The narrator's tab first and the orchestrator's last, which Rex makes
-	// the session's active tab; both keep Rex's placeholder name, so each
-	// follows its agent (core.FollowTab).
-	// Both run unattended, named in their own commands (unattended.go).
-	// Each agent's handle is reserved and its mailbox made before the
-	// session starts them (provision.go).
-	narrRes, _, err := e.reserveHandle(ctx, narrator)
+	// The lead's tab keeps Rex's placeholder name, so it follows its agent
+	// (core.FollowTab). It runs unattended, named in its own command
+	// (unattended.go). Its handle is reserved and its mailbox made before
+	// the session starts it (provision.go).
+	leadRes, leadHandle, err := e.reserveHandle(ctx, kind)
 	if err != nil {
-		return EpicResult{OpID: r.OpID}, fmt.Errorf("reserve the narrator's handle: %w", err)
-	}
-	leadRes, _, err := e.reserveHandle(ctx, kind)
-	if err != nil {
-		e.dropReservation(narrRes)
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("reserve the %s's handle: %w", lead, err)
 	}
 	panes := []rex.Pane{
-		{Label: core.NarratorRole + core.PaneSeparator + task, Dir: dir, Command: withReservation(narrRes, withUnattendedEnv(withLaunchEnv(narrLaunch, e.withTrust(dir, narrLaunch.Args(narrator, startCommand(narrator, narrate))))))},
-		{Label: lead + core.PaneSeparator + task, Dir: dir, Command: withReservation(leadRes, withUnattendedEnv(withLaunchEnv(orchLaunch, e.withTrust(dir, orchLaunch.Args(kind, startCommand(kind, brief))))))},
+		{Label: lead + core.PaneSeparator + task, Dir: dir, Command: withReservation(leadRes, withUnattendedEnv(withLaunchEnv(leadLaunch, e.withTrust(dir, leadLaunch.Args(kind, startCommand(kind, brief))))))},
 	}
 	if rec != nil {
 		// Recorded before Rex is asked, with the sessions it has, so a retry
 		// after any failure from here tells the session this run creates.
 		prior, err := e.Rex.ListSessions(ctx)
 		if err != nil {
-			e.dropReservation(narrRes)
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
 		}
-		rec.State, rec.PriorSessions, rec.UpdatedAt = store.EpicCreating, prior, e.Now().UTC()
+		rec.State, rec.PriorSessions, rec.LeadHandle, rec.LeadLaunch, rec.UpdatedAt = store.EpicCreating, prior, leadHandle, store.LaunchID(leadRes), e.Now().UTC()
 		if err := e.Store.PutEpicOp(*rec); err != nil {
-			e.dropReservation(narrRes)
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err)
 		}
@@ -487,7 +453,6 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		// reply (it may have started the panes) they stay reserved until
 		// they expire, so the panes it did start still take them.
 		if errors.Is(err, errEpicNotAsked) {
-			e.dropReservation(narrRes)
 			e.dropReservation(leadRes)
 		}
 		if rec != nil {
@@ -495,7 +460,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("create the Epic's session: %w", err)
 	}
-	res := EpicResult{SessionID: session, Narrator: EpicAgent{Block: blocks[0]}, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[1]}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub()}
+	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0]}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub()}
 	if res.NoHub {
 		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `rex-amq-adapter hub add DIR`, or ~/me links one)\n", session)
 	}
@@ -515,7 +480,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	// leaves the session to reconcile.
 	seed.SessionID = session
 	if rec != nil {
-		rec.SessionID, rec.NarratorBlock, rec.OrchestratorBlock, rec.PriorSessions = session, blocks[0], blocks[1], nil
+		rec.SessionID, rec.LeadBlock, rec.PriorSessions = session, blocks[0], nil
 		lc, err := e.advanceEpic(seed, store.EpicPartialStart, rec)
 		release()
 		release = func() {}
@@ -530,13 +495,13 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	} else {
 		res.LifecycleState = lc.State
 	}
-	// Linked before the narrator is adopted, so the caller can mail it the
+	// Linked before the lead is adopted, so the Operator can write to it the
 	// moment it is.
 	if res.Linked, err = e.linkEpic(ctx, o, session); err != nil {
 		errs = append(errs, fmt.Errorf("link: %w", err))
 	}
 	errs = append(errs, e.awaitEpicAgents(ctx, &res)...)
-	if res.Lead.Status == core.StartupAdopted && res.Narrator.Status == core.StartupAdopted {
+	if res.Lead.Status == core.StartupAdopted {
 		if lc, err := e.lockedAdvanceEpic(ctx, seed, store.EpicOpened, rec); err != nil {
 			errs = append(errs, fmt.Errorf("record the lifecycle: %w", err))
 		} else {
@@ -551,7 +516,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 // records it as the session's crew, and notarizes grant (notarize). The
 // panes' agents start as the session is created, before its id is known
 // here, so the steps run under the Epic-opening lock, which an adoption in a
-// session of no policy waits for (awaitEpicPolicy): neither agent is adopted,
+// session of no policy waits for (awaitEpicPolicy): the lead is not adopted,
 // and briefed, before its crew and the grant its start notice names are
 // recorded. The lifecycle lock is taken only for the records, after Rex
 // created the session. policyErr, crewErr, and notaryErr are what could not
@@ -649,13 +614,13 @@ func readEpicGrant(r EpicRequest) (epicGrant, error) {
 	return g, nil
 }
 
-// orchestratorBrief is the lead's first prompt: run the goal contract, which
+// leadBrief is the lead's first prompt: run the goal contract, which
 // is its grant, or the user's words as they asked. A piped contract has no
 // path until the session exists, so the lead finds it on the Goal: line of
 // its start notice (grantNotice), which adoption gives it only once the
 // grant is notarized. A design Epic's lead runs no goal: it gets the
 // read-only deliberation brief (designBrief) instead.
-func orchestratorBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
+func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 	if crewName == designCrew {
 		return designBrief(g, dir)
 	}
@@ -672,7 +637,9 @@ func orchestratorBrief(kind core.Kind, g epicGrant, crewName, dir string) string
 	// at either exit, so a run whose Slices are all blocked hands back.
 	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
-		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me."
+		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
+		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
+		"(`rex-amq-adapter skill show epics --text`, \"The lead's view\")."
 	if kind == core.Claude {
 		run = "/goal " + run
 	}

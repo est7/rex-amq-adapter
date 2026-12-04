@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +78,14 @@ type Identity struct {
 	// a session whose EpicPolicy says so. A resume keeps it, and `env`
 	// exports it to the agent's shells.
 	Unattended bool `json:"unattended,omitempty"`
+	// Launch identifies the launch whose reservation named this handle at
+	// its first adoption (a digest of the reservation token, LaunchID); an
+	// agent named afresh has none. A handle a later launch reuses gets that
+	// launch's, so an open that reserved it can tell its own agent.
+	// LaunchedIn is where that first adoption ran: the Rex session the
+	// launch started it in, which a later resume elsewhere does not move.
+	Launch     string `json:"launch,omitempty"`
+	LaunchedIn Place  `json:"launched_in,omitzero"`
 	// Cwd is the directory the agent runs in, from its foreground process at
 	// adoption; a resume starts there.
 	Cwd string `json:"cwd,omitempty"`
@@ -194,7 +204,7 @@ type Placement struct {
 	DepartReason string    `json:"depart_reason"`
 	DepartedAt   time.Time `json:"departed_at"`
 	// Unfinished is set while the departure's notices (core.LeftNotice's
-	// wake of an orchestrator) are owed; collection finishes them.
+	// wake of a lead) are owed; collection finishes them.
 	Unfinished bool `json:"unfinished,omitempty"`
 }
 
@@ -541,4 +551,14 @@ func writeJSONIndent(path string, v any) error {
 		return err
 	}
 	return fsutil.WriteAtomic(path, append(b, '\n'))
+}
+
+// LaunchID is the launch identity of a reservation token: a digest, so the
+// token itself is kept nowhere after its reservation is spent.
+func LaunchID(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:12])
 }

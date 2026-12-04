@@ -49,9 +49,6 @@ func TestRoutingFirstHarnessMatchesBuiltinRolesOnly(t *testing.T) {
 		switch {
 		case slices.Contains(codexRoles, r):
 			want = core.Codex
-		case r == "narrator":
-			// The narrator only reads and relays: the cheap agy model.
-			want = core.Agy
 		}
 		if got := first(r); got != want {
 			t.Errorf("first harness of %q = %v, want %v", r, got, want)
@@ -162,7 +159,7 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 		}
 		return p.Text
 	}
-	personal, orch, arch, narr := role("personal"), role("orchestrator"), role("architect"), role("narrator")
+	personal, orch, arch := role("personal"), role("orchestrator"), role("architect")
 	for _, want := range []string{"`--crew design`", "W = 1, S <= 3", "`--crew pair`", "W >= 2, S >= 4", "no `--crew`", "You own the crew choice"} {
 		if !strings.Contains(personal, want) {
 			t.Errorf("personal prompt lacks %q", want)
@@ -176,20 +173,6 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 	for _, want := range []string{"`rex-amq-adapter agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`rex-amq-adapter epic handback @<report> --artifact"} {
 		if !strings.Contains(arch, want) {
 			t.Errorf("architect prompt lacks %q", want)
-		}
-	}
-	if !strings.Contains(narr, "--to personal") || strings.Contains(narr, "--to <personal>") {
-		t.Errorf("narrator prompt does not mail the personal role address:\n%s", narr)
-	}
-	for _, want := range []string{
-		"cat <<'EOF' | rex-amq-adapter epic refresh --input - --fields as_of,progress",
-		"--clear-progress",
-		"\"plan_complete\": false",
-		"NEVER clear progress on `hand_back`",
-		"`queued`", "`implementing`", "`review`", "`rework`", "`approved`", "`done`", "`blocked`",
-	} {
-		if !strings.Contains(narr, want) {
-			t.Errorf("narrator prompt lacks progress protocol rule %q:\n%s", want, narr)
 		}
 	}
 	if !strings.Contains(orch, "full Slice roster (`S1..Sn`)") {

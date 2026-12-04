@@ -11,17 +11,17 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/core"
 )
 
-// The watchdog's third look, at every live agent of an orchestrator session, the
-// orchestrator included: one sitting on a prompt only the user can answer, mail
+// The watchdog's third look, at every live agent of a led session, the
+// lead included: one sitting on a prompt only the user can answer, mail
 // pending or not. It is the one owner of these two shapes (blocked status,
 // trust screen); the undelivered-mail path leaves them to it, so each is
-// reported once and the orchestrator's own is never mailed to itself. The signal is structural (program status blocked, or a trust
+// reported once and the lead's own is never mailed to itself. The signal is structural (program status blocked, or a trust
 // screen while the agent reports nothing else), held for StuckFor; Claude
 // Code's unattended permission dialog, which blocks the request itself when
 // its countdown ends, is not one. The
 // notice says so once per episode, and a line lands in logs/blocked.log
 // with the time, so the user finds when the run stopped. A blocked
-// orchestrator cannot read mail: another family in the session is told, else the
+// lead cannot read mail: another family in the session is told, else the
 // desktop. Zero keys.
 
 func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) error {
@@ -80,12 +80,12 @@ func (e Env) tellBlocked(ctx context.Context, orch agent, s Session, rec agent, 
 	subject, body := core.BlockedNotice(peerOf(rec), what, mark.BlockedSince, lines, now)
 	if rec.Handle == orch.Handle {
 		if other, ok := e.otherFamily(s, rec, orch); ok {
-			body += "\n\nSent to you because the orchestrator " + string(orch.Handle) + " is the one waiting and cannot read mail."
+			body += "\n\nSent to you because the lead " + string(orch.Handle) + " is the one waiting and cannot read mail."
 			if err := e.sendSystem(ctx, rec.Handle, other.Handle, subject, body); err != nil {
 				return nil, err
 			}
 		}
-		desktop = append(desktop, "orchestrator "+string(rec.Handle)+" waits on you: "+what)
+		desktop = append(desktop, "lead "+string(rec.Handle)+" waits on you: "+what)
 	} else {
 		if err := e.sendSystem(ctx, rec.Handle, orch.Handle, subject, body); err != nil {
 			return nil, err
@@ -110,5 +110,5 @@ func (e Env) blockedLog(orch, rec agent, what string, since time.Time, lines []s
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s since %s: %s (orchestrator %s) %s | %s\n", e.Now().UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), rec.Handle, orch.Handle, what, strings.Join(lines, " | "))
+	fmt.Fprintf(f, "%s since %s: %s (lead %s) %s | %s\n", e.Now().UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), rec.Handle, orch.Handle, what, strings.Join(lines, " | "))
 }

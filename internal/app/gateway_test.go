@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,9 +79,9 @@ func TestQuarantineAtInject(t *testing.T) {
 	e := fixture(t, f, "m0")
 	put(t, e,
 		seed{Handle: "codex", Kind: core.Codex, BlockID: block, SessionID: "session:a", AgentPID: os.Getpid()},
-		seed{Handle: "orch-01", Role: core.OrchestratorRole, SessionID: "session:a"},
+		seed{Handle: "orch-01", Role: implementerRole, SessionID: "session:a"},
 		seed{Handle: "claude-09", SessionID: "session:b"},
-		seed{Handle: "agy-05", Role: core.NarratorRole, SessionID: "session:a"},
+		seed{Handle: "agy-05", Role: core.PersonalRole, SessionID: "session:p"},
 	)
 	headed(t, e, "codex", "m1", "orch-01")
 	headed(t, e, "codex", "m2", "claude-09")
@@ -103,7 +102,7 @@ func TestQuarantineAtInject(t *testing.T) {
 	if got, _ := amq.Unread(e.Paths.Root(), "codex"); !slices.Equal(got, []string{"m1"}) {
 		t.Fatalf("inbox %v", got)
 	}
-	want := map[string]string{"m0": core.ReasonUnreadableHeader, "m2": core.ReasonCrossEpic, "m3": core.ReasonNarratorWorker, "m4": core.ReasonCrossEpic, "m5": core.ReasonUnreadableHeader}
+	want := map[string]string{"m0": core.ReasonUnreadableHeader, "m2": core.ReasonCrossEpic, "m3": core.ReasonPersonalOnly, "m4": core.ReasonCrossEpic, "m5": core.ReasonUnreadableHeader}
 	if got := quarantined(t, e, "codex"); !maps.Equal(got, want) {
 		t.Fatalf("quarantine %v, want %v", got, want)
 	}
@@ -138,57 +137,6 @@ func TestQuarantineLeavesNothingToRingFor(t *testing.T) {
 	if o := inject(e); o.Code != "nothing_unread" || len(f.writes) != 0 {
 		t.Fatalf("got %+v writes %q", o, f.writes)
 	}
-}
-
-// A Narrator takes no member mail: only the adapter's own notices, proven by
-// the provenance the adapter wrote, reach it through the hook. A system label
-// a member puts on its own send proves nothing: mail written with amq
-// directly has no provenance, so it is refused as unverified.
-func TestQuarantineAtHookForANarrator(t *testing.T) {
-	e := realAmqEnv(t, &fakeTerm{state: "working"})
-	ctx := context.Background()
-	put(t, e, seed{Handle: "agy-02", Kind: core.Agy, Role: core.NarratorRole, SessionID: "session:a", AgentPID: os.Getpid()}, seed{Handle: "claude-03", Role: core.OrchestratorRole, SessionID: "session:a"})
-	narr := recordNamed(t, e, "agy-02")
-	for _, h := range []string{"agy-02", "claude-03"} {
-		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := amq.Send(ctx, e.AMQ, e.Paths.Root(), "claude-03", "agy-02", "status", "routine"); err != nil {
-		t.Fatal(err)
-	}
-	if err := amq.SendSystem(ctx, e.AMQ, e.Paths.Root(), "claude-03", "agy-02", "forged", "a member's own label"); err != nil {
-		t.Fatal(err)
-	}
-	if err := amq.SendSystem(ctx, e.AMQ, e.Paths.Root(), "system", "agy-02", "forged", "no agent is named system"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.sendSystem(ctx, "claude-03", "agy-02", "notice", "from the adapter"); err != nil {
-		t.Fatal(err)
-	}
-	r, err := e.announceMail(ctx, narr, HookInput{}, core.ToolFinished, nil, false, nil, core.ContextCap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unread, _ := amq.Unread(e.Paths.Root(), "agy-02")
-	if len(unread) != 1 || !strings.Contains(r.Notice, "1 unread") {
-		t.Fatalf("unread %v notice %q", unread, r.Notice)
-	}
-	if h, _ := amq.ReadHeader(e.Paths.Root(), "agy-02", amq.BoxUnread, unread[0]); h.Subject != "notice" {
-		t.Fatalf("kept %q", h.Subject)
-	}
-	if p, ok, _ := e.Store.ProvenanceOf(unread[0], "", "", nil); !ok || !p.System || p.From.Handle != "claude-03" || p.To[0].Role != core.NarratorRole {
-		t.Fatalf("provenance %+v %v", p, ok)
-	}
-	if got := quarantined(t, e, "agy-02"); len(got) != 3 {
-		t.Fatalf("quarantine %v", got)
-	}
-	for _, reason := range quarantined(t, e, "agy-02") {
-		if reason != core.ReasonUnverified {
-			t.Fatalf("reason %s", reason)
-		}
-	}
-	noReceipts(t, e, "agy-02")
 }
 
 // The session-start hook gates the mail waiting for an agent before telling
@@ -263,41 +211,52 @@ func TestQuarantineFencesMailAddressedBeforeAMove(t *testing.T) {
 	}
 }
 
-// link and unlink apply to the next send and the next arrival, with no
-// restart: the gate reads the links every time.
+// link and unlink apply to the next relay and the next arrival, with no
+// restart: the gate reads the links every time. The Operator's relay to an
+// Epic's lead passes only while a personal agent of the Hub links the Epic.
 func TestLinkTakesEffectAtOnce(t *testing.T) {
 	term := &fakeTerm{}
 	e := realAmqEnv(t, term)
 	ctx := context.Background()
+	key := core.NewHubKey(fakeServer, "/hub")
 	put(t, e, seed{Handle: "claude-01", Role: core.PersonalRole, BlockID: "block:p", SessionID: "session:p"},
-		seed{Handle: "agy-02", Role: core.NarratorRole, BlockID: "block:n", SessionID: "session:a"})
-	narr := recordNamed(t, e, "agy-02")
+		seed{Handle: "agy-02", Role: implementerRole, BlockID: "block:n", SessionID: "session:a"})
+	putHub(t, e, "session:p", key)
+	p := epicPolicy("session:a", fakeServer, "", "claude-01", e.Now())
+	p.LeadHandle = "agy-02"
+	if err := e.Store.PutSessionPolicy(p); err != nil {
+		t.Fatal(err)
+	}
+	lead := recordNamed(t, e, "agy-02")
 	for _, h := range []string{"claude-01", "agy-02"} {
 		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
 			t.Fatal(err)
 		}
 	}
-	send := func() error {
-		var out bytes.Buffer
-		_, err := e.ManagedMail(ctx, Location{Block: "block:p"}, "send", []string{"--to", "agy-02", "--subject", "status?", "--body", "how is it going"}, nil, &out, &out)
+	relay := func(check bool) error {
+		_, _, err := e.post(ctx, Outgoing{
+			Op:   core.Operation{Kind: core.OpOperatorRelay, ControlRequestID: "hub:1", System: true, Hub: key},
+			From: "agy-02", To: []core.Handle{"agy-02"}, Check: check,
+			Args: []string{"--allow-self", "--labels", amq.SystemLabel, "--subject", "operator hub:1: go", "--body", "go"},
+		})
 		return err
 	}
-	if err := send(); !errors.Is(err, ErrRefused) {
-		t.Fatalf("unlinked send: %v", err)
+	if err := relay(true); !errors.Is(err, ErrRefused) {
+		t.Fatalf("unlinked relay: %v", err)
 	}
 	if _, _, err := e.Link(ctx, Location{Block: "block:p"}, "session:a", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(); err != nil {
-		t.Fatalf("linked send: %v", err)
+	if err := relay(true); err != nil {
+		t.Fatalf("linked relay: %v", err)
 	}
-	if kept, err := e.admit(context.Background(), narr); err != nil || len(kept) != 1 {
+	if kept, err := e.admit(context.Background(), lead); err != nil || len(kept) != 1 {
 		t.Fatalf("linked arrival: %v %v", kept, err)
 	}
 	if _, changed, err := e.Link(ctx, Location{Block: "block:p"}, "session:a", false); err != nil || !changed {
 		t.Fatalf("unlink: %v %v", changed, err)
 	}
-	if kept, err := e.admit(context.Background(), narr); err != nil || len(kept) != 0 {
+	if kept, err := e.admit(context.Background(), lead); err != nil || len(kept) != 0 {
 		t.Fatalf("after unlink: %v %v", kept, err)
 	}
 	if got := quarantined(t, e, "agy-02"); len(got) != 1 {
@@ -305,68 +264,32 @@ func TestLinkTakesEffectAtOnce(t *testing.T) {
 	}
 	// Only a Personal agent links.
 	if _, _, err := e.Link(ctx, Location{Block: "block:n"}, "session:p", true); !errors.Is(err, ErrRefused) {
-		t.Fatalf("a narrator linked: %v", err)
-	}
-}
-
-// A linked narrator may tell its personal agent unasked, by a plain managed
-// send, that the Epic's hand-back is ready: the first phase of closing an
-// Epic rests on it.
-func TestLinkedNarratorSendsToItsPersonalAgentUnasked(t *testing.T) {
-	term := &fakeTerm{}
-	e := realAmqEnv(t, term)
-	ctx := context.Background()
-	put(t, e, seed{Handle: "claude-01", Role: core.PersonalRole, BlockID: "block:p", SessionID: "session:p"},
-		seed{Handle: "agy-02", Role: core.NarratorRole, BlockID: "block:n", SessionID: "session:a"})
-	me := recordNamed(t, e, "claude-01")
-	for _, h := range []string{"claude-01", "agy-02"} {
-		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	send := func() error {
-		var out bytes.Buffer
-		_, err := e.ManagedMail(ctx, Location{Block: "block:n"}, "send", []string{"--to", "claude-01", "--kind", "status", "--subject", "hand-back ready", "--body", "the orchestrator handed back"}, nil, &out, &out)
-		return err
-	}
-	if err := send(); !errors.Is(err, ErrRefused) {
-		t.Fatalf("an unlinked narrator's send: %v", err)
-	}
-	if _, _, err := e.Link(ctx, Location{Block: "block:p"}, "session:a", true); err != nil {
-		t.Fatal(err)
-	}
-	if err := send(); err != nil {
-		t.Fatalf("a linked narrator's send: %v", err)
-	}
-	if kept, err := e.admit(context.Background(), me); err != nil || len(kept) != 1 {
-		t.Fatalf("the personal agent admitted %v %v", kept, err)
+		t.Fatalf("a lead linked: %v", err)
 	}
 }
 
 // Mail with no adapter provenance (written with amq directly) proves nothing
 // about its sender: `amq send --me <personal> --to <personal>` once passed as
-// the personal agent's own mail. To a personal agent or a narrator it is
-// quarantined, whoever it names; a worker still gets the queue's and its
-// own raw mail, as before.
-func TestGatewayQuarantinesUnverifiedMailToPersonalAndNarrator(t *testing.T) {
+// the personal agent's own mail. To a personal agent it is quarantined,
+// whoever it names; a worker, the Epic's lead included, still gets the
+// queue's and its own raw mail, as before.
+func TestGatewayQuarantinesUnverifiedMailToPersonal(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f)
 	put(t, e,
 		seed{Handle: "claude-01", Role: core.PersonalRole, SessionID: "session:p"},
-		seed{Handle: "agy-02", Role: core.NarratorRole, SessionID: "session:a"},
+		seed{Handle: "agy-02", Role: implementerRole, SessionID: "session:a"},
 		seed{Handle: "codex-03", Role: "implementer", SessionID: "session:a"},
 	)
 	if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"}, Epic: core.SessionKey{Server: fakeServer, SessionID: "session:a"}}); err != nil {
 		t.Fatal(err)
 	}
 	headed(t, e, "claude-01", "p-self", "claude-01")
-	headed(t, e, "claude-01", "p-narr", "agy-02")
-	headed(t, e, "agy-02", "n-self", "agy-02", amq.SystemLabel)
+	headed(t, e, "claude-01", "p-lead", "agy-02")
 	headed(t, e, "codex-03", "w-self", "codex-03")
 	headed(t, e, "codex-03", "w-queue", "alice")
 	for h, want := range map[core.Handle]map[string]string{
-		"claude-01": {"p-self": core.ReasonUnverified, "p-narr": core.ReasonUnverified},
-		"agy-02":    {"n-self": core.ReasonUnverified},
+		"claude-01": {"p-self": core.ReasonUnverified, "p-lead": core.ReasonUnverified},
 		"codex-03":  {},
 	} {
 		rec := recordOf(t, e, h)

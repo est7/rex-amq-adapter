@@ -14,8 +14,7 @@ import (
 // The personal agents of one Hub mail each other through the managed
 // commands, in one Rex session or across the Hub's sessions: a send and a
 // reply pass the send-time gateway and the arrival gate (no quarantine, the
-// recipient's notice counts them), and neither is kept in the Hub's inbox,
-// which holds only what passes between a personal agent and a narrator.
+// recipient's notice counts them), and neither is kept in the Hub's inbox.
 // Another Hub's personal agent, one of no Hub in another session, and an
 // Epic's worker stay refused both ways; raw amq mail and mail addressed to
 // a placement the peer has left are quarantined on arrival.
@@ -91,16 +90,6 @@ func TestPersonalPeerMail(t *testing.T) {
 	if n := inbox(); n != 0 {
 		t.Fatalf("peer mail kept in the Hub's inbox: %d entries", n)
 	}
-	// A narrator and a peer in one send: only the narrator's copy is the
-	// Hub's.
-	if _, err := managedSend(t, e, "block:claude-02", "send", "--to", "agy-05,claude-03", "--thread", "hub/g59", "--subject", "s", "--body", "both"); err != nil {
-		t.Fatalf("claude-02 to its narrator and its peer: %v", err)
-	}
-	x, err := e.Store.HubInbox(hub)
-	if err != nil || len(x) != 1 || x[0].By != "claude-02" || x[0].Epic != "session:e" {
-		t.Fatalf("the Hub's inbox after a narrator-and-peer send: %+v %v", x, err)
-	}
-	admitted("claude-03", 2)
 
 	// Outside the Hub, and an Epic's worker, both ways.
 	for _, c := range []struct{ from, to string }{
@@ -117,7 +106,7 @@ func TestPersonalPeerMail(t *testing.T) {
 			t.Errorf("%s got refused mail %v", h, ids)
 		}
 	}
-	if pv, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-03", "claude-07"}, "", ""); !refusedFor(err, core.ReasonPersonalOnly) ||
+	if pv, err := e.PreviewPost(Location{Block: "block:claude-02"}, []core.Handle{"claude-03", "claude-07"}, ""); !refusedFor(err, core.ReasonPersonalOnly) ||
 		len(pv.Recipients) != 2 || !pv.Recipients[0].Allow || pv.Recipients[0].Reason != core.ReasonPersonalPeer || pv.Recipients[1].Allow {
 		t.Errorf("--dry-run to a peer and another Hub's personal: %+v %v", pv, err)
 	}
@@ -148,7 +137,7 @@ func TestPersonalPeerMail(t *testing.T) {
 	if q := quarantined(t, e, "claude-04"); len(q) != 2 || !onlyReason(q, core.ReasonFenced) {
 		t.Fatalf("mail addressed before the move quarantined as %v", q)
 	}
-	if n := inbox(); n != 1 {
+	if n := inbox(); n != 0 {
 		t.Fatalf("the Hub's inbox grew to %d entries", n)
 	}
 }

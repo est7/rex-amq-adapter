@@ -3,13 +3,14 @@ package app
 import (
 	"context"
 	"errors"
-	"github.com/est7/rex-amq-adapter/internal/amq"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/amq"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/crew"
@@ -38,7 +39,7 @@ func openEpicWorld(t *testing.T) (Env, *fakeTerm, Location, string) {
 	if err := os.WriteFile(goal, []byte("GOAL: x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The Epic's narrator starts on agy in the goal's directory, and
+	// An Epic's lead may start on agy in the goal's directory, and
 	// Antigravity keys its trust by the physical path (/private/var, not
 	// /var, on macOS).
 	trustAgy(t, e, physical(t, filepath.Dir(goal)))
@@ -51,37 +52,32 @@ func adoptPane(t *testing.T, e Env, block string, h core.Handle, role string) {
 	put(t, e, seed{Handle: h, Kind: core.Claude, Role: role, BlockID: block, SessionID: "session:epic-1", AdoptedAt: time.Now()})
 }
 
-// One command opens the Epic: a session named for it holding the
-// orchestrator (with the goal contract as its brief) and the narrator (in
-// a tab of its own, told whom it narrates for), links it to the caller,
-// and reports both agents adopted.
-func TestOpenEpicStartsOrchestratorAndNarratorAndLinks(t *testing.T) {
+// One command opens the Epic: a session named for it holding its lead (with
+// the goal contract as its brief) and nothing else, links it to the caller,
+// and reports the lead adopted.
+func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: dir, Goal: goal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Ready() || res.SessionID != "session:epic-1" || res.Lead.Handle != "claude-03" || res.Narrator.Handle != "claude-02" {
+	if !res.Ready() || res.SessionID != "session:epic-1" || res.Lead.Handle != "claude-03" || res.Narrator != (EpicAgent{}) {
 		t.Fatalf("result %+v", res)
 	}
 	if len(term.sessions_) != 1 {
 		t.Fatalf("sessions created: %+v", term.sessions_)
 	}
 	s := term.sessions_[0]
-	if s.label != "login revamp" || len(s.panes) != 2 {
+	if s.label != "login revamp" || len(s.panes) != 1 {
 		t.Fatalf("session %+v", s)
 	}
-	narr, orch := s.panes[0], s.panes[1]
-	if narr.Tab != "" || narr.Label != "narrator | login revamp" || narr.Dir != dir || !strings.Contains(strings.Join(narr.Command, " "), "claude-01") {
-		t.Errorf("narrator pane %+v", narr)
-	}
-	if orch.Tab != "" || orch.Label != "orchestrator | login revamp" || program(orch.Command)[0] != "claude" || !strings.Contains(orch.Command[len(orch.Command)-1], goal) {
-		t.Errorf("orchestrator pane %+v", orch)
+	orch := s.panes[0]
+	if orch.Tab != "" || orch.Label != "implementer | login revamp" || orch.Dir != dir || program(orch.Command)[0] != "claude" || !strings.Contains(orch.Command[len(orch.Command)-1], goal) {
+		t.Errorf("lead pane %+v", orch)
 	}
 	// The brief is make-goal's file-delivery prompt whole: run-goal stops at
 	// either exit, so a run whose Slices are all blocked hands back instead
@@ -89,13 +85,12 @@ func TestOpenEpicStartsOrchestratorAndNarratorAndLinks(t *testing.T) {
 	brief := orch.Command[len(orch.Command)-1]
 	for _, want := range []string{"/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant.", "Done when every DONE WHEN line holds on fresh evidence", "or when every Slice left is blocked (a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me."} {
 		if !strings.Contains(brief, want) {
-			t.Errorf("orchestrator brief lacks %q:\n%s", want, brief)
+			t.Errorf("lead brief lacks %q:\n%s", want, brief)
 		}
 	}
-	// Both tabs keep Rex's placeholder name and so follow their agents; the
-	// narrator's is claimed by nobody.
+	// The lead's tab keeps Rex's placeholder name and so follows its agent.
 	if tab, ok, err := e.Store.Tab("window:epic-1-1"); err != nil || ok && tab.Mode != core.WindowAuto {
-		t.Errorf("narrator tab recorded as %+v %v %v, want a follower or unrecorded", tab, ok, err)
+		t.Errorf("lead tab recorded as %+v %v %v, want a follower or unrecorded", tab, ok, err)
 	}
 	links, err := e.Store.Links()
 	if err != nil || len(links) != 1 || links[0].Personal.SessionID != "session:me" || links[0].Epic.SessionID != "session:epic-1" {
@@ -130,23 +125,22 @@ func TestOpenEpicRefusesWithoutAGrantOrAPersonalCaller(t *testing.T) {
 }
 
 // A failure part way returns what was started, and nothing is torn down:
-// here the narrator never adopts, so the result says so and is not ready,
-// while the orchestrator and the link stand.
+// here the lead never adopts, so the result says so and is not ready, while
+// its pane and the link stand.
 func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	dir := filepath.Dir(goal)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
 	res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Asked: "build the login page", Harness: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Ready() || res.Lead.Status != core.StartupAdopted || res.Narrator.Status != core.StartupTimeout || !res.Linked || res.Narrator.Block != "block:epic-1-1" {
+	if res.Ready() || res.Lead.Status != core.StartupTimeout || !res.Linked || res.Lead.Block != "block:epic-1-1" || res.Narrator != (EpicAgent{}) {
 		t.Fatalf("result %+v", res)
 	}
-	if orch := term.sessions_[0].panes[1]; program(orch.Command)[0] != "codex" || orch.Command[len(orch.Command)-1] != "build the login page" {
-		t.Errorf("the orchestrator's brief is the user's words: %+v", orch.Command)
+	if lead := term.sessions_[0].panes[0]; program(lead.Command)[0] != "codex" || lead.Command[len(lead.Command)-1] != "build the login page" {
+		t.Errorf("the lead's brief is the user's words: %+v", lead.Command)
 	}
 	if len(term.closed) != 0 {
 		t.Errorf("closed %v", term.closed)
@@ -178,7 +172,7 @@ func TestOpenEpicKeepsTheWholeNameForTheSession(t *testing.T) {
 	if s.label != name {
 		t.Errorf("session label %q, want %q", s.label, name)
 	}
-	if l := s.panes[1].Label; l != "orchestrator | "+core.Task(name) || l == "orchestrator | "+name {
+	if l := s.panes[0].Label; l != "implementer | "+core.Task(name) || l == "implementer | "+name {
 		t.Errorf("orchestrator pane label %q", l)
 	}
 }
@@ -198,17 +192,13 @@ func TestOpenEpicRecordsItsCrew(t *testing.T) {
 	if len(term.sessions_) != 0 {
 		t.Fatalf("an unknown crew created sessions: %+v", term.sessions_)
 	}
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "Pair"}); err != nil {
+	adoptPane(t, e, "block:epic-1-1", "claude-03", architectRole)
+	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: "Design"}); err != nil {
 		t.Fatal(err)
 	}
 	c, ok, err := e.Store.SessionCrew("session:epic-1")
-	if err != nil || !ok || c.Crew != "pair" || c.ClaimedBy != "claude-01" {
-		t.Fatalf("session crew %+v %v %v, want pair claimed by claude-01", c, ok, err)
-	}
-	if got := e.sessionCrew("session:epic-1", core.NarratorRole); got != "" {
-		t.Errorf("the Epic's narrator takes crew %q", got)
+	if err != nil || !ok || c.Crew != designCrew || c.ClaimedBy != "claude-01" {
+		t.Fatalf("session crew %+v %v %v, want design claimed by claude-01", c, ok, err)
 	}
 }
 
@@ -223,7 +213,6 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	e.Crews = func(string) crew.Library { return crew.Load("") }
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	put(t, e, seed{Handle: "claude-01", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:me", SessionID: "session:me", WindowID: "window:me", AdoptedAt: time.Now()})
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
 	type adopted struct {
 		notice string
 		err    error
@@ -231,7 +220,7 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	done := make(chan adopted, 1)
 	term.sessionStarted = func(_ string, blocks []string) {
 		go func() {
-			r, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: blocks[1]}, HookInput{SessionID: "orch-1", AgentPID: os.Getpid()})
+			r, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: blocks[0]}, HookInput{SessionID: "lead-1", AgentPID: os.Getpid()})
 			done <- adopted{r.Notice, err}
 		}()
 		// Give the hook every chance to win the race it would win unguarded.
@@ -245,33 +234,11 @@ func TestOpenEpicBriefsAnAgentAdoptedAtOnceWithItsCrew(t *testing.T) {
 	trustAgy(t, e, physical(t, dir))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.OpenEpic(ctx, Location{Block: "block:me"}, EpicRequest{Name: "x", Dir: dir, Asked: "open it", Crew: "pair"}); err != nil {
+	if _, err := e.OpenEpic(ctx, Location{Block: "block:me"}, EpicRequest{Name: "x", Dir: dir, Asked: "open it", Crew: designCrew}); err != nil {
 		t.Fatal(err)
 	}
 	a := <-done
-	if a.err != nil || !strings.Contains(a.notice, `crew "pair"`) {
-		t.Fatalf("the orchestrator adopted while the Epic opened was briefed without its crew (%v):\n%s", a.err, a.notice)
-	}
-}
-
-// The launch brief is the narrator's first prompt. A cheap model took "for
-// the personal agent" as a cue to mail it at once (F5: three haiku narrators
-// mailed "nothing happened yet" seconds after their Epics opened), so the
-// brief says what the first turn does and that it mails nobody.
-func TestNarratorLaunchBriefForbidsUnsolicitedMail(t *testing.T) {
-	e, term, loc, goal := openEpicWorld(t)
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal}); err != nil {
-		t.Fatal(err)
-	}
-	narr := term.sessions_[0].panes[0]
-	narrate := narr.Command[len(narr.Command)-1]
-	for _, want := range []string{"refresh the view, add your reading with --summary, and end your turn", "do not mail claude-01 now", "a hand-back or orchestrator departure"} {
-		if !strings.Contains(narrate, want) {
-			t.Errorf("narrator launch brief lacks %q: %s", want, narrate)
-		}
+	if a.err != nil || !strings.Contains(a.notice, `crew "design"`) {
+		t.Fatalf("the lead adopted while the Epic opened was briefed without its crew (%v):\n%s", a.err, a.notice)
 	}
 }

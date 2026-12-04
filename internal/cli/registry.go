@@ -36,8 +36,7 @@ type Registry struct {
 	// *fault.Error with code guard_denied.
 	HumanGate func(getenv func(string) string) error
 	// OperatorGate refuses a caller that is no Epic Operator (GuardOperator)
-	// or, with self, also no Epic's own lead or narrator
-	// (GuardOperatorOrSelf); it returns a *fault.Error with code
+	// or, with self, also no Epic's own lead (GuardOperatorOrSelf); it returns a *fault.Error with code
 	// guard_denied.
 	OperatorGate func(getenv func(string) string, self bool) error
 	// Classify maps a command's error to its code; nil keeps fault errors

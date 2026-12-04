@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,14 +19,12 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// The Operator writes to an Epic's narrator from anywhere (`hub send`, a new
+// The Operator writes to an Epic's lead from anywhere (`hub send`, a new
 // topic; `hub reply`, an answer to an inbox entry): each message is kept in
-// the Hub's inbox (kind operator) and then mailed to the narrator in its own
-// name as an OpOperatorRelay, which the gateway admits only for an Epic
-// linked to that Hub (core.ReasonOperatorRelay). The narrator relays it to
-// its lead as a control directive under `hub:<seq>`, the entry's seq, which
-// the message's subject names. A personal agent's reply to a narrator is
-// kept too (kind reply, mirrorPersonalMail).
+// the Hub's inbox (kind operator) and then mailed to the lead in its own name
+// as an OpOperatorRelay, a control directive under `hub:<seq>`, the entry's
+// seq, which the message's subject names. The gateway admits it only for an
+// Epic linked to that Hub (core.ReasonOperatorRelay).
 
 // relayContextKey is the context key of the relay message: the Hub inbox
 // entry it carries.
@@ -37,7 +36,7 @@ type relayContext struct {
 	Seq int64  `json:"seq"`
 }
 
-// HubSendRequest is a message of the Operator to an Epic's narrator: to
+// HubSendRequest is a message of the Operator to an Epic's lead: to
 // Session (hub send), or answering the inbox entry ReplyTo (hub reply),
 // whose Epic, thread, and message it takes. OpID names it, so a retry
 // sends it once.
@@ -55,7 +54,7 @@ type HubSendResult struct {
 	Hub       string      `json:"hub"`
 	Seq       int64       `json:"seq,omitempty"`
 	Epic      string      `json:"epic"`
-	Narrator  core.Handle `json:"narrator"`
+	Lead      core.Handle `json:"lead"`
 	MsgID     string      `json:"msg_id,omitempty"`
 	Thread    string      `json:"thread"`
 	InReplyTo int64       `json:"in_reply_to,omitempty"`
@@ -64,12 +63,12 @@ type HubSendResult struct {
 	DryRun    bool        `json:"dry_run,omitempty"`
 }
 
-// SendToNarrator keeps the Operator's (ResolveOperator) message in the
-// Hub's inbox and mails it to the narrator of its Epic, which must be an
-// Epic linked to the Hub in the Operator's scope, with a live narrator. A
-// retry under the same OpID finds the entry it kept, and mails it again
-// only when the narrator's mailbox holds no relay of it.
-func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r HubSendRequest) (HubSendResult, error) {
+// SendToLead keeps the Operator's (ResolveOperator) message in the Hub's
+// inbox and mails it to the lead of its Epic, which must be an Epic linked to
+// the Hub in the Operator's scope, with a live lead. A retry under the same
+// OpID finds the entry it kept, and mails it again only when the lead's
+// mailbox holds no relay of it.
+func (e Env) SendToLead(ctx context.Context, getenv func(string) string, r HubSendRequest) (HubSendResult, error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
 		return HubSendResult{}, err
@@ -78,7 +77,7 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 		return HubSendResult{}, err
 	}
 	if strings.TrimSpace(r.Body) == "" {
-		return HubSendResult{}, fmt.Errorf("%w: a message to the narrator needs a body", ErrUsage)
+		return HubSendResult{}, fmt.Errorf("%w: a message to the Epic's lead needs a body", ErrUsage)
 	}
 	scope, err := e.cockpitScope(op, CockpitViewRequest{Hub: r.Hub})
 	if err != nil {
@@ -104,18 +103,10 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 	if err != nil {
 		return res, err
 	}
-	narr, err := e.liveNarrator(link.Epic)
-	if err != nil {
-		return res, err
-	}
-	res.Narrator = narr.Handle
 	if parent != nil && parent.Thread != "" {
 		res.Thread = parent.Thread
 	}
-	if r.DryRun {
-		return res, nil
-	}
-	if r.OpID != "" {
+	if r.OpID != "" && !r.DryRun {
 		// Serialise lookup, append, delivery check, and AMQ relay per
 		// (Hub, opID) while keeping inbox.lock strictly a leaf lock off AMQ.
 		unlockOp, err := e.Store.LockHubInboxOp(ctx, scope.hubDir, "operator", r.OpID)
@@ -123,6 +114,30 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 			return res, err
 		}
 		defer unlockOp()
+		// A relay this op id already delivered replays with no live lead
+		// needed: one that has left since got the message.
+		x, d, ok, err := e.settledRelay(scope.hubDir, "operator:"+r.OpID)
+		if err != nil {
+			return res, err
+		}
+		if ok {
+			if x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo {
+				return res, refusal(fault.Conflict, "op_id_reused", "--op-id %q already sent another message (inbox entry %d)", r.OpID, x.Seq)
+			}
+			res.Seq, res.Replayed, res.Control, res.MsgID, res.Thread = x.Seq, true, "hub:"+strconv.FormatInt(x.Seq, 10), d.MsgID, cmp.Or(d.Thread, x.Thread, res.Thread)
+			res.Lead = d.RoutedTo
+			return res, nil
+		}
+	}
+	// A new message needs a live lead to take it; a retry of one already
+	// sent may find it in the mailbox of a lead that has left since.
+	lead, leadErr := e.liveLead(link.Epic)
+	if leadErr != nil && (r.OpID == "" || r.DryRun) {
+		return res, leadErr
+	}
+	res.Lead = lead.Handle
+	if r.DryRun {
+		return res, nil
 	}
 	name := r.OpID
 	if name == "" {
@@ -140,9 +155,17 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 	if err != nil {
 		return res, err
 	}
-	x, added, err := e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
-		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token}, e.Now())
-	if err != nil {
+	var x store.HubInboxEntry
+	added := false
+	if leadErr != nil {
+		var ok bool
+		if x, ok, err = e.hubInboxEntry(scope.hubDir, key); err != nil {
+			return res, err
+		} else if !ok {
+			return res, leadErr
+		}
+	} else if x, added, err = e.Store.AppendHubInbox(ctx, scope.hubDir, store.HubInboxEntry{Epic: res.Epic, HubKey: link.Hub, Kind: store.InboxOperator,
+		Thread: res.Thread, Body: r.Body, InReplyTo: res.InReplyTo, By: op.By(), DedupeKey: key, Delivery: token}, e.Now()); err != nil {
 		return res, err
 	}
 	if !added && (x.Epic != res.Epic || x.Body != r.Body || x.InReplyTo != res.InReplyTo) {
@@ -161,34 +184,40 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 			res.MsgID = d.MsgID
 			return res, nil
 		}
-		var scanHandles []core.Handle
-		if sidecarErr == nil {
-			scanHandles = uniqueHandles(d.AttemptedTo, []core.Handle{narr.Handle})
-		} else {
-			scanHandles = []core.Handle{narr.Handle}
+		var live []core.Handle
+		if leadErr == nil {
+			live = []core.Handle{lead.Handle}
 		}
-		if id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
-			res.MsgID = id
+		scanHandles := live
+		if sidecarErr == nil {
+			scanHandles = uniqueHandles(d.AttemptedTo, live)
+		}
+		if holder, id, thread, ok, uncertain := e.relayedAlready(scanHandles, scope.hubDir, x.Seq, x.Delivery); ok {
+			res.MsgID, res.Lead = id, holder
 			if thread != "" {
 				res.Thread = thread
 			}
 			if x.Delivery != "" {
 				_ = e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
-					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(narr.Handle)}, RoutedTo: narr.Handle,
+					State: store.DeliveryDelivered, MsgID: id, Thread: res.Thread, To: []string{string(holder)}, RoutedTo: holder,
 				})
 			}
 			return res, nil
 		} else if uncertain || sidecarErr != nil || hasSidecar {
-			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, narr.Handle).
+			return res, fault.New(fault.FailedPrecondition, "inbox entry %d relay to %s has an unresolved previous attempt; refusing automatic resend", x.Seq, cmp.Or(lead.Handle, "its lead")).
 				With("reason", "relay_delivery_pending")
 		}
 	}
+	if leadErr != nil {
+		// Never sent: it needs a live lead to take it.
+		return res, leadErr
+	}
 	if x.Delivery != "" {
 		if aerr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
-			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{narr.Handle}, RoutedTo: narr.Handle,
+			State: store.DeliveryAttempted, AttemptedTo: []core.Handle{lead.Handle}, RoutedTo: lead.Handle,
 		}); aerr != nil {
 			if r.OpID != "" {
-				return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (rerun with the same --op-id): %w", x.Seq, narr.Handle, aerr)
+				return res, fmt.Errorf("the message is inbox entry %d; recording relay attempt before mailing %s failed (rerun with the same --op-id): %w", x.Seq, lead.Handle, aerr)
 			}
 			fmt.Fprintf(Diagnostics, "record relay attempt for Hub inbox entry %d: %v\n", x.Seq, aerr)
 		}
@@ -206,10 +235,10 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 	if parent != nil && parent.MsgID != "" {
 		args = append(args, "--refs", parent.MsgID)
 	}
-	sent, _, err := e.post(ctx, Outgoing{From: narr.Handle, To: []core.Handle{narr.Handle}, Check: true, Context: rc,
-		Op: core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: link.Hub}, Args: args})
+	sent, _, err := e.post(ctx, Outgoing{From: lead.Handle, To: []core.Handle{lead.Handle}, Check: true, Context: rc,
+		Op: core.Operation{Kind: core.OpOperatorRelay, ControlRequestID: res.Control, System: true, Hub: link.Hub}, Args: args})
 	if sent.ID == "" {
-		if id, thread, ok, uncertain := e.relayedAlready([]core.Handle{narr.Handle}, scope.hubDir, x.Seq, x.Delivery); ok {
+		if _, id, thread, ok, uncertain := e.relayedAlready([]core.Handle{lead.Handle}, scope.hubDir, x.Seq, x.Delivery); ok {
 			sent.ID = id
 			if thread != "" {
 				res.Thread = thread
@@ -221,22 +250,22 @@ func (e Env) SendToNarrator(ctx context.Context, getenv func(string) string, r H
 			if err == nil {
 				err = fmt.Errorf("amq returned no message id")
 			}
-			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (run the same command with the same --op-id to send it): %w", x.Seq, narr.Handle, err)
+			return res, fmt.Errorf("the message is inbox entry %d; mailing it to %s failed (run the same command with the same --op-id to send it): %w", x.Seq, lead.Handle, err)
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(Diagnostics, "relay %d to %s: delivered %s, then: %v\n", x.Seq, narr.Handle, sent.ID, err)
+		fmt.Fprintf(Diagnostics, "relay %d to %s: delivered %s, then: %v\n", x.Seq, lead.Handle, sent.ID, err)
 	}
 	if x.Delivery != "" {
 		if derr := e.Store.PutHubInboxDelivery(scope.hubDir, x.Delivery, store.HubInboxDelivery{
-			State: store.DeliveryDelivered, MsgID: sent.ID, Thread: res.Thread, To: []string{string(narr.Handle)}, RoutedTo: narr.Handle,
+			State: store.DeliveryDelivered, MsgID: sent.ID, Thread: res.Thread, To: []string{string(lead.Handle)}, RoutedTo: lead.Handle,
 		}); derr != nil {
 			fmt.Fprintf(Diagnostics, "record relay delivery for Hub inbox entry %d: %v\n", x.Seq, derr)
 		}
 	}
 	res.MsgID = sent.ID
-	if err := e.ensureWaker(ctx, narr); err != nil {
-		fmt.Fprintf(Diagnostics, "relay %d to %s: the waker: %v\n", x.Seq, narr.Handle, err)
+	if err := e.ensureWaker(ctx, lead); err != nil {
+		fmt.Fprintf(Diagnostics, "relay %d to %s: the waker: %v\n", x.Seq, lead.Handle, err)
 	}
 	return res, nil
 }
@@ -257,26 +286,31 @@ func (e Env) relayLink(scope cockpitScope, session string) (core.Link, error) {
 	return core.Link{}, refused(fmt.Sprintf("the Operator of %s writing to %s", cockpitWhose(scope), session), core.Decision{Reason: core.ReasonRelayNotLinked})
 }
 
-// liveNarrator is the live narrator of the Epic session.
-func (e Env) liveNarrator(epic core.SessionKey) (agent, error) {
+// liveLead is the live lead of the Epic session (sessionLead).
+func (e Env) liveLead(epic core.SessionKey) (agent, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return agent{}, err
 	}
+	rule, err := e.leadRuleOf(epic)
+	if err != nil {
+		return agent{}, err
+	}
 	for _, r := range recs {
-		if r.Live() && r.Role == core.NarratorRole && r.SessionID == epic.SessionID && (epic.Server == "" || r.Server == epic.Server) {
+		if r.Live() && r.SessionID == epic.SessionID && (epic.Server == "" || r.Server == epic.Server) && rule.holds(r) {
 			return r, nil
 		}
 	}
-	return agent{}, fault.New(fault.FailedPrecondition, "the Epic %s has no live narrator to take the message (`rex-amq-adapter epic revive %s` brings it back)", epic.SessionID, epic.SessionID).
-		With("reason", "no_live_narrator")
+	return agent{}, fault.New(fault.FailedPrecondition, "the Epic %s has no live lead to take the message (`rex-amq-adapter epic revive %s` brings it back)", epic.SessionID, epic.SessionID).
+		With("reason", "no_live_lead")
 }
 
-// relayedAlready is the id and thread of the relay of inbox entry seq of the
-// Hub dir in any candidate narrator's mailbox (unread, drained, sent, DLQ, or
-// quarantine): a retry that finds one sends it not again. uncertain is true
-// when any box or header read failed so absence cannot be confirmed.
-func (e Env) relayedAlready(narrators []core.Handle, dir string, seq int64, token string) (string, string, bool, bool) {
+// relayedAlready is the lead holding, and the id and thread of, the relay of
+// inbox entry seq of the Hub dir in any candidate lead's mailbox (unread,
+// drained, sent, DLQ, or quarantine): a retry that finds one sends it not
+// again. uncertain is true when any box or header read failed so absence
+// cannot be confirmed.
+func (e Env) relayedAlready(leads []core.Handle, dir string, seq int64, token string) (core.Handle, string, string, bool, bool) {
 	root := e.Paths.Root()
 	uncertain := false
 	matches := func(n core.Handle, h amq.Header) bool {
@@ -290,7 +324,7 @@ func (e Env) relayedAlready(narrators []core.Handle, dir string, seq int64, toke
 		var dc deliveryContext
 		return token != "" && h.ContextOf(deliveryContextKey, &dc) && dc.Token == token
 	}
-	for _, n := range narrators {
+	for _, n := range leads {
 		for _, box := range []amq.Box{amq.BoxUnread, amq.BoxDrained, amq.BoxSent, amq.BoxDLQNew, amq.BoxDLQCur} {
 			ids, err := amq.IDs(root, string(n), box)
 			if err != nil {
@@ -311,7 +345,7 @@ func (e Env) relayedAlready(narrators []core.Handle, dir string, seq int64, toke
 					continue
 				}
 				if matches(n, h) {
-					return id, h.Thread, true, false
+					return n, id, h.Thread, true, false
 				}
 			}
 		}
@@ -329,11 +363,11 @@ func (e Env) relayedAlready(narrators []core.Handle, dir string, seq int64, toke
 				continue
 			}
 			if matches(n, h) {
-				return h.ID, h.Thread, true, false
+				return n, h.ID, h.Thread, true, false
 			}
 		}
 	}
-	return "", "", false, uncertain
+	return "", "", "", false, uncertain
 }
 
 // summaryLine is the first line of body, cut for a subject.
@@ -345,73 +379,29 @@ func summaryLine(body string) string {
 	return line
 }
 
-// mirrorPersonalMail keeps personal agent p's message to a narrator, once
-// amq delivered it as sent, in the inbox of the Hub the narrator's Epic is
-// of: kind reply, answering the inbox entry of the narrator's message it
-// names. That message is found by id only, through the replies and
-// deliveries again that name it (originalIDs), never guessed from the
-// thread. A failure is reported, never the send's: the mail is delivered.
-func (e Env) mirrorPersonalMail(ctx context.Context, p agent, narrator core.Handle, sent amq.Sent, replyTo string, refs []string, body string) {
-	n, ok, err := e.agentOf(narrator)
-	if err != nil || !ok || n.Role != core.NarratorRole || sent.ID == "" {
-		return
+// settledRelay is the Hub inbox entry kept under key and its delivery,
+// when that delivery is recorded delivered; ok is false otherwise.
+func (e Env) settledRelay(hubDir, key string) (x store.HubInboxEntry, d store.HubInboxDelivery, ok bool, err error) {
+	x, ok, err = e.hubInboxEntry(hubDir, key)
+	if err != nil || !ok || x.Delivery == "" {
+		return x, d, false, err
 	}
-	me, err := e.gatewayEndpoint(p)
-	if err != nil {
-		return
+	d, has, err := e.Store.HubInboxDelivery(hubDir, x.Delivery)
+	if err != nil || !has || d.State != store.DeliveryDelivered || d.MsgID == "" {
+		return x, d, false, nil
 	}
-	links, err := e.linksFor(me, n.Endpoint().Session())
-	if err != nil {
-		return
-	}
-	var hub core.HubKey
-	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub != "" }); i >= 0 {
-		hub = links[i].Hub
-	}
-	if hub == "" {
-		return
-	}
-	all, err := e.hubInbox(hub.Dir())
-	if err != nil {
-		fmt.Fprintf(Diagnostics, "keep %s's reply %s in the Hub's inbox: %v\n", p.Handle, sent.ID, err)
-		return
-	}
-	var inReplyTo int64
-	for _, id := range e.originalIDs(p.Handle, append([]string{replyTo}, refs...)) {
-		if i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.MsgID == id && x.Epic == n.SessionID }); i >= 0 {
-			inReplyTo = all[i].Seq
-			break
-		}
-	}
-	seq, _ := e.latestHandBackSeq(n.SessionID)
-	if _, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{Epic: n.SessionID, HubKey: hub, Kind: store.InboxReply, MsgID: sent.ID, Thread: sent.Thread,
-		HandBackSeq: seq, Body: body, InReplyTo: inReplyTo, By: p.Handle, DedupeKey: "reply:" + strconv.Itoa(len(n.SessionID)) + ":" + n.SessionID + ":" + sent.ID}, e.Now()); err != nil {
-		fmt.Fprintf(Diagnostics, "keep %s's reply %s in the Hub's inbox: %v\n", p.Handle, sent.ID, err)
-	}
+	return x, d, true, nil
 }
 
-// originalIDs are ids and, nearest first, the messages they name in h's
-// mailbox: a reply's refs, a delivery again's original (rerouted_from), a
-// converted reply's refs, up to a few hops.
-func (e Env) originalIDs(h core.Handle, ids []string) []string {
-	var out []string
-	queue := slices.Clone(ids)
-	for hops := 0; len(queue) > 0 && hops < 16; hops++ {
-		id := queue[0]
-		queue = queue[1:]
-		if id == "" || slices.Contains(out, id) {
-			continue
-		}
-		out = append(out, id)
-		m, ok, err := e.findMessage(h, id)
-		if err != nil || !ok {
-			continue
-		}
-		var from string
-		if raw, ok := m.header.Context["rerouted_from"]; ok && json.Unmarshal(raw, &from) == nil {
-			queue = append(queue, from)
-		}
-		queue = append(queue, m.header.Refs...)
+// hubInboxEntry is the entry of the Hub's inbox kept under key.
+func (e Env) hubInboxEntry(hubDir, key string) (store.HubInboxEntry, bool, error) {
+	all, err := e.hubInbox(hubDir)
+	if err != nil {
+		return store.HubInboxEntry{}, false, err
 	}
-	return out
+	i := slices.IndexFunc(all, func(x store.HubInboxEntry) bool { return x.DedupeKey == key })
+	if i < 0 {
+		return store.HubInboxEntry{}, false, nil
+	}
+	return all[i], true, nil
 }

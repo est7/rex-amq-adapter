@@ -210,15 +210,15 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	}
 	w.write(script, preamble+agentScript)
 	// A launched "claude" or "agy" is a scripted agent of that harness named
-	// by its brief: an Epic's narrator is told to narrate, a brief naming
-	// e2e-worker starts the worker, anything else is its orchestrator; a
+	// by its brief: a brief naming e2e-worker starts the worker, anything
+	// else is an Epic's lead; a
 	// resume (claude --resume, agy --conversation) takes back the session it
 	// names, which is the agent's name.
 	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for h, resume := range map[string]string{"claude": "--resume", "agy": "--conversation"} {
-		w.write(filepath.Join(dir, "bin", h), "#!/bin/sh\ncase \"$*\" in *Narrate*) n=narrator ;; *e2e-worker*) n=worker ;; *) n=orchestrator ;; esac\n"+
+		w.write(filepath.Join(dir, "bin", h), "#!/bin/sh\ncase \"$*\" in *e2e-worker*) n=worker ;; *) n=lead ;; esac\n"+
 			"prev=\nfor a in \"$@\"; do [ \"$prev\" = "+resume+" ] && n=$a; prev=$a; done\n"+
 			"exec /bin/sh '"+script+"' \"$n\" "+h+"\n")
 	}

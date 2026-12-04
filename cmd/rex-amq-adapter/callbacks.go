@@ -193,7 +193,7 @@ func runInject(args []string, s out.Streams) int {
 }
 
 // runInternal is the adapter's own plumbing: `watch <server> <session>`, a
-// session's watcher its orchestrator's or narrator's hooks start, and
+// session's watcher its lead's hooks start, and
 // `pane-title --agent <kind>`, a harness asking for its window title.
 func runInternal(args []string, s out.Streams, getenv func(string) string, stdin io.Reader) int {
 	switch {
@@ -222,8 +222,7 @@ func runConsultExec(receipt string, argv []string, s out.Streams) int {
 	return 1
 }
 
-// runWatch is a session's watcher. It ends when the session has neither an
-// orchestrator nor a narrator.
+// runWatch is a session's watcher. It ends when the session's lead is gone.
 func runWatch(server, session string, s out.Streams) int {
 	if server == "" || session == "" {
 		out.WatchFailed(s, errors.New("__internal watch: want <server> <session>"))

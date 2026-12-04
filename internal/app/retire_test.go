@@ -18,8 +18,8 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// retireWorld is watcherWorld (orchestrator codex-01 in block:o, narrator
-// codex-02, implementer codex-03 in block:w, Codex agents of session:s) with
+// retireWorld is watcherWorld (lead codex-01 in block:o, reviewer codex-02,
+// implementer codex-03 in block:w, Codex agents of session:s) with
 // a second implementer codex-04 in block:v, and a waker for each implementer.
 func retireWorld(t *testing.T) (Env, *fakeTerm, core.SessionKey, *amq.Fake) {
 	t.Helper()
@@ -116,44 +116,8 @@ func TestRetireClosesThePaneAndMailsNobody(t *testing.T) {
 	}
 }
 
-// The session watcher tells the narrator of a retired peer as routine
-// (normal, "retired"), and of a raw-closed one as urgent ("left").
-func TestRetireTellsTheNarratorRoutinely(t *testing.T) {
-	e, term, key, _ := retireWorld(t)
-	ctx := context.Background()
-	keepers := []agent{recordOf(t, e, "codex-01"), recordOf(t, e, "codex-02")}
-	look := func() []amq.Header {
-		t.Helper()
-		if err := e.watchOnce(ctx, key, keepers); err != nil {
-			t.Fatal(err)
-		}
-		return narratorInbox(t, e)
-	}
-	if n := look(); len(n) != 0 {
-		t.Fatalf("the first look told the narrator: %+v", n)
-	}
-	if _, err := retire(e, "block:o", "codex-03", false); err != nil {
-		t.Fatal(err)
-	}
-	n := look()
-	if len(n) != 1 || n[0].Priority != core.PriorityNormal {
-		t.Fatalf("a retire's notice: %+v", n)
-	}
-	b, err := os.ReadFile(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-02"), n[0].ID+".md"))
-	if err != nil || !strings.Contains(string(b), "codex-03 (implementer) retired") || strings.Contains(string(b), "left") {
-		t.Fatalf("a retire's notice: %s %v", b, err)
-	}
-	if err := term.CloseBlock(ctx, "block:v"); err != nil {
-		t.Fatal(err)
-	}
-	n = look()
-	if len(n) != 2 || n[1].Priority != core.PriorityUrgent {
-		t.Fatalf("a raw close's notice: %+v", n)
-	}
-}
-
 // A retire needs an adopted caller in the target's Rex session; it refuses
-// the caller itself, a narrator, personal, or orchestrator agent, and, unless
+// the caller itself, a personal agent, or the Epic's lead, and, unless
 // forced, a target that works or holds unread mail. A refused retire closes
 // nothing and leaves the target live.
 func TestRetireRefusesWithoutItsGuards(t *testing.T) {
@@ -169,9 +133,8 @@ func TestRetireRefusesWithoutItsGuards(t *testing.T) {
 		{"itself", "block:w", "codex-03", "does not retire itself"},
 		{"another session", "block:o", "codex-05", "no agent codex-05 in your Rex session"},
 		{"unknown", "block:o", "codex-99", "no agent codex-99"},
-		{"narrator", "block:o", "codex-02", core.NarratorRole},
 		{"personal", "block:o", "claude-06", core.PersonalRole},
-		{"orchestrator", "block:w", "codex-01", core.OrchestratorRole},
+		{"lead", "block:w", "codex-01", "leads its Epic"},
 	} {
 		_, err := retire(e, c.by, c.h, true)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -252,10 +215,6 @@ func TestRetireAfterAFailedCloseFinishesOnASecondRun(t *testing.T) {
 	orch, worker := handleIn(t, e, "block:o"), handleIn(t, e, "block:w")
 	ctx := context.Background()
 	before := len(unread(t, e, string(orch)))
-	term.closeErr = rex.ErrNotFound
-	if res, err := retire(e, "block:o", handleIn(t, e, "block:n"), true); err == nil {
-		t.Fatalf("the narrator was retired: %+v", res)
-	}
 	term.closeErr = errors.New("rex timed out")
 	if _, err := retire(e, loc.Block, worker, false); err == nil {
 		t.Fatal("a retire from another session went through")
@@ -418,13 +377,16 @@ func TestRetireChecksItsGuardsUnderTheLock(t *testing.T) {
 				t.Error(err)
 			}
 		}, "1 unread"},
-		{"it becomes the orchestrator", "codex-04", func() {
-			r := recordOf(t, e, "codex-04")
-			r.Role = core.OrchestratorRole
-			if err := putSeed(e.Store, seedOf(r)); err != nil {
+		{"it becomes the lead", "codex-04", func() {
+			p, _, err := e.Store.SessionPolicy("session:s")
+			if err != nil {
 				t.Error(err)
 			}
-		}, core.OrchestratorRole},
+			p.LeadHandle = "codex-04"
+			if err := e.Store.PutSessionPolicy(p); err != nil {
+				t.Error(err)
+			}
+		}, "leads its Epic"},
 	} {
 		unlock, err := e.Store.LockLifecycle(context.Background())
 		if err != nil {

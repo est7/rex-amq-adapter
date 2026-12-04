@@ -7,29 +7,28 @@ import (
 
 // The gateway policy decides which agents may exchange mail on the one AMQ
 // root every agent shares. Rex sessions are Epics: an Epic's members work
-// together and nothing crosses between Epics, except one channel the user
-// opens with link: a Personal agent (its own Rex session) and the Narrator of
-// a linked Epic. The Narrator observes its Epic without being mailed; its one
-// write into the Epic is a user-control directive to the Orchestrator. The
+// together and nothing crosses between Epics. The user reaches an Epic only
+// through its Hub: the Operator's message (`hub send`, `hub reply`) goes to
+// the lead of an Epic linked to that Hub, in the lead's own name
+// (OpOperatorRelay), and what the Epic tells the user is kept in the Hub's
+// inbox, which rings a personal agent in its own name (OpNotify). The
 // Personal agents of one Hub (one Rex session, or sessions of the same Hub)
 // also mail each other, to hand work over between the user's assistants.
 //
 // A message the adapter has no provenance record of (written with amq
 // directly) names a sender it cannot vouch for, so it never reaches a
-// Personal agent or a Narrator, whichever handle it names. The one way an
-// outside producer reaches a Personal agent is `hub notify`: the adapter
-// sends it in the Personal agent's own name, as a system notice.
+// Personal agent, whichever handle it names. The one way an outside producer
+// reaches a Personal agent is `hub notify`: the adapter sends it in the
+// Personal agent's own name, as a system notice.
 //
 // The policy holds for every supported path (the adapter's managed mail
 // commands and its arrival gate). Any process of the same UNIX user can still
 // write the mailbox files directly: the gateway is not a sandbox.
 
-// Roles the gateway treats specially. Every other role (none, orchestrator,
-// implementer, reviewer, ...) is an ordinary member of its Epic.
-const (
-	PersonalRole = "personal"
-	NarratorRole = "narrator"
-)
+// PersonalRole is the role the gateway treats specially. Every other role
+// but a consultant's (none, implementer, reviewer, ...) is an ordinary
+// member of its Epic.
+const PersonalRole = "personal"
 
 // SessionKey names a Rex session (an Epic, or a Personal agent's session)
 // across servers.
@@ -42,8 +41,7 @@ type SessionKey struct {
 // role, and where it is. Generation counts the moves of the handle between
 // sessions (store.Fence.Generation), so mail addressed to it before a move
 // is told from mail addressed to it now. Lead marks the agent that runs its
-// Epic's goal: the orchestrator, or a pair Epic's implementer, which takes
-// the orchestrator's place (the app layer knows which).
+// Epic's goal (the app layer knows which).
 type Endpoint struct {
 	Handle     Handle `json:"handle"`
 	Role       string `json:"role,omitempty"`
@@ -64,11 +62,11 @@ func (e Endpoint) Session() SessionKey { return SessionKey{Server: e.Server, Ses
 // Placed reports whether e is known to be in a Rex session.
 func (e Endpoint) Placed() bool { return e.Server != "" && e.SessionID != "" }
 
-// Link is a grant the user made: the personal agents of Hub (or, for a link
-// without one, of Personal's session) may exchange mail with the Narrator of
-// Epic (LinkMatchesPersonal). Personal is the session of the personal agent
-// that made it; PreferredPersonal is where the narrator's mail goes first,
-// a delivery preference and never a permission.
+// Link is a grant the user made: the Operator of Hub (or, for a link without
+// one, the personal agents of Personal's session) may write to Epic's lead
+// and read Epic (LinkMatchesPersonal). Personal is the session of the
+// personal agent that made it; PreferredPersonal is the personal agent that
+// made it, a preference and never a permission.
 type Link struct {
 	Hub               HubKey     `json:"hub,omitempty"`
 	Personal          SessionKey `json:"personal"`
@@ -93,17 +91,14 @@ type OpKind string
 const (
 	OpSend  OpKind = "send"
 	OpReply OpKind = "reply"
-	// OpControl relays a user-control directive (a change of requirement, a
-	// start, a decision) to an Epic's lead (its Orchestrator, or a pair
-	// Epic's implementer), under ControlRequestID.
-	OpControl OpKind = "control"
 	// OpNotify is hub notify's doorbell: the adapter mails a Personal
 	// agent in its own name for an outside producer (an Inbox or Timer
 	// entry).
 	OpNotify OpKind = "notify"
 	// OpOperatorRelay carries the Operator's message (`hub send`, `hub
-	// reply`) to an Epic's narrator: the adapter mails the narrator in its
-	// own name, under the Hub (Operation.Hub) the Epic is linked to.
+	// reply`) to an Epic's lead as a control directive: the adapter mails the
+	// lead in its own name, under the Hub (Operation.Hub) the Epic is linked
+	// to, with the directive's request id (ControlRequestID, hub:<seq>).
 	OpOperatorRelay OpKind = "operator_relay"
 )
 
@@ -131,27 +126,23 @@ type Decision struct {
 
 // Reasons a decision gives.
 const (
-	ReasonSelf             = "self"
-	ReasonSameEpic         = "same_epic"
-	ReasonLinked           = "personal_narrator_linked"
-	ReasonPersonalPeer     = "personal_peer_same_hub"
-	ReasonPersonalConsult  = "personal_consultant_same_hub"
-	ReasonConsultIsolated  = "consultant_reaches_only_its_hubs_personal_agents"
-	ReasonSystem           = "adapter_system_mail"
-	ReasonControl          = "narrator_control"
-	ReasonOutside          = "sender_outside_rex"
-	ReasonFenced           = "addressed_to_prior_placement"
-	ReasonNotLinked        = "personal_narrator_not_linked"
-	ReasonPersonalOnly     = "personal_reaches_only_a_linked_narrator"
-	ReasonUnplaced         = "endpoint_not_in_a_session"
-	ReasonCrossEpic        = "cross_epic"
-	ReasonNarratorObserves = "narrator_takes_no_member_mail"
-	ReasonNarratorRoutine  = "narrator_sends_orchestrator_control_only"
-	ReasonNarratorWorker   = "narrator_never_mails_workers"
-	ReasonUnverified       = "unverified_sender"
-	ReasonNotify           = "adapter_notify_personal"
-	ReasonOperatorRelay    = "adapter_operator_relay"
-	ReasonRelayNotLinked   = "operator_relay_not_linked"
+	ReasonSelf            = "self"
+	ReasonSameEpic        = "same_epic"
+	ReasonPersonalPeer    = "personal_peer_same_hub"
+	ReasonPersonalConsult = "personal_consultant_same_hub"
+	ReasonConsultIsolated = "consultant_reaches_only_its_hubs_personal_agents"
+	ReasonOutside         = "sender_outside_rex"
+	ReasonFenced          = "addressed_to_prior_placement"
+	ReasonPersonalOnly    = "personal_reaches_only_its_hubs_personal_agents"
+	// ReasonNotLinked: an Epic not linked to the caller's Hub or session,
+	// whose view, grant, or inbox it may not read.
+	ReasonNotLinked      = "epic_not_linked"
+	ReasonUnplaced       = "endpoint_not_in_a_session"
+	ReasonCrossEpic      = "cross_epic"
+	ReasonUnverified     = "unverified_sender"
+	ReasonNotify         = "adapter_notify_personal"
+	ReasonOperatorRelay  = "adapter_operator_relay"
+	ReasonRelayNotLinked = "operator_relay_not_linked"
 	// ReasonUnreadableHeader: a file in an inbox whose header cannot be read
 	// names no sender to judge, so it is refused (the gate fails closed).
 	ReasonUnreadableHeader = "unreadable_header"
@@ -167,7 +158,7 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 	if a := op.Addressed; a != nil && (a.Server != recipient.Server || a.SessionID != recipient.SessionID || a.Generation != recipient.Generation) {
 		return deny(ReasonFenced)
 	}
-	if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == NarratorRole || recipient.Role == ConsultantRole) {
+	if op.Unverified && (recipient.Role == PersonalRole || recipient.Role == ConsultantRole) {
 		return deny(ReasonUnverified)
 	}
 	// Before every generic allow (self, outside, same session): a
@@ -183,9 +174,9 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 		return allow(ReasonNotify)
 	}
 	if op.Kind == OpOperatorRelay {
-		// The Operator's message reaches only a narrator, in its own name,
-		// of an Epic linked to the Hub it was sent for.
-		if op.System && sender.Handle == recipient.Handle && recipient.Role == NarratorRole && recipient.Placed() && op.Hub != "" &&
+		// The Operator's message reaches only a lead, in its own name, of an
+		// Epic linked to the Hub it was sent for.
+		if op.System && sender.Handle == recipient.Handle && recipient.Lead && recipient.Placed() && op.Hub != "" &&
 			slices.ContainsFunc(links, func(l Link) bool { return l.Epic == recipient.Session() && l.Hub == op.Hub }) {
 			return allow(ReasonOperatorRelay)
 		}
@@ -198,36 +189,18 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 		return personalPeers(sender, recipient, op)
 	}
 	if sender.Role == PersonalRole || recipient.Role == PersonalRole {
-		return personal(sender, recipient, links)
+		return deny(ReasonPersonalOnly)
 	}
 	if !recipient.Placed() {
 		return deny(ReasonUnplaced)
 	}
 	if !sender.Placed() {
 		// A handle the adapter never adopted (the user, a script on the
-		// queue) reaches the members it mails, as it always has; never the
-		// Narrator, whose only senders are named above and below.
-		if recipient.Role == NarratorRole {
-			return deny(ReasonNarratorObserves)
-		}
+		// queue) reaches the members it mails, as it always has.
 		return allow(ReasonOutside)
 	}
 	if sender.Session() != recipient.Session() {
 		return deny(ReasonCrossEpic)
-	}
-	switch {
-	case recipient.Role == NarratorRole:
-		if op.System && sender.Role != NarratorRole {
-			return allow(ReasonSystem)
-		}
-		return deny(ReasonNarratorObserves)
-	case sender.Role == NarratorRole && (recipient.Role == OrchestratorRole || recipient.Lead):
-		if op.Kind == OpControl && op.ControlRequestID != "" {
-			return allow(ReasonControl)
-		}
-		return deny(ReasonNarratorRoutine)
-	case sender.Role == NarratorRole:
-		return deny(ReasonNarratorWorker)
 	}
 	return allow(ReasonSameEpic)
 }
@@ -236,7 +209,7 @@ func CanExchange(sender, recipient Endpoint, op Operation, links []Link) Decisio
 // own assistants of one Hub hand each other work, so ordinary mail (a send
 // or a reply, never the adapter's own) passes between two placed ones in the
 // same Rex session or in sessions of the same Hub. Nothing else does: a
-// notify stays self-only, and control is a narrator's.
+// notify stays self-only.
 func personalPeers(sender, recipient Endpoint, op Operation) Decision {
 	if (op.Kind != OpSend && op.Kind != OpReply) || op.System {
 		return deny(ReasonPersonalOnly)
@@ -254,7 +227,7 @@ func personalPeers(sender, recipient Endpoint, op Operation) Decision {
 // verified ordinary mail (a send or a reply, never the adapter's own)
 // between a placed consultant and a placed personal agent, in the same Rex
 // session or of the same nonempty Hub. A consultant mails no other
-// consultant, worker, narrator, or itself; an unplaced endpoint (one
+// consultant, worker, or itself; an unplaced endpoint (one
 // departed or closed) takes and sends nothing new.
 func consultant(sender, recipient Endpoint, op Operation) Decision {
 	c, other := sender, recipient
@@ -274,26 +247,4 @@ func consultant(sender, recipient Endpoint, op Operation) Decision {
 		return allow(ReasonPersonalConsult)
 	}
 	return deny(ReasonConsultIsolated)
-}
-
-// personal decides an exchange between a Personal agent and an agent of
-// another role: only a Narrator of an Epic linked to the Personal agent's
-// Hub or session qualifies.
-func personal(sender, recipient Endpoint, links []Link) Decision {
-	p, other := sender, recipient
-	if recipient.Role == PersonalRole {
-		p, other = recipient, sender
-	}
-	if other.Role != NarratorRole {
-		return deny(ReasonPersonalOnly)
-	}
-	if !p.Placed() || !other.Placed() {
-		return deny(ReasonUnplaced)
-	}
-	for _, l := range links {
-		if l.Epic == other.Session() && LinkMatchesPersonal(l, p) {
-			return allow(ReasonLinked)
-		}
-	}
-	return deny(ReasonNotLinked)
 }

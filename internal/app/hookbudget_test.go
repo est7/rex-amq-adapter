@@ -19,7 +19,7 @@ import (
 // them.
 func TestHookReplyBudget(t *testing.T) {
 	joined := []core.Peer{
-		{Handle: "codex-03", Kind: core.Codex, Role: core.OrchestratorRole},
+		{Handle: "codex-03", Kind: core.Codex, Role: implementerRole, Lead: true},
 		{Handle: "codex-04", Kind: core.Codex, Role: "implementer"},
 		{Handle: "codex-05", Kind: core.Codex, Role: "reviewer"},
 		{Handle: "codex-06", Kind: core.Codex, Role: "qa"},
@@ -31,8 +31,7 @@ func TestHookReplyBudget(t *testing.T) {
 		t.Fatal("the design lead has no grant receipt")
 	}
 	mail := core.HookNotice(core.Announcement{Unread: 3, Fresh: 3, Speak: true}, lead.Handle, e.SelfBin, core.PromptSubmitted)
-	// The notes tellMates queues (an orchestrator's join adds who
-	// coordinates), and with the mail what an unbounded composition would
+	// The notes tellMates queues (a lead's join adds who coordinates), and with the mail what an unbounded composition would
 	// add to the start notice.
 	queue := func() {
 		for _, p := range joined {

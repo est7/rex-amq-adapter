@@ -42,7 +42,7 @@
  *     without incrementing Seq or creating a TurnSeq confirmation edge).
  *   - Watchdog & Inject stuck-delivery escalation cover both supervised non-stealth peers
  *     (role = "worker", via watchPeer -> report) and Stealth/unsupervised roles (role = "stealth",
- *     narrator/personal, via watchStuckDelivery + checkUnsupervisedStuck -> desktop alert +
+ *     personal/consultant, via watchStuckDelivery + checkUnsupervisedStuck -> desktop alert +
  *     LockHealth Episode dedup, watchdog.go:53-62, 621-719, inject.go:43), including persistence
  *     or send failure retries (WatchdogReportFail).
  *)
@@ -52,7 +52,7 @@ EXTENDS Integers, Sequences
 CONSTANTS
     OSCModes,                 \* Subset of {"normal", "frozen_working", "absent"}
     Profiles,                 \* Subset of {"agy", "codex"} ("agy": OSCWorkingIsTurn=FALSE; "codex": TRUE)
-    Roles,                    \* Subset of {"worker", "stealth"} ("stealth": narrator/personal)
+    Roles,                    \* Subset of {"worker", "stealth"} ("stealth": personal/consultant)
     InitBoxes,                \* Subset of {"empty", "user_draft", "missing"}
     InitTurnPhases,           \* Subset of {"absent", "stale_inc", "working", "idle"}
     AllowPaneTitle,           \* BOOLEAN: enable PaneTitle(idle) CAS healing callbacks (agy Esc-cancel)

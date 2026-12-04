@@ -66,8 +66,7 @@ func TestOpenEpicTrustRootAutoGrantsAnOriginlessRepo(t *testing.T) {
 	if _, err := e.trustGate().AddRoots(context.Background(), side); err != nil {
 		t.Fatal(err)
 	}
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal}); err != nil {

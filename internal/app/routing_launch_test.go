@@ -124,10 +124,6 @@ func TestSummonResumeLaunchChecksTheRecord(t *testing.T) {
 	if res := summon(t, e, loc, "agy-07"); res.Action != "resume" || !slices.Equal(launchProgram(term.launches[0])[:10], []string{"agy", "--model", "gemini-4-carbon-high", "--effort", "high", "--dangerously-skip-permissions", "--mode", "auto", "--conversation", "s-agy-07"}) {
 		t.Fatalf("old reviewer: %+v %q", res, term.launches)
 	}
-	// A narrator takes no member's mail, so its resume is read directly.
-	if l, err := e.resumeLaunch(workDir(t, e, "app"), old(e, "claude-09", core.Claude, core.NarratorRole, "", "").asAgent()); err != nil || l != (core.Launch{Model: "haiku", Effort: "low"}) {
-		t.Fatalf("old narrator: %+v %v", l, err)
-	}
 	add(t, e, old(e, "claude-08", core.Claude, "", "", ""))
 	if res := summon(t, e, loc, "claude-08"); res.Action != "resume" || launchProgram(term.launches[1])[1] != "--resume" {
 		t.Fatalf("role-less: %+v %q", res, term.launches)
@@ -200,11 +196,9 @@ func TestSummonRoutingFromTheProject(t *testing.T) {
 	}
 }
 
-// An Epic's narrator and orchestrator start on their roles' first harness
-// with its model and effort in their flags and their environment: the
-// narrator on agy, the orchestrator on claude; --harness moves the
-// orchestrator to another harness with that harness's routing, and leaves
-// the narrator on its own.
+// An Epic's lead starts alone on its role's first harness with its model and
+// effort in its flags and its environment: an implementer on claude;
+// --harness moves it to another harness with that harness's routing.
 func TestOpenEpicLaunchesOnTheRouting(t *testing.T) {
 	for _, tc := range []struct {
 		harness  string
@@ -218,29 +212,25 @@ func TestOpenEpicLaunchesOnTheRouting(t *testing.T) {
 	} {
 		t.Run("harness="+tc.harness, func(t *testing.T) {
 			e, term, loc, goal := openEpicWorld(t)
-			adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-			adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+			adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if _, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "routed", Dir: filepath.Dir(goal), Goal: goal, Harness: tc.harness}); err != nil {
 				t.Fatal(err)
 			}
-			narr, orch := term.sessions_[0].panes[0].Command, term.sessions_[0].panes[1].Command
-			if got := program(narr)[:6]; !slices.Equal(got, []string{"agy", "--model", "gemini-4-hydrogen-low", "--dangerously-skip-permissions", "--mode", "auto"}) {
-				t.Errorf("narrator %q", narr)
+			if n := len(term.sessions_[0].panes); n != 1 {
+				t.Fatalf("%d panes, want the lead's alone", n)
 			}
-			if m, _ := launchEnvOf(narr)(LaunchModelEnv); m != "gemini-4-hydrogen-low" {
-				t.Errorf("narrator env %q", narr)
-			}
+			orch := term.sessions_[0].panes[0].Command
 			if got := program(orch)[:len(tc.orchArgv)]; !slices.Equal(got, tc.orchArgv) {
-				t.Errorf("orchestrator %q", orch)
+				t.Errorf("lead %q", orch)
 			}
 			if ef, ok := launchEnvOf(orch)(LaunchEffortEnv); !ok || ef != tc.effort {
-				t.Errorf("orchestrator env %q", orch)
+				t.Errorf("lead env %q", orch)
 			}
 			// Only Claude Code reads the brief as its /goal command.
 			if brief := orch[len(orch)-1]; strings.HasPrefix(brief, "/goal ") != (program(orch)[0] == "claude") {
-				t.Errorf("orchestrator brief %q", brief)
+				t.Errorf("lead brief %q", brief)
 			}
 		})
 	}

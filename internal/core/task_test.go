@@ -72,10 +72,10 @@ func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
 	}
 }
 
-// A narrator or a personal agent is not told to mail whoever it likes: its
-// role prompt names the one agent it writes to.
+// A personal agent is not told to mail whoever it likes: its role prompt
+// names the agents it writes to.
 func TestSessionNoticeOfAStealthRoleSendsItToItsRolePrompt(t *testing.T) {
-	for _, role := range []string{NarratorRole, PersonalRole} {
+	for _, role := range []string{PersonalRole} {
 		n := SessionNotice("claude-05", role, "/x/rex-amq-adapter", 0)
 		if strings.Contains(n, "send --to <handle>") || !strings.Contains(n, "your role prompt names") || strings.Contains(n, "skill show peers") {
 			t.Errorf("%s notice:\n%s", role, n)

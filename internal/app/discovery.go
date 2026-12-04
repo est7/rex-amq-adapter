@@ -188,7 +188,7 @@ func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 
 // SessionAgents projects the running agents s holds: agent list's rows. With all,
 // the admin view, it adds the ones reserved for a resume and the agents
-// the ordinary view does not list (RoleCaps: a narrator, a personal agent). It
+// the ordinary view does not list (RoleCaps: a personal agent). It
 // reads records and mailboxes only.
 func (e Env) SessionAgents(s Session, all bool) ([]core.Agent, error) {
 	recs, err := e.agents()

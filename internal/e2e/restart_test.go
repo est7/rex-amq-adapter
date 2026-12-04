@@ -106,12 +106,12 @@ func asInt(v any) int {
 	return int(f)
 }
 
-// A normal restart keeps the Rex session and its blocks: the orchestrator of
-// an Epic, started again in its pane, is the same handle in the same session
+// A normal restart keeps the Rex session and its blocks: the lead of an
+// Epic, started again in its pane, is the same handle in the same session
 // and block under the next lease epoch, with its unread mail kept and told,
 // the Epic's lifecycle untouched, and doorbells reaching it again through the
 // handle's waker. The mail comes from a peer in the Epic's session: the
-// gateway fences the personal agent off from the orchestrator.
+// gateway fences the personal agent off from the lead.
 func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	w := newRestartableWorld(t)
 	tb := w.newTab("me", "personal")
@@ -121,8 +121,8 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	if out := w.joined("me"); !strings.Contains(out, "exit=0") {
 		t.Fatalf("epic:\n%s\n%s", out, w.dump())
 	}
-	w.ready("orchestrator")
-	orch := w.handleOf("orchestrator")
+	w.ready("lead")
+	orch := w.handleOf("lead")
 	before := w.leaseOf(orch)
 	session, block := before["session_id"].(string), before["block_id"].(string)
 	epic := &tab{w: w, session: session, first: block}
@@ -139,7 +139,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	}
 	// Mail that waits through the restart: its doorbell rang, and nobody drains.
 	w.send(peer, orch, "before the restart")
-	w.until("the first doorbell", 20*time.Second, func() bool { return w.doorbells("orchestrator") >= 1 })
+	w.until("the first doorbell", 20*time.Second, func() bool { return w.doorbells("lead") >= 1 })
 	wakerBefore := w.wakerPID(orch)
 	instance := w.instanceID()
 
@@ -150,10 +150,10 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	if blocks := w.blocksOf(session); !strings.Contains(strings.Join(blocks, " "), block) {
 		t.Fatalf("the restart lost %s of %s: %v", block, session, blocks)
 	}
-	hooked := len(w.hookOutput("orchestrator"))
-	w.relaunch(block, "orchestrator")
+	hooked := len(w.hookOutput("lead"))
+	w.relaunch(block, "lead")
 
-	if h := w.handleOf("orchestrator"); h != orch {
+	if h := w.handleOf("lead"); h != orch {
 		t.Fatalf("the orchestrator came back as %s, not %s", h, orch)
 	}
 	after := w.leaseOf(orch)
@@ -166,7 +166,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	if n := w.unread(orch); n != 1 {
 		t.Errorf("unread after the restart: %d", n)
 	}
-	if told := w.hookOutput("orchestrator")[hooked:]; !strings.Contains(told, "1 unread message(s)") {
+	if told := w.hookOutput("lead")[hooked:]; !strings.Contains(told, "1 unread message(s)") {
 		t.Errorf("the relaunched orchestrator was not told of its mail:\n%s", told)
 	}
 	if now, err := os.ReadFile(lifecycles[0]); err != nil || string(now) != string(lifecycle) {
@@ -182,7 +182,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	// Only the new mail on top of the kept one rings for two.
 	w.send(peer, orch, "after the restart")
 	w.until("a doorbell for both messages after the restart", 20*time.Second, func() bool {
-		return strings.Contains(w.got("orchestrator"), "AMQ doorbell: 2 unread message(s) for "+orch)
+		return strings.Contains(w.got("lead"), "AMQ doorbell: 2 unread message(s) for "+orch)
 	})
 }
 
@@ -243,7 +243,7 @@ func (w *world) shellIn(block string) {
 }
 
 // After a Rex restart, `epic revive` run by the Epic's personal agent
-// resumes the Epic's lead, its narrator, and the worker beside the lead, each
+// resumes the Epic's lead and the worker beside the lead, each
 // in the block it ran in (the same block id), as the same handle on its
 // conversation, under a new lease on the new server instance, unattended. A
 // second revive finds them live and touches nothing.
@@ -256,12 +256,11 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 	if out := w.joined("me"); !strings.Contains(out, "exit=0") {
 		t.Fatalf("epic:\n%s\n%s", out, w.dump())
 	}
-	w.ready("orchestrator")
-	w.ready("narrator")
-	orch, narr := w.handleOf("orchestrator"), w.handleOf("narrator")
-	orchBefore, narrBefore := w.leaseOf(orch), w.leaseOf(narr)
+	w.ready("lead")
+	orch := w.handleOf("lead")
+	orchBefore := w.leaseOf(orch)
 	session := orchBefore["session_id"].(string)
-	orchBlock, narrBlock := orchBefore["block_id"].(string), narrBefore["block_id"].(string)
+	orchBlock := orchBefore["block_id"].(string)
 	// The worker runs in the Epic's repository, which the user trusts, so
 	// its resume meets no folder dialog (the revive preflights it).
 	peerBlock := firstBlock(w, []byte(w.rex("split", "-b", orchBlock, "--split=right", "--shell=none", "--focus=false", "--label", "implementer",
@@ -277,17 +276,17 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 	if newInstance == instance || newInstance == "" {
 		t.Fatalf("the server instance after a restart: %q (was %q)", newInstance, instance)
 	}
-	for _, b := range []string{orchBlock, narrBlock, peerBlock} {
+	for _, b := range []string{orchBlock, peerBlock} {
 		if !strings.Contains(strings.Join(w.blocksOf(session), " "), b) {
 			t.Fatalf("the restart lost %s of %s", b, session)
 		}
 	}
 	// The personal agent comes back first, as the user would start it.
 	w.relaunch(tb.first, "me")
-	for _, b := range []string{orchBlock, narrBlock, peerBlock} {
+	for _, b := range []string{orchBlock, peerBlock} {
 		w.shellIn(b)
 	}
-	for _, name := range []string{"orchestrator", "narrator", "peer"} {
+	for _, name := range []string{"lead", "peer"} {
 		_ = os.Remove(filepath.Join(w.dir, name+".ready"))
 	}
 	w.typeInto(tb.first, "epic revive "+session+" --asked revive-it --timeout 40 --op-id e2e-revive-1")
@@ -308,17 +307,17 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 	if err := envelopeData(line, &res); err != nil {
 		t.Fatalf("output %q: %v", out, err)
 	}
-	if res.Session != session || res.Instance != newInstance || len(res.Agents) != 3 {
+	if res.Session != session || res.Instance != newInstance || len(res.Agents) != 2 {
 		t.Fatalf("result %+v", res)
 	}
-	want := map[string]struct{ block, name string }{orch: {orchBlock, "orchestrator"}, narr: {narrBlock, "narrator"}, peer: {peerBlock, "peer"}}
+	want := map[string]struct{ block, name string }{orch: {orchBlock, "lead"}, peer: {peerBlock, "peer"}}
 	for _, a := range res.Agents {
 		wa, ok := want[a.Handle]
 		if !ok || a.Block != wa.block || a.Action != "resumed_in_place" || a.Status != "ready" || a.AgentSessionID != wa.name {
 			t.Errorf("revived %+v, want %s in %s", a, wa.name, wa.block)
 		}
 	}
-	for h, before := range map[string]map[string]any{orch: orchBefore, narr: narrBefore, peer: peerBefore} {
+	for h, before := range map[string]map[string]any{orch: orchBefore, peer: peerBefore} {
 		w.ready(want[h].name)
 		after := w.leaseOf(h)
 		if after == nil || after["block_id"] != before["block_id"] || after["session_id"] != session ||
@@ -339,7 +338,7 @@ func TestEpicReviveResumesInPlaceAfterRexRestart(t *testing.T) {
 	w.typeInto(tb.first, "epic revive "+session+" --op-id e2e-revive-1")
 	w.until("the second revive", 30*time.Second, func() bool { return strings.Contains(w.joined("me")[before:], "exit=") })
 	again := w.joined("me")[before:]
-	if !strings.Contains(again, "exit=0") || !strings.Contains(again, `"replayed":true`) || strings.Count(again, `"already_live"`) != 3 {
+	if !strings.Contains(again, "exit=0") || !strings.Contains(again, `"replayed":true`) || strings.Count(again, `"already_live"`) != 2 {
 		t.Fatalf("second revive:\n%s", again)
 	}
 }

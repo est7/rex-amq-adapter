@@ -27,9 +27,9 @@ VARIABLES
     epoch,            \* 1..2 (Lease.Epoch)
     sess,             \* {"epicA", "epicB"} (Place.SessionID & Fence.SessionID)
     fenceGen,         \* 0..1 (Fence.Generation)
-    role,             \* {"none", "orchestrator"} (Identity.Role)
+    role,             \* {"none", "lead"} (the reader leads its Epic: sessionLead)
 
-    \* Message state: an OpControl directive from epicA's narrator addressed to ("epicA", 0)
+    \* Message state: an OpOperatorRelay directive to epicA's lead addressed to ("epicA", 0)
     msgState,         \* {"absent", "inbox", "quarantined", "drained"}
     reasonFile,       \* BOOLEAN (quarantine/<h>/<id>.json written by PrepareQuarantine)
 
@@ -51,14 +51,14 @@ vars == <<live, epoch, sess, fenceGen, role, msgState, reasonFile,
           preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
 
 -----------------------------------------------------------------------------
-(* core.CanExchange for narrator OpControl addressed to ("epicA", 0)       *)
+(* core.CanExchange for an OpOperatorRelay addressed to ("epicA", 0)    *)
 -----------------------------------------------------------------------------
 
-\* Allowed iff Addressed fence ("epicA", 0) matches AND reader is orchestrator in epicA.
+\* Allowed iff Addressed fence ("epicA", 0) matches AND reader is the lead of epicA.
 AllowedFor(rSess, rFenceGen, rRole) ==
     /\ rSess = "epicA"
     /\ rFenceGen = 0
-    /\ rRole = "orchestrator"
+    /\ rRole = "lead"
 
 \* internal/app/gateway.go:216 placedAsRead -> internal/app/adopt.go:88 samePlacement
 \* Checks Live, Epoch, Place (SessionID), and Fence (SessionID, Generation).
@@ -108,19 +108,19 @@ GateReadSnapshot ==
                    preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
 
 \* Repeated commitAdoption (adopt.go:339-341, 400, 440-443) or takeRole (join.go:178-179)
-\* under LockLifecycle: updates Identity.Role to "orchestrator" while AcquireLease keeps
+\* under LockLifecycle: makes the reader epicA's lead (claimLead) while AcquireLease keeps
 \* the same Epoch, Place, and Fence for the same process in the same block/session.
 CommitRoleChange ==
     /\ live
     /\ role = "none"
-    /\ role' = "orchestrator"
+    /\ role' = "lead"
     /\ UNCHANGED <<live, epoch, sess, fenceGen, msgState, reasonFile,
                    gatePC, snapLive, snapEpoch, snapSess, snapFenceGen, snapRole,
                    preLockRole, wrongfulQuarantine, quarantinedAfterMove>>
 
-\* Narrator in epicA sends OpControl via Env.post (gateway.go:299, Check: true):
-\* allowed only once reader's live endpoint has role = "orchestrator" in ("epicA", 0).
-NarratorPostControl ==
+\* The Operator relays a directive to epicA's lead (hubsend.go SendToLead, via Env.post,
+\* Check: true): allowed only once reader's live endpoint is the lead in ("epicA", 0).
+OperatorRelay ==
     /\ msgState = "absent"
     /\ AllowedFor(sess, fenceGen, role)
     /\ msgState' = "inbox"
@@ -229,7 +229,7 @@ Done ==
 Next ==
     \/ GateReadSnapshot
     \/ CommitRoleChange
-    \/ NarratorPostControl
+    \/ OperatorRelay
     \/ MoveReader
     \/ ReplaceOrDepartReader
     \/ ReaderDrainInbox

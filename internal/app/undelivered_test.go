@@ -387,19 +387,20 @@ func TestOldOutboxIsNotBounced(t *testing.T) {
 	})
 }
 
-// An orchestrator is told of a departure by mail in the departed agent's name. If
-// that agent resumes it did not write that mail, and is not told about it.
+// An Epic's lead is told of a departure by mail in the departed agent's
+// name. If that agent resumes it did not write that mail, and is not told
+// about it.
 func TestResumedAgentIsNotToldOfMailSentInItsName(t *testing.T) {
 	term := sameWindow("block:a", "block:b")
-	e := realAmqEnv(t, term)
+	e := leadWorld(t, term)
 	agent := adoptIn(t, e, "block:a", "s-agent", 0)
-	term.label = core.OrchestratorRole
+	term.label = implementerRole
 	orch := adoptIn(t, e, "block:b", "s-goal", 0)
 	term.label = ""
 	depart(t, e, "block:a", "s-agent")
 	unread, err := amq.Unread(e.Paths.Root(), string(orch.Handle))
 	if err != nil || len(unread) == 0 {
-		t.Fatalf("orchestrator was not mailed: %v %v", unread, err)
+		t.Fatalf("the lead was not mailed: %v %v", unread, err)
 	}
 	depart(t, e, "block:b", "s-goal")
 

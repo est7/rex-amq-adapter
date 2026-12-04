@@ -173,9 +173,9 @@ func TestASummonedResumeFindsItsMailboxMade(t *testing.T) {
 	}
 }
 
-// An Epic's two agents start with reserved handles whose mailboxes exist
-// when the session is created, and their first hooks take them.
-func TestAnEpicsAgentsStartWithTheirMailboxesMade(t *testing.T) {
+// An Epic's lead starts with a reserved handle whose mailbox exists when
+// the session is created, and its first hook takes it.
+func TestAnEpicsLeadStartsWithItsMailboxMade(t *testing.T) {
 	e, term, loc, goal := openEpicWorld(t)
 	fake := &amq.Fake{}
 	e.AMQ = fake
@@ -191,12 +191,11 @@ func TestAnEpicsAgentsStartWithTheirMailboxesMade(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = e.OpenEpic(ctx, loc, EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal})
-	if len(made) != 2 || !made[0] || !made[1] {
+	if len(made) != 1 || !made[0] {
 		t.Fatalf("mailboxes made when the session started: %v (commands %q)", made, cmds)
 	}
-	narr, lead := reservedIn(t, e, cmds[0]), reservedIn(t, e, cmds[1])
-	if narr == lead || narr == "" || lead == "" {
-		t.Fatalf("reserved %q and %q", narr, lead)
+	if lead := reservedIn(t, e, cmds[0]); lead == "" {
+		t.Fatalf("reserved %q", lead)
 	}
 }
 
@@ -233,6 +232,14 @@ func TestAReservationKeepsItsNameForItsLaunchOnly(t *testing.T) {
 	a, err := e.Adopt(ctx, Location{Block: block}, core.Codex, HookInput{SessionID: "mine", Reservation: tok2})
 	if err != nil || a.Agent.Handle != h2 || h2 == h {
 		t.Fatalf("the reserved launch adopted as %+v, reserved %s (%s freed): %v", a.Agent, h2, h, err)
+	}
+	// The identity names the launch whose reservation named it; one named
+	// afresh names none.
+	if r, _, _ := e.agentOf(h2); r.Launch != store.LaunchID(tok2) || r.Launch == "" || r.LaunchedIn.BlockID != block {
+		t.Errorf("%s's launch %q in %+v, want %q in %s", h2, r.Launch, r.LaunchedIn, store.LaunchID(tok2), block)
+	}
+	if r, _, _ := e.agentOf(other.Agent.Handle); r.Launch != "" {
+		t.Errorf("an agent named afresh has launch %q", r.Launch)
 	}
 }
 

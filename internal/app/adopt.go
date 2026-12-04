@@ -356,7 +356,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	// process gone from another pane. It keeps its handle and is not
 	// departing anywhere.
 	moved := hasOwn && own.Live() && own.BlockID != loc.Block
-	handle := own.Handle
+	handle, launch := own.Handle, ""
 	if !hasOwn {
 		// A launcher's reservation names it, when it still holds; otherwise
 		// it is named afresh.
@@ -370,6 +370,8 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		}
 		if handle = reserved; !ok {
 			handle = core.NameHandle(kind, taken)
+		} else {
+			launch = store.LaunchID(in.Reservation)
 		}
 	}
 	// Where it runs, for admission and a later resume; and who summoned it,
@@ -456,7 +458,10 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 		id = own.Identity
 		id.FirstAdoptedAt = own.InitialAdoptedAt()
 	} else {
-		id.Task = core.InitialTask(blk.Label)
+		id.Task, id.Launch = core.InitialTask(blk.Label), launch
+		if launch != "" {
+			id.LaunchedIn = store.Place{Server: server, SessionID: blk.SessionID, WindowID: blk.WindowID, BlockID: loc.Block}
+		}
 	}
 	id.Role = role
 	id = id.WithSession(in.SessionID)
@@ -556,7 +561,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 		e.leaveSession(ctx, c.own)
 	}
 	// Before the mailbox and the waker, which can run out of the hook's
-	// time: a lead's or narrator's watcher then finishes its waker
+	// time: a lead's watcher then finishes its waker
 	// (superviseWatched) though the idle agent runs no further hook.
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
@@ -585,14 +590,10 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	if rec, err = e.finishAdoption(ctx, admitted); err != nil {
 		return Adoption{}, err
 	}
-	// The identity carries the role, so briefing and orchestrator behaviour
+	// The identity carries the role, so briefing and lead behaviour
 	// read one fact: the label was overwritten above, and a resumed agent
 	// may land in any pane. Where it is comes from the same record.
 	out.Unread, out.Role, out.Window, out.Session = unread, rec.Role, rec.WindowID, rec.SessionID
-	if rec.Role == core.PersonalRole && c.arrived {
-		// Mail its Hub's departed personal agents left pending (C26).
-		e.redeliverPending(ctx, rec)
-	}
 	out.Agent = rec
 	return out, nil
 }
@@ -611,8 +612,6 @@ func (e Env) provisionHeld(ctx context.Context, rec agent, was string) (amq.Wake
 	if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), string(rec.Handle)); err != nil {
 		return 0, err
 	}
-	// Before the waker starts, so it reads them from the start.
-	e.alignHolds(ctx, rec, was)
 	// The moved agent keeps its waker: the waker names the handle, and finds
 	// the block from the lease when it rings. An in-process agent's own
 	// extension delivers, and a waker left for its handle would type
@@ -739,19 +738,9 @@ func contestedStandings(f core.SessionFacts, role string, summoned, unattended, 
 		switch {
 		case role == core.PersonalRole && f.Live.Has(core.StandCrew):
 			need.Add(core.StandCrew)
-		case isConsult && f.Hub() && f.Conflict():
+		case isConsult && f.Hub() && f.Conflict(), role == "" && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
 			if f.Live.Has(core.StandCrew) {
 				need.Add(core.StandCrew)
-			}
-			if f.Live.Has(core.StandObserver) {
-				need.Add(core.StandObserver)
-			}
-		case role == "" && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
-			if f.Live.Has(core.StandCrew) {
-				need.Add(core.StandCrew)
-			}
-			if f.Live.Has(core.StandObserver) {
-				need.Add(core.StandObserver)
 			}
 		}
 	}
@@ -945,6 +934,13 @@ func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, 
 	return out.role, out.hubKey, nil
 }
 
+// leadPeerOf is peerOf(r), marked Lead when r leads its session under rule.
+func leadPeerOf(r agent, rule leadRule) core.Peer {
+	p := peerOf(r)
+	p.Lead = rule.holds(r)
+	return p
+}
+
 // peerOf is r's agent as the session policy sees it.
 func peerOf(r agent) core.Peer {
 	return core.Peer{
@@ -984,34 +980,37 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 	for _, b := range blocks {
 		windowOf[b.ID] = b.WindowID
 	}
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "tell who leads %s: %v\n", blk.SessionID, err)
+	}
 	var peers []core.Peer
 	for _, r := range recs {
 		if r.Live() && r.Handle != rec.Handle {
-			peers = append(peers, peerOf(r))
+			peers = append(peers, leadPeerOf(r, rule))
 		}
 	}
 	mates := core.SessionMates(rec.BlockID, windowOf, peers)
 	if !arrived || !core.RoleCaps(rec.Role).Announced {
-		// A narrator or personal agent arrives unannounced.
+		// A personal agent or a consultant arrives unannounced.
 		return mates
 	}
-	e.tellMates(ctx, peerOf(rec), mates, core.JoinedNotice(peerOf(rec)))
+	e.tellMates(ctx, leadPeerOf(rec, rule), mates, core.JoinedNotice(peerOf(rec)))
 	return mates
 }
 
 // tellMates queues note for each of mates, saying of joined, which just
-// started or took a role. When joined is an orchestrator, each mate that is not
-// one also hears who now stands in for the human, naming every orchestrator in
-// the session; another orchestrator keeps its own goal.
+// started or took a role. When joined leads the Epic (Peer.Lead), each mate
+// also hears that the lead now stands in for the human.
 func (e Env) tellMates(ctx context.Context, joined core.Peer, mates []core.Peer, note string) {
-	orch := ""
-	if joined.Role == core.OrchestratorRole {
-		orch = core.OrchestratorNotice(append(slices.Clone(mates), joined))
+	lead := ""
+	if joined.Lead {
+		lead = core.LeadNotice([]core.Peer{joined})
 	}
 	for _, m := range mates {
 		n := note
-		if orch != "" && m.Role != core.OrchestratorRole {
-			n = joinNotices(n, orch)
+		if lead != "" {
+			n = joinNotices(n, lead)
 		}
 		if n == "" {
 			continue

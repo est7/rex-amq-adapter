@@ -16,8 +16,8 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/screen"
 )
 
-// The orchestrator watchdog runs inside the orchestrator watcher's tick (orchestrator.go). For every
-// live agent of the orchestrator's session it looks for mail the injector could not
+// The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
+// live agent of the lead's session it looks for mail the injector could not
 // deliver for StuckFor, and acts only on the one shape it can fix without
 // the user: a pane too small to draw the input box. Without touching what
 // the user looks at, it detaches that block from its window (the program
@@ -26,7 +26,7 @@ import (
 // verifies the size and an empty box, hands the mail to the injector, and
 // places the block in the session's overflow tab, where it keeps that size
 // until the user opens the tab. Every other stuck shape it only reports to
-// the orchestrator: a trust or permission dialog, a draft in the box, a box
+// the lead: a trust or permission dialog, a draft in the box, a box
 // that stays missing at a normal size, a pane the user moved meanwhile, a
 // recovery that did not take.
 
@@ -39,7 +39,7 @@ const actBudget = 20 * time.Second
 const settleFor = 3 * time.Second
 
 // watchdog runs one look over every live agent in s. Errors are reported and
-// swallowed: a failing watchdog must not stop the orchestrator watcher.
+// swallowed: a failing watchdog must not stop the session watcher.
 func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 	recs, err := e.agents()
 	if err != nil {
@@ -51,7 +51,7 @@ func (e Env) watchdog(ctx context.Context, orch agent, s Session) {
 			continue
 		}
 		if !core.RoleCaps(r.Role).Supervised {
-			// An agent its role does not supervise is not the orchestrator's to supervise or move,
+			// An agent its role does not supervise is not the lead's to supervise or move,
 			// and never leaks into worker mail, yet stuck delivery (e.g. frozen
 			// OSC working) still escalates once per episode to the user's desktop.
 			if !r.Kind.InProcess() {
@@ -541,8 +541,8 @@ func (e Env) overflowTab(ctx context.Context, session string) (window, anchor, s
 	return window, shell, shell, err
 }
 
-// report tells the orchestrator once per code per episode, in the stuck
-// peer's name; a report about the orchestrator's own pane goes where
+// report tells the lead once per code per episode, in the stuck
+// peer's name; a report about the lead's own pane goes where
 // findingRecipient says, since its own inbox is the one that is stuck.
 func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *core.Episode, code, detail string, lines []string) error {
 	if ep.Reported == nil {
@@ -560,7 +560,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 		return e.Store.PutEpisode(*ep)
 	}
 	if to != orch.Handle {
-		body += "\n\nSent to you because the finding is about the orchestrator " + string(orch.Handle) + " itself."
+		body += "\n\nSent to you because the finding is about the lead " + string(orch.Handle) + " itself."
 	}
 	if err := e.sendSystem(ctx, rec.Handle, to, subject, body); err != nil {
 		return err
@@ -616,7 +616,7 @@ func (e Env) wdLog(orch, rec agent, step, episode, detail string) {
 }
 
 // checkUnsupervisedStuck runs after Env.Inject (outside LockInject) so roles no
-// watchdog supervises (narrator, personal, consultant) and handles in sessions
+// watchdog supervises (personal, consultant) and handles in sessions
 // without a live lead never starve silently under frozen OSC working or repeated delivery deferrals.
 func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core.Outcome) {
 	if ctx.Err() != nil {
@@ -642,7 +642,7 @@ func (e Env) checkUnsupervisedStuck(ctx context.Context, r InjectRequest, o core
 
 // shouldEscalateFromInject reports whether rec relies on desktop stuck-delivery
 // escalation instead of a live session lead's watchPeer loop: every role no
-// watchdog supervises (narrator, personal, consultant: RoleCaps) plus any
+// watchdog supervises (personal, consultant: RoleCaps) plus any
 // handle whose session has no live lead.
 func (e Env) shouldEscalateFromInject(rec agent) bool {
 	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {
@@ -658,7 +658,7 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 	if err != nil {
 		return false
 	}
-	rule, err := e.leadRuleOf(rec.Endpoint().Session(), recs)
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
 	if err != nil {
 		return false
 	}
@@ -671,8 +671,8 @@ func (e Env) shouldEscalateFromInject(rec agent) bool {
 }
 
 // watchStuckDelivery escalates undelivered mail stuck for core.StuckFor on
-// unsupervised roles (narrator, personal, consultant) and handles. It never moves
-// panes or sends worker/orchestrator mail; it deduplicates once per report code
+// unsupervised roles (personal, consultant) and handles. It never moves
+// panes or sends worker or lead mail; it deduplicates once per report code
 // per episode under leaf LockHealth and alerts the user's desktop.
 func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root string) error {
 	if !rec.Live() || rec.BlockID == "" || rec.Kind.InProcess() {

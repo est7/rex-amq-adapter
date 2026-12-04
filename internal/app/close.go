@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/est7/rex-amq-adapter/internal/fault"
 	"slices"
 	"strings"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -15,8 +16,8 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
-// Closing an Epic is the second half of a two-phase end: the orchestrator
-// hands back and the narrator tells the personal agent, who asks the user;
+// Closing an Epic is the second half of a two-phase end: the lead hands
+// back and the Hub's inbox rings the personal agent, who asks the user;
 // on the user's words the personal agent closes the Epic's Rex session.
 // Nothing closes an Epic on its own: a hand-back can leave items only the
 // user can act on, and a killed session's screens are gone for good.

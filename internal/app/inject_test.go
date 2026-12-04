@@ -347,66 +347,6 @@ func TestInjectEscalatesStuckStealthPersonalAndUnsupervisedHandles(t *testing.T)
 		}
 	})
 
-	t.Run("concurrent Inject and watchdog for stuck stealth narrator emit exactly one desktop alert", func(t *testing.T) {
-		term := &fakeTerm{
-			state:   "working",
-			fgPID:   os.Getpid(),
-			windows: map[string]string{"block:o": "window:1", "block:n": "window:2"},
-			tabs:    map[string]string{"window:1": "Work", "window:2": "Narrator"},
-		}
-		e := realAmqEnv(t, term)
-		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-		e.Now = func() time.Time { return now }
-		var dmu sync.Mutex
-		var desktop []string
-		e.Notify = func(_, text string) {
-			dmu.Lock()
-			desktop = append(desktop, text)
-			dmu.Unlock()
-		}
-
-		for _, r := range []seed{
-			{Handle: "orch-01", Kind: core.Claude, Role: core.OrchestratorRole, Server: fakeServer, BlockID: "block:o", SessionID: "session:s", WindowID: "window:1", AgentPID: term.fgPID, AdoptedAt: now},
-			{Handle: "agy-narr", Kind: core.Agy, Role: core.NarratorRole, Server: fakeServer, BlockID: "block:n", SessionID: "session:s", WindowID: "window:2", AgentPID: term.fgPID, AdoptedAt: now},
-		} {
-			if err := putSeed(e.Store, r); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), string(r.Handle)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		selfNotice(t, e, "agy-narr", core.PriorityNormal)
-		for _, at := range []time.Time{now.Add(-40 * time.Second), now.Add(-5 * time.Second)} {
-			if err := e.Store.RecordInject("agy-narr", core.Outcome{Progress: core.Deferred, Code: core.CodeWorkingUnconfirmed}, at); err != nil {
-				t.Fatal(err)
-			}
-		}
-		orch := recordNamed(t, e, "orch-01")
-		s, err := e.FindSession(context.Background(), "block:o")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_ = e.Inject(context.Background(), InjectRequest{Handle: "agy-narr", Root: e.Paths.Root()})
-		}()
-		go func() {
-			defer wg.Done()
-			e.watchdog(context.Background(), orch, s)
-		}()
-		wg.Wait()
-
-		dmu.Lock()
-		got := append([]string(nil), desktop...)
-		dmu.Unlock()
-		if len(got) != 1 || !strings.Contains(got[0], "agy-narr") {
-			t.Fatalf("concurrent Inject + watchdog desktop alerts = %v, want exactly 1", got)
-		}
-	})
 }
 
 // A consultant is supervised by no watchdog (RoleCaps), so inject-time
@@ -417,7 +357,7 @@ func TestInjectEscalatesStuckConsultantBesideALiveLead(t *testing.T) {
 	e := fixture(t, term)
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	for _, s := range []seed{
-		{Handle: "claude-01", Kind: core.Claude, Role: core.OrchestratorRole, BlockID: "block:o", WindowID: "window:1"},
+		{Handle: "claude-01", Kind: core.Claude, Role: implementerRole, BlockID: "block:o", WindowID: "window:1"},
 		{Handle: "codex-02", Kind: core.Codex, Role: "implementer", BlockID: "block:i", WindowID: "window:2"},
 		{Handle: "agy-03", Kind: core.Agy, Role: core.ConsultantRole, BlockID: "block:c", WindowID: "window:3"},
 	} {
@@ -426,6 +366,7 @@ func TestInjectEscalatesStuckConsultantBesideALiveLead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	putLead(t, e, "$led", "claude-01")
 	if e.shouldEscalateFromInject(recordNamed(t, e, "codex-02")) {
 		t.Fatal("crew member beside a live lead escalated from inject; its lead's watchdog owns it")
 	}

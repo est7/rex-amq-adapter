@@ -12,7 +12,7 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/rex"
 )
 
-// stuckWorld is an orchestrator session: orch-01 in block:g, codex (the peer) in
+// stuckWorld is an Epic session led by orch-01 in block:g, codex (the peer) in
 // block:a at 84x3, owned by the app, with unread mail. The clock stands at
 // *now and moves only when a test moves it. With history, 40 s of
 // box_not_found lie behind the peer; without, the test runs the real
@@ -27,13 +27,14 @@ func stuckWorld(t *testing.T, box, state string, history bool) (Env, *fakeTerm, 
 	e := realAmqEnv(t, term)
 	now := time.Date(2026, 11, 10, 2, 0, 0, 0, time.UTC)
 	e.Now = func() time.Time { return now }
-	orch := seed{Handle: "orch-01", Kind: core.Claude, Server: "unix:///fake.sock", BlockID: "block:g", SessionID: "session:s", WindowID: "window:1", AgentPID: 1, Role: core.OrchestratorRole, AdoptedAt: now}
+	orch := seed{Handle: "orch-01", Kind: core.Claude, Server: "unix:///fake.sock", BlockID: "block:g", SessionID: "session:s", WindowID: "window:1", AgentPID: 1, Role: implementerRole, AdoptedAt: now}
 	peer := seed{Handle: "codex", Kind: core.Codex, Server: "unix:///fake.sock", BlockID: block, SessionID: "session:s", WindowID: "window:1", AgentPID: term.fgPID, AdoptedAt: now}
 	for _, r := range []seed{orch, peer} {
 		if err := putSeed(e.Store, r); err != nil {
 			t.Fatal(err)
 		}
 	}
+	putLead(t, e, "session:s", "orch-01")
 	for _, h := range []string{"orch-01", "codex"} {
 		if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), h); err != nil {
 			t.Fatal(err)
@@ -54,6 +55,16 @@ func stuckWorld(t *testing.T, box, state string, history bool) (Env, *fakeTerm, 
 		t.Fatal(err)
 	}
 	return e, term, recordNamed(t, e, orch.Handle), s, &now
+}
+
+// putLead records session as an Epic of no crew led by its implementer h.
+func putLead(t *testing.T, e Env, session string, h core.Handle) {
+	t.Helper()
+	p := epicPolicy(session, "unix:///fake.sock", "", "claude-90", e.Now())
+	p.LeadHandle = h
+	if err := e.Store.PutSessionPolicy(p); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func goalInbox(t *testing.T, e Env) []string {

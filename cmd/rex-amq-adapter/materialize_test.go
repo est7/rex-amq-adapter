@@ -37,10 +37,10 @@ func TestMaterializeEnvelopeMarksTheBatch(t *testing.T) {
 }
 
 // epic show is read by the Epic's lead (whichever role leads it), its
-// narrator, its personal agent, and the user outside Rex.
+// personal agent, and the user outside Rex.
 func TestEpicShowRoles(t *testing.T) {
 	c := registry().Find("epic", "show")
-	if c == nil || !slices.Equal(c.Roles, []string{"operator", "lead", "narrator"}) {
+	if c == nil || !slices.Equal(c.Roles, []string{"operator", "lead"}) {
 		t.Fatalf("epic show roles: %+v", c)
 	}
 }

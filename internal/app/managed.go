@@ -8,8 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
 	"io"
 	"io/fs"
 	"os"
@@ -19,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -88,14 +88,12 @@ func (m managed) run(ctx context.Context, verb string, args ...any) (int, error)
 
 func (m managed) post(ctx context.Context, verb string, args []string) (int, error) {
 	fs := newMailFlags(verb, m.stdout)
-	var to, replyTo, control string
+	var to, replyTo string
 	if verb == "send" {
 		fs.StringVar(&to, "to", "", "Receiver handles, comma-separated")
-		fs.StringVar(&control, "control", "", "Narrator user-control request ID")
 		fs.Bool("allow-self", false, "Allow an intentional send to yourself")
 		fs.String("thread", "", "Thread ID")
 		fs.String("refs", "", "Related message IDs, comma-separated")
-		fs.String("op-id", "", "(a narrator's mail to personal) deduplicates Hub-linked deliveries per Hub and Epic; AMQ-only without Hub deduplication on session-keyed links")
 	} else {
 		fs.StringVar(&replyTo, "id", "", "Message ID to reply to")
 	}
@@ -110,7 +108,7 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 	newsWithin := fs.Duration("news-within", 0, "Notify me if no news within this duration")
 	reminderNotify := fs.String("reminder-notify", "", "Notification intent for follow-up/news-within notices: wake or passive")
 	fs.String("labels", "", "Labels, comma-separated")
-	allowEmpty := fs.Bool("allow-empty", false, "Allow a blank body")
+	fs.Bool("allow-empty", false, "Allow a blank body")
 	fs.Bool("strict", false, "Error on unknown handles")
 	fs.String("wait-for", "", "Wait for a receipt stage")
 	fs.Duration("wait-timeout", 2*time.Minute, "Receipt wait timeout")
@@ -160,15 +158,6 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		if to == "" {
 			return 2, fmt.Errorf("%w: send needs --to", ErrUsage)
 		}
-		if mailFlagPresent(fs, "control") {
-			if control == "" {
-				return 2, fmt.Errorf("%w: --control needs the directive's request id", ErrUsage)
-			}
-			if m.rec.Role != core.NarratorRole {
-				return 1, fmt.Errorf("%w: only a narrator relays a control directive, and %s is %q", ErrRefused, m.rec.Handle, m.rec.Role)
-			}
-			o.Op = core.Operation{Kind: core.OpControl, ControlRequestID: control}
-		}
 		for _, h := range strings.Split(to, ",") {
 			if h = strings.TrimSpace(h); h != "" && !slices.Contains(o.To, core.Handle(h)) {
 				o.To = append(o.To, core.Handle(h))
@@ -181,7 +170,6 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 			return code, err
 		}
 	}
-	rawTo := slices.Clone(o.To)
 	if mailFlagPresent(fs, "context") {
 		if path, ok := strings.CutPrefix(*ctxObj, "@"); ok {
 			b, err := os.ReadFile(path)
@@ -197,233 +185,36 @@ func (m managed) post(ctx context.Context, verb string, args []string) (int, err
 		return 2, fmt.Errorf("%w: %s needs --body on a terminal; use --body - to read stdin explicitly", ErrUsage, verb)
 	}
 	// Only the flag names a file (@PATH), never text read from stdin.
-	bodyFile, _ := strings.CutPrefix(*body, "@")
-	if !bodySet || !strings.HasPrefix(*body, "@") {
-		bodyFile = ""
-	}
 	if !bodySet || *body == "-" || *body == "" {
 		var b []byte
 		if m.stdin != nil {
-			in := m.stdin
-			if m.rec.Role == core.NarratorRole {
-				// What a narrator writes the Hub's inbox may keep: bounded.
-				in = io.LimitReader(in, maxNarratorBody+1)
-			}
 			var err error
-			if b, err = io.ReadAll(in); err != nil {
+			if b, err = io.ReadAll(m.stdin); err != nil {
 				return 1, err
 			}
 		}
 		*body = string(b)
 	}
-	if m.rec.Role == core.NarratorRole && len(*body) > maxNarratorBody {
-		return 2, fmt.Errorf("%w: the body is more than %d bytes", ErrUsage, maxNarratorBody)
-	}
 	o.Args = append(mailFlagArgs(fs, "subject", "kind", "priority", "notify", "follow-up", "news-within", "reminder-notify", "labels", "allow-empty", "allow-self", "strict", "thread", "refs", "wait-for", "wait-timeout"), "--body="+*body)
-	// A narrator's mail to its Hub's personal agent goes to whichever is
-	// with the user (C26).
-	var route *MailRoute
-	if m.rec.Role == core.NarratorRole {
-		var err error
-		if route, err = m.e.routeNarratorMail(ctx, m.rec, &o, func(name string) bool { return mailFlagPresent(fs, name) }); err != nil {
-			return 1, err
+	sent, out, err := m.e.post(ctx, o)
+	if err != nil {
+		if len(out) > 0 {
+			_, _ = m.stdout.Write(out)
 		}
+		return 1, err
 	}
-	// Mail to a Hub link's personal agent is kept in the Hub's inbox first,
-	// its body resolved and bounded once, and only after the gateway would
-	// pass it; its delivery is then best effort.
-	opID, _ := flagValue(fs, "op-id")
-	if err := ValidOpID(opID); err != nil {
-		return 2, err
-	}
-	var kept *store.HubInboxEntry
-	if route != nil && route.hub != "" {
-		text, err := narratorBody(*body, bodyFile)
-		if err != nil {
-			return 2, err
-		}
-		*body, o.Args[len(o.Args)-1] = text, "--body="+text
-		// The whole request is checked before it is kept: the gateway, and
-		// the context it carries.
-		if err := m.e.admits(o); err != nil {
-			return 1, err
-		}
-		canonCtx, err := canonicalContext(o.Context)
-		if err != nil {
-			return 2, err
-		}
-		subject, _ := flagValue(fs, "subject")
-		thread, _ := flagValue(fs, "thread")
-		kind, _ := flagValue(fs, "kind")
-		priority, _ := flagValue(fs, "priority")
-		labels, _ := flagValue(fs, "labels")
-		refs, _ := flagValue(fs, "refs")
-		var followUpStr, newsWithinStr string
-		if *followUp > 0 {
-			followUpStr = followUp.String()
-		}
-		if *newsWithin > 0 {
-			newsWithinStr = newsWithin.String()
-		}
-		req := narratorMailRequest{
-			To:             rawTo,
-			Subject:        subject,
-			Thread:         thread,
-			Kind:           kind,
-			Priority:       priority,
-			Notify:         *notify,
-			FollowUp:       followUpStr,
-			NewsWithin:     newsWithinStr,
-			ReminderNotify: *reminderNotify,
-			Labels:         splitCSV(labels),
-			Refs:           splitCSV(refs),
-			Context:        canonCtx,
-			Body:           text,
-			AllowEmpty:     *allowEmpty,
-		}
-		if opID != "" {
-			// Serialise lookup, inbox append, AMQ delivery, and delivery
-			// recording per (Hub, Epic, opID) while keeping inbox.lock a
-			// leaf lock off the AMQ path.
-			unlockOp, err := m.e.Store.LockHubInboxOp(ctx, route.hub.Dir(), m.rec.SessionID, opID)
-			if err != nil {
-				return 1, err
-			}
-			defer unlockOp()
-		}
-		keep, err := m.e.keepNarratorMail(ctx, m.rec, route.hub, opID, req, o.To)
-		if err != nil {
-			return 1, err
-		}
-		x := keep.entry
-		kept, route.InboxSeq = &x, x.Seq
-		if keep.settled {
-			if x.DeliveryState == store.DeliveryHubOnly {
-				return 0, m.printKept(*asJSON, &MailRoute{RoutedTo: HubAddress, ReroutedFrom: x.DeliveryReroutedFrom, hub: route.hub, InboxSeq: x.Seq}, "")
-			}
-			return 0, m.printDeliveredReplay(*asJSON, x, keep.delivery, keep.recovered, route)
-		}
-		if keep.uncertain {
-			fmt.Fprintf(Diagnostics, "op-id %q (Hub inbox entry #%d): previous AMQ delivery outcome could not be verified from mailboxes; not resending automatically\n", opID, x.Seq)
-			return 0, m.printKept(*asJSON, &MailRoute{RoutedTo: HubAddress, ReroutedFrom: keep.delivery.ReroutedFrom, hub: route.hub, InboxSeq: x.Seq}, store.DeliveryPending)
-		}
-		if o.Context, err = withDelivery(o.Context, x.Delivery); err != nil {
-			return 1, err
-		}
-	} else if route != nil && opID != "" {
-		// Session-keyed link with no Hub: keep the prompted command working
-		// as AMQ-only delivery without Hub inbox deduplication.
-		route.NoHubDedupe = true
-	} else if opID != "" {
-		return 2, fmt.Errorf("%w: --op-id applies only to a narrator's mail to personal", ErrUsage)
-	}
-	var sent amq.Sent
-	var out []byte
-	var recoveredHdr *amq.Header
-	var pendingState store.DeliveryState
-	attempted := o.ReplyTo != "" || len(o.To) > 0
-	delivered := attempted
-	if delivered && kept != nil {
-		if aerr := m.e.noteNarratorAttempt(*kept, o.To, route); aerr != nil {
-			fmt.Fprintf(Diagnostics, "record attempt of Hub inbox entry %d: %v\n", kept.Seq, aerr)
-			if opID != "" {
-				// For --op-id sends, never spawn AMQ without a durable
-				// DeliveryAttempted guard: keep the entry in Hub and report
-				// AMQ delivery pending without marking it Hub-only.
-				route.ReroutedFrom, route.RoutedTo, delivered = route.RoutedTo, HubAddress, false
-				return 0, m.printKept(*asJSON, route, store.DeliveryPending)
-			}
-		}
-	}
-	if delivered {
-		var err error
-		sent, out, err = m.e.post(ctx, o)
-		if err != nil && kept != nil && sent.ID == "" {
-			if h, found, uncertain := m.e.findDeliveredByToken(kept.By, kept.Delivery, o.To, nil); found {
-				sent = amq.Sent{ID: h.ID, Thread: h.Thread, To: h.To}
-				recoveredHdr, out = &h, nil
-			} else if uncertain {
-				pendingState = store.DeliveryPending
-			} else {
-				// amq exited and every mailbox was read cleanly with no match:
-				// clear the in-flight attempt so a later retry may send again.
-				m.e.clearNarratorAttempt(*kept)
-			}
-		}
-		switch {
-		case err != nil && kept != nil && sent.ID == "":
-			// Not confirmed delivered: the Hub's inbox keeps it.
-			fmt.Fprintf(Diagnostics, "deliver to %s: %v; the Hub's inbox keeps it as #%d\n", route.RoutedTo, err, kept.Seq)
-			route.ReroutedFrom, route.RoutedTo, delivered = route.RoutedTo, HubAddress, false
-		case err != nil && kept != nil:
-			// amq failed after delivering (a receipt wait that timed out, or
-			// crashed after writing the recipient's inbox).
-			fmt.Fprintf(Diagnostics, "deliver to %s: delivered %s, then: %v\n", route.RoutedTo, sent.ID, err)
-		case err != nil:
-			if len(out) > 0 {
-				_, _ = m.stdout.Write(out)
-			}
-			return 1, err
-		}
-		if sent.ID != "" {
-			m.e.repairWakers(ctx, sent.To)
-		}
-		if m.rec.Role == core.PersonalRole && sent.ID != "" {
-			// A personal agent's word to a narrator is the Hub's too.
-			refsFlag, _ := flagValue(fs, "refs")
-			refs := splitCSV(refsFlag)
-			for _, h := range sent.To {
-				m.e.mirrorPersonalMail(ctx, m.rec, core.Handle(h), sent, o.ReplyTo, refs, *body)
-			}
-		}
-	}
-	if route != nil && route.NoHubDedupe {
-		fmt.Fprintf(Diagnostics, "mail send --op-id %q: %s uses a session-keyed link with no Hub; sent via amq only without Hub inbox deduplication\n", opID, m.rec.Handle)
-	}
-	var receipt []byte
-	if kept != nil && delivered {
-		receipt = withRoute(out, route)
-		if len(bytes.TrimSpace(out)) == 0 || !json.Valid(out) {
-			if recoveredHdr == nil {
-				if h, found, _ := m.e.findDeliveredByToken(kept.By, kept.Delivery, o.To, nil); found {
-					recoveredHdr = &h
-					if sent.Thread == "" {
-						sent.Thread = h.Thread
-					}
-					if len(sent.To) == 0 {
-						sent.To = h.To
-					}
-				}
-			}
-			d := store.HubInboxDelivery{State: store.DeliveryDelivered, MsgID: sent.ID, Thread: sent.Thread, To: sent.To, Subject: kept.Subject, RoutedTo: route.RoutedTo, ReroutedFrom: route.ReroutedFrom}
-			receipt = synthDeliveredReceipt(*kept, d, recoveredHdr, route)
-		}
-	}
-	if kept != nil {
-		if hasReminder && !attempted {
-			fmt.Fprintf(Diagnostics, "no live personal agent took Hub inbox entry #%d; follow-up/news-within timer was not armed in AMQ\n", kept.Seq)
-		}
-		m.e.noteNarratorDelivery(*kept, sent, attempted, route, receipt)
-		if !delivered {
-			return 0, m.printKept(*asJSON, route, pendingState)
-		}
-	}
-	if sent.ID != "" && m.rec.Role == core.NarratorRole {
-		m.e.failoverDepartedPersonal(ctx, sent.To, o.To)
+	if sent.ID != "" {
+		m.e.repairWakers(ctx, sent.To)
 	}
 	if *asJSON {
-		if len(receipt) > 0 {
-			_, err := m.stdout.Write(receipt)
-			return 0, err
-		}
-		_, err := m.stdout.Write(withRoute(out, route))
+		_, err := m.stdout.Write(out)
 		return 0, err
 	}
 	past := map[string]string{"send": "Sent", "reply": "Replied"}[verb]
 	if o.ReplyTo == "" && verb == "reply" {
 		past = "Sent"
 	}
-	_, err := fmt.Fprintf(m.stdout, "%s %s to %s\n", past, sent.ID, strings.Join(sent.To, ","))
+	_, err = fmt.Fprintf(m.stdout, "%s %s to %s\n", past, sent.ID, strings.Join(sent.To, ","))
 	return 0, err
 }
 
@@ -470,90 +261,6 @@ func validateReminderSend(rec agent, to []core.Handle, hasReminder bool) (int, e
 	return 0, nil
 }
 
-// narratorBody is a narrator's message as its Hub's inbox keeps it: the
-// text given (or read from stdin), or the file --body @PATH names (path),
-// at most cli's body limit.
-func narratorBody(v, path string) (string, error) {
-	if path != "" {
-		f, err := os.Open(path)
-		if err != nil {
-			return "", fmt.Errorf("%w: --body @%s: %v", ErrUsage, path, err)
-		}
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, maxNarratorBody+1))
-		if err != nil {
-			return "", err
-		}
-		v = string(b)
-	}
-	if len(v) > maxNarratorBody {
-		return "", fmt.Errorf("%w: the body is %d bytes, more than %d", ErrUsage, len(v), maxNarratorBody)
-	}
-	return v, nil
-}
-
-// maxNarratorBody is cli.BodyMax: what a Hub inbox entry's line can hold.
-const maxNarratorBody = 256 << 10
-
-// printKept reports a narrator's message only its Hub's inbox kept (or whose
-// previous AMQ attempt could not be verified, carrying delivery_state pending).
-func (m managed) printKept(asJSON bool, route *MailRoute, deliveryState store.DeliveryState) error {
-	if asJSON {
-		obj := map[string]any{"routed_to": route.RoutedTo, "inbox_seq": route.InboxSeq}
-		if route.ReroutedFrom != "" {
-			obj["rerouted_from"] = route.ReroutedFrom
-		}
-		if deliveryState != "" {
-			obj["delivery_state"] = deliveryState
-		}
-		b, err := json.Marshal(obj)
-		if err != nil {
-			return err
-		}
-		_, err = m.stdout.Write(append(b, '\n'))
-		return err
-	}
-	if deliveryState != "" {
-		_, err := fmt.Fprintf(m.stdout, "Kept in the Hub's inbox as #%d (routed to %s, delivery %s)\n", route.InboxSeq, route.RoutedTo, deliveryState)
-		return err
-	}
-	_, err := fmt.Fprintf(m.stdout, "Kept in the Hub's inbox as #%d (routed to %s)\n", route.InboxSeq, route.RoutedTo)
-	return err
-}
-
-// printDeliveredReplay reports a retry of a narrator's Hub message that was
-// already delivered to AMQ: replays the exact public delivery receipt without
-// sending again.
-func (m managed) printDeliveredReplay(asJSON bool, x store.HubInboxEntry, d store.HubInboxDelivery, recovered *amq.Header, current *MailRoute) error {
-	if asJSON {
-		if trimmed := bytes.TrimSpace(d.Receipt); len(trimmed) > 0 {
-			_, err := m.stdout.Write(append(trimmed, '\n'))
-			return err
-		}
-		b := synthDeliveredReceipt(x, d, recovered, current)
-		_, err := m.stdout.Write(b)
-		return err
-	}
-	to := d.To
-	if len(to) == 0 && recovered != nil {
-		to = recovered.To
-	}
-	if len(to) == 0 {
-		routedTo := d.RoutedTo
-		if routedTo == "" {
-			routedTo = x.DeliveryRoutedTo
-		}
-		if routedTo == "" && current != nil {
-			routedTo = current.RoutedTo
-		}
-		if routedTo != "" {
-			to = []string{string(routedTo)}
-		}
-	}
-	_, err := fmt.Fprintf(m.stdout, "Sent %s to %s\n", x.MsgID, strings.Join(to, ","))
-	return err
-}
-
 // repairWakers brings back the dead wakers of the live recipients of a
 // delivered message. An idle agent runs no hooks, so a waker that died
 // would leave this mail unseen until its next turn; listing agents no
@@ -575,45 +282,6 @@ func (e Env) repairWakers(ctx context.Context, to []string) {
 		if err := e.ensureWaker(ctx, rec); err != nil {
 			fmt.Fprintf(Diagnostics, "the waker of %s: %v\n", h, err)
 		}
-	}
-}
-
-// failoverDepartedPersonal redelivers unread narrator mail from any personal
-// recipient that departed mid-delivery (whose finishDeparture may already have
-// scanned an empty inbox and cleared Unfinished before AMQ wrote the message),
-// then repairs wakers for any live failover targets.
-func (e Env) failoverDepartedPersonal(ctx context.Context, sentTo []string, origTo []core.Handle) {
-	var handles []core.Handle
-	for _, h := range sentTo {
-		if h != "" && !slices.Contains(handles, core.Handle(h)) {
-			handles = append(handles, core.Handle(h))
-		}
-	}
-	if len(handles) == 0 {
-		handles = uniqueHandles(origTo)
-	}
-	var wake []string
-	for _, h := range handles {
-		rec, ok, err := e.agentOf(h)
-		if err != nil {
-			fmt.Fprintf(Diagnostics, "check departed recipient %s: %v\n", h, err)
-			continue
-		}
-		if !ok || rec.Live() || rec.Role != core.PersonalRole {
-			continue
-		}
-		targets, err := e.redeliverFromTargets(ctx, rec)
-		if err != nil {
-			fmt.Fprintf(Diagnostics, "failover from departed %s: %v\n", h, err)
-		}
-		for _, t := range targets {
-			if s := string(t); s != "" && !slices.Contains(wake, s) {
-				wake = append(wake, s)
-			}
-		}
-	}
-	if len(wake) > 0 {
-		e.repairWakers(ctx, wake)
 	}
 }
 
@@ -1269,7 +937,6 @@ type RecipientDecision struct {
 type PostPreviewOptions struct {
 	To          []core.Handle
 	ReplyTo     string
-	Control     string
 	HasReminder bool
 }
 
@@ -1277,8 +944,8 @@ type PostPreviewOptions struct {
 // loc would be judged, every recipient, and sends nothing: `mail send
 // --dry-run` and `mail reply --dry-run`. A refusal is the error the send
 // would return, with the preview.
-func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo, control string) (PostPreview, error) {
-	return e.PreviewPostWithOptions(loc, PostPreviewOptions{To: to, ReplyTo: replyTo, Control: control})
+func (e Env) PreviewPost(loc Location, to []core.Handle, replyTo string) (PostPreview, error) {
+	return e.PreviewPostWithOptions(loc, PostPreviewOptions{To: to, ReplyTo: replyTo})
 }
 
 // PreviewPostWithOptions is PreviewPost with additional send options such as
@@ -1291,15 +958,9 @@ func (e Env) PreviewPostWithOptions(loc Location, opt PostPreviewOptions) (PostP
 	if !ok || !rec.Live() {
 		return PostPreview{}, fault.New(fault.NoIdentity, "no AMQ identity for this pane")
 	}
-	to, replyTo, control := opt.To, opt.ReplyTo, opt.Control
+	to, replyTo := opt.To, opt.ReplyTo
 	p := PostPreview{Verb: "send", From: rec.Handle, Recipients: []RecipientDecision{}}
 	op := core.Operation{Kind: core.OpSend}
-	if control != "" {
-		if rec.Role != core.NarratorRole {
-			return p, fmt.Errorf("%w: only a narrator relays a control directive, and %s is %q", ErrRefused, rec.Handle, rec.Role)
-		}
-		op = core.Operation{Kind: core.OpControl, ControlRequestID: control}
-	}
 	from, err := e.endpointOf(rec.Handle)
 	if err != nil {
 		return p, err

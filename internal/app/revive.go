@@ -25,7 +25,7 @@ import (
 // server instance, while the adapter's records keep who ran there and the
 // conversation each ran as. Reviving the Epic resumes those conversations
 // in the blocks they ran in, so the user's layout, the agents' handles, and
-// their mail are what they were; only a lead's or narrator's block that was
+// their mail are what they were; only a lead's block that was
 // closed gets a tab of its own instead.
 
 // Revive actions, one per agent. A dry run reports the action a live run
@@ -82,7 +82,6 @@ type ReviveResult struct {
 	LifecycleState string        `json:"lifecycle_state"`
 	ServerInstance string        `json:"server_instance,omitempty"`
 	Linked         bool          `json:"linked"`
-	ViewRefreshed  bool          `json:"view_refreshed,omitempty"`
 	DryRun         bool          `json:"dry_run,omitempty"`
 	Agents         []ReviveAgent `json:"agents"`
 }
@@ -116,7 +115,7 @@ type reviveIdentity struct {
 }
 
 // ReviveEpic resumes, after a Rex restart, the agents of Epic session
-// r.Session: its lead and narrator always, and each other agent of it that
+// r.Session: its lead always, and each other agent of it that
 // died with the server rather than leaving (reviveCandidate). It is the
 // user's, or a personal agent's whose Hub the Epic is linked to (reviver).
 // It refuses a session with no Epic lifecycle, a closed Epic, and a session
@@ -125,7 +124,7 @@ type reviveIdentity struct {
 // resumes only what is still down. Each one is resumed by its latest
 // conversation id, on what it was launched on, unattended as every Epic
 // agent is, in its own block when that block still holds an idle shell with
-// nothing typed on its prompt line; a lead or narrator whose block was
+// nothing typed on its prompt line; a lead whose block was
 // closed gets a tab of its own. It then waits, up to r.Timeout, for each to
 // be adopted, makes sure the session's watcher runs, and rebuilds the
 // view.
@@ -279,8 +278,8 @@ func (e Env) reviver(getenv func(string) string, session string) (by agent, hash
 	return rec, requestHash(id), requestHash(legacyReviveIdentity{Session: session, Personal: rec.Endpoint().Session()}), nil
 }
 
-// epicLinked reports whether a link to the Epic exists: the narrator's
-// mail reaches a personal agent only through one.
+// epicLinked reports whether a link to the Epic exists: the Operator's
+// word reaches its lead only through one.
 func (e Env) epicLinked(key core.SessionKey) (bool, error) {
 	links, err := e.Store.Links()
 	if err != nil {
@@ -309,7 +308,7 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, pend
 	if err != nil {
 		return nil, err
 	}
-	lead, err := e.leadRuleOf(key, recs)
+	lead, err := e.leadRuleOf(key)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +321,7 @@ func (e Env) planRevive(ctx context.Context, key core.SessionKey, by agent, pend
 		if rec.Server != key.Server || rec.SessionID != key.SessionID {
 			continue
 		}
-		required := lead.holds(rec) || rec.Role == core.NarratorRole
+		required := lead.holds(rec)
 		if rec.Live() && e.preview {
 			// A dry run collects nothing: a lease whose agent is gone is
 			// read as the departure collection would record.
@@ -508,7 +507,7 @@ func (e Env) newBlocksLabelled(ctx context.Context, session, label string, prior
 }
 
 // reviveCandidate reports whether the revive covers rec: always the Epic's
-// lead and narrator (required), never a personal agent, and any other
+// lead (required), never a personal agent, and any other
 // agent that is live or died where it ran (its process gone, or its pane
 // taken by something else) rather than leaving: retired, ended by its
 // harness, closed with its Epic, replaced, or gone with its block.
@@ -673,7 +672,7 @@ func (e Env) freeShell(ctx context.Context, key core.SessionKey, rec agent) (str
 // LockEpicLifecycle): a retry after a lost reply, a timeout, or a revive
 // that died part way finds it there and reconciles it (reconcileLaunch)
 // instead of starting the conversation again. In place, the pane is checked
-// once more and the launcher typed into its shell; for a lead or narrator
+// once more and the launcher typed into its shell; for a lead
 // whose block was closed, a tab is opened running it. A launch whose reply
 // is an error stays recorded: whether Rex did it is for the retry to tell.
 // A failure to start one is that agent's, and the others go on.
@@ -753,7 +752,7 @@ func (e Env) resumeInPlace(ctx context.Context, key core.SessionKey, p revivePla
 	return "", nil
 }
 
-// respawn opens a tab of its own for p, a lead or narrator whose block was
+// respawn opens a tab of its own for p, a lead whose block was
 // closed, running its launcher, once the launch is recorded with the
 // session's blocks before it and the tab's label, which tell the tab apart
 // should Rex's reply be lost; the block is recorded once known.
@@ -844,9 +843,8 @@ func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []R
 }
 
 // settleRevived makes sure, once the agents are back, that the session's
-// watcher runs (a hook of its lead or narrator starts one too) and that the
-// narrator's view shows them. Both are advice: a failure is reported, and
-// the agents stay revived.
+// watcher runs (a hook of its lead starts one too). It is advice: a failure
+// is reported, and the agents stay revived.
 func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *ReviveResult) {
 	if err := e.dropPendingRevives(ctx, key, res.Agents); err != nil {
 		fmt.Fprintf(Diagnostics, "drop the revived agents' pending launches: %v\n", err)
@@ -862,13 +860,6 @@ func (e Env) settleRevived(ctx context.Context, key core.SessionKey, res *Revive
 		}
 		if err := e.ensureSessionWatcher(r); err != nil {
 			fmt.Fprintf(Diagnostics, "the watcher of %s: %v\n", key.SessionID, err)
-		}
-		if r.Role == core.NarratorRole && !res.ViewRefreshed {
-			if _, err := e.refreshView(ctx, r, key, RefreshRequest{}); err != nil {
-				fmt.Fprintf(Diagnostics, "refresh the view of %s: %v\n", key.SessionID, err)
-			} else {
-				res.ViewRefreshed = true
-			}
 		}
 	}
 }

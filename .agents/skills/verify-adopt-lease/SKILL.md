@@ -64,7 +64,7 @@ implementation.
 
 ### 2. Quarantine Fencing (`QuarantineFencing.tla`)
 
-- **No wrongful quarantine (`NoWrongfulQuarantine`)**: The arrival gate never permanently quarantines a readable message that `core.CanExchange` allows for the reader's live endpoint under `LockLifecycle`. *Harm prevented*: irreversible silent loss of legitimate mail (such as an Epic narrator's `OpControl` directive or same-Hub personal mail) with no receipt.
+- **No wrongful quarantine (`NoWrongfulQuarantine`)**: The arrival gate never permanently quarantines a readable message that `core.CanExchange` allows for the reader's live endpoint under `LockLifecycle`. *Harm prevented*: irreversible silent loss of legitimate mail (such as the Operator's relay to an Epic's lead or same-Hub personal mail) with no receipt.
 - **Move and replacement fencing (`NoQuarantineAfterMoveOrReplace`)**: If the reader moved sessions, departed, or changed lease epoch before `LockLifecycle`, `quarantineFenced` aborts with `errReaderMoved` instead of quarantining. *Harm prevented*: quarantining a message against a stale placement snapshot.
 - **Reason-file integrity (`NoQuarantineWithoutReason`, `NoOrphanReasonAfterAbortOrKeep`)**: `MoveToQuarantine` only renames the message file and preserves `reasonFile`, so every quarantined message independently requires `PrepareQuarantine` to have written its `.json` reason file beforehand, and an aborted or kept gate removes its prepared reason file. *Harm prevented*: unexplained quarantines or stale orphan reason files.
 
@@ -81,13 +81,13 @@ implementation.
 
 ### 4. Exhaustive gateway policy (`TestCanExchangeExhaustive`)
 
-Checks independent positive and negative policy obligations across a finite equivalence-class domain of handles (self vs distinct), roles (`""`, `implementer`, `orchestrator`, `personal`, `narrator`, `consultant`), placements (unplaced, server-only, session-only, two sessions on one server, second server with same session ID), `Lead`, `Hub`, `OpKind` (`OpSend`, `OpReply`, `OpControl`, `OpNotify`, `OpOperatorRelay`), `ControlRequestID`, `System`, `Unverified`, `Addressed` (`nil`, exact match, placement-matching snapshot with drifted historical `Handle`/`Role`/`Lead`/`Hub`, and Server/SessionID/Generation mismatches), and link sets (empty, Hub-keyed, session-keyed, mixed, unplaced-personal link), plus a focused precedence table for overlapping boundary reasons:
+Checks independent positive and negative policy obligations across a finite equivalence-class domain of handles (self vs distinct), roles (`""`, `implementer`, `personal`, `consultant`), placements (unplaced, server-only, session-only, two sessions on one server, second server with same session ID), `Lead`, `Hub`, `OpKind` (`OpSend`, `OpReply`, `OpNotify`, `OpOperatorRelay`), `ControlRequestID`, `System`, `Unverified`, `Addressed` (`nil`, exact match, placement-matching snapshot with drifted historical `Handle`/`Role`/`Lead`/`Hub`, and Server/SessionID/Generation mismatches), and link sets (empty, Hub-keyed, session-keyed, mixed, unplaced-personal link), plus a focused precedence table for overlapping boundary reasons:
 
 - **Addressed fence dominance and placement-only sensitivity**: Any `Server`, `SessionID`, or `Generation` mismatch always denies with `ReasonFenced`; matching placement with drifted historical `Handle`/`Role`/`Lead`/`Hub` preserves the live policy decision.
-- **Unverified fail-closed**: After the addressed-placement fence passes, unverified mail to `personal`, `narrator`, or `consultant` always denies with `ReasonUnverified`; non-stealth recipients are unaffected by `Unverified`.
-- **Consultant isolation and Hub personal channel**: Checked before `OpNotify`, `OpOperatorRelay`, self, and all generic rules; a consultant exchanges only verified, non-system `OpSend`/`OpReply` with a placed `personal` agent in the same session or same non-empty `Hub` (never itself, another consultant, a worker, a narrator, or via links).
+- **Unverified fail-closed**: After the addressed-placement fence passes, unverified mail to `personal` or `consultant` always denies with `ReasonUnverified`; non-stealth recipients are unaffected by `Unverified`.
+- **Consultant isolation and Hub personal channel**: Checked before `OpNotify`, `OpOperatorRelay`, self, and all generic rules; a consultant exchanges only verified, non-system `OpSend`/`OpReply` with a placed `personal` agent in the same session or same non-empty `Hub` (never itself, another consultant, a worker, or via links).
 - **Cross-Epic isolation**: Placed non-personal, non-consultant agents in distinct `(Server, SessionID)` sessions never exchange mail.
-- **Narrator OpControl-only restriction**: Narrators only send `OpControl` with a non-empty `ControlRequestID` to their Epic's orchestrator or `Lead`, or mail a linked personal agent; they accept only `OpOperatorRelay`, self, linked personal, or same-Epic non-narrator system mail.
+- **Operator relay to the lead**: `OpOperatorRelay` is a system op to self that reaches only a placed `Lead` whose Epic is linked to the relay's non-empty `Hub`.
 - **Personal peer boundaries**: Distinct personal agents exchange only verified, non-system `OpSend`/`OpReply` when both are placed in the same session or same non-empty `Hub`.
 
 ## How to run
@@ -119,7 +119,7 @@ All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) pass 
 
 - **Bounds**:
   - `AdoptLease.tla`: 2 handles of one kind, 2 blocks on one server, 2 Rex sessions, 2 conversations, 2 OS process incarnations, 2 server instances (`ServerRestarts: 1 -> 2`), 2 concurrent adopters (up to 3 probe attempts), contested ghost-lease probing and fenced reaping (`GhostReapNeverEvictsLiveAgent`), split `ReconcileLabelStart`/`ReconcileLabelDone`/`ReconcileLabelFail` (nonfatal `LabelErr`) under `paneLock`, at most 1 `Store.Moved` and 1 `Depart` snapshot (`1,929,012` distinct states).
-  - `QuarantineFencing.tla`: 1 reader agent, 1 narrator `OpControl` message addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`260` distinct states).
+  - `QuarantineFencing.tla`: 1 reader agent, 1 Operator `OpOperatorRelay` message to the lead addressed to `(epicA, 0)`, 1 concurrent arrival gate, up to 1 move/departure/role transition (`260` distinct states).
   - `LeadSingleSeat.tla`: 1 read-only lead (`claude`, depth 0), 1 departed seat (`codex`, depth 1), 2 concurrent role summoners, 1 concurrent handle-based resume, explicit launch-before-adoption causality, 1 depth-1 seat summon attempt, `SummonCap = 3` (`302` distinct states; production `core.SummonCap = 6`).
   - `TestCanExchangeExhaustive`: finite equivalence-class domain (`27,095,040` evaluations across 5 link sets, including `consultant` and drifted `Addressed` metadata).
 - **Assumptions**:

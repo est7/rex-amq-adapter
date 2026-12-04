@@ -306,7 +306,7 @@ func TestSummonTabFollowsAnAgentAdoptedBeforeItsTabWasRecorded(t *testing.T) {
 }
 
 // --split, the human's request, opens the peer beside the caller instead; a
-// narrator or personal agent is never split into a worker's tab.
+// personal agent is never split into a worker's tab.
 func TestSummonSplitsOnlyWhenAskedAndNeverAStealthAgent(t *testing.T) {
 	e, term, loc := summonWorld(t)
 	split := func(r *SummonRequest) { r.Asked, r.Split = "split one beside you", true }
@@ -314,15 +314,15 @@ func TestSummonSplitsOnlyWhenAskedAndNeverAStealthAgent(t *testing.T) {
 	if res.Action != "start" || len(term.newTabs) != 0 || term.windows[res.Block] != "window:1" {
 		t.Fatalf("%+v tabs %v window %q", res, term.newTabs, term.windows[res.Block])
 	}
-	add(t, e, departed(seed{Handle: "pi-05", Kind: core.Pi, Server: "unix:///fake.sock", BlockID: "block:gone", SessionID: "session:s", Role: core.NarratorRole, AgentPID: 9, AdoptedAt: e.Now(), Cwd: workDir(t, e, "app")}, e.Now()))
-	for _, target := range []string{core.NarratorRole, core.PersonalRole, "pi-05"} {
+	add(t, e, departed(seed{Handle: "pi-05", Kind: core.Pi, Server: "unix:///fake.sock", BlockID: "block:gone", SessionID: "session:s", Role: core.PersonalRole, AgentPID: 9, AdoptedAt: e.Now(), Cwd: workDir(t, e, "app")}, e.Now()))
+	for _, target := range []string{core.PersonalRole, "pi-05"} {
 		res := summon(t, e, loc, target, split)
 		if res.Action != "refused" || !strings.Contains(res.Reason, "never shares a worker's tab") {
 			t.Errorf("--split %s: %+v", target, res)
 		}
 	}
 	if len(term.launches) != 1 || len(unread(t, e, "pi-05")) != 0 {
-		t.Errorf("a refused split launched %d or mailed the narrator %v", len(term.launches)-1, unread(t, e, "pi-05"))
+		t.Errorf("a refused split launched %d or mailed the personal agent %v", len(term.launches)-1, unread(t, e, "pi-05"))
 	}
 }
 

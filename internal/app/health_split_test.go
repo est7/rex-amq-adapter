@@ -2,13 +2,14 @@ package app
 
 import (
 	"context"
-	"github.com/est7/rex-amq-adapter/internal/amq"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/amq"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/rex"
@@ -177,7 +178,7 @@ func TestASlowWatchdogPollDoesNotHoldUpTheStopHook(t *testing.T) {
 				t.Fatal("the stop hook did not mark claude-04 errored")
 			}
 			summoned := core.Peer{Handle: "codex", Kind: core.Codex, Parent: "claude-04"}
-			peers := []core.Peer{summoned, peerOf(rec), {Handle: "orch-01", Kind: core.Claude, Role: core.OrchestratorRole}}
+			peers := []core.Peer{summoned, peerOf(rec), {Handle: "orch-01", Kind: core.Claude, Role: implementerRole, Lead: true}}
 			to, _, ok := core.ErrorRecipient(summoned, peers, "", core.NoticeTurnError, func(h core.Handle) bool {
 				return h == rec.Handle && e.flagged(rec)
 			})

@@ -11,13 +11,13 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/transcript"
 )
 
-// The watchdog's second look at every live agent of an orchestrator session,
+// The watchdog's second look at every live agent of a led session,
 // mail or no mail: the agent's own transcript, for what no hook reports
 // because the turn has not ended: a tool call with no result (hung) and a
 // working agent whose transcript stopped growing (stalled). A turn that ends
 // in an error or a limit is reported by its stop hook (reportTurnError), with
 // the harness's own reason. Only the harness's structural flags are read
-// (core.Assess); the rows go to the orchestrator verbatim, as quoted data, and
+// (core.Assess); the rows go to the lead verbatim, as quoted data, and
 // it decides what they mean. Each finding is told once (store.HealthMark).
 
 func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error {
@@ -97,8 +97,8 @@ func (e Env) screenLines(ctx context.Context, rec agent) []string {
 	return lastLines(vt, core.ReportLines)
 }
 
-// healthNotice mails the finding in rec's name to the orchestrator; a finding
-// about the orchestrator itself goes to a live agent of another model family,
+// healthNotice mails the finding in rec's name to the lead; a finding
+// about the lead itself goes to a live agent of another model family,
 // or, when there is none, to the user's desktop: it returns that text for the
 // caller to show once it holds no lock.
 func (e Env) healthNotice(ctx context.Context, orch agent, s Session, rec agent, code string, tail core.Tail, h core.Health, screen []string) (desktop []string, err error) {
@@ -109,7 +109,7 @@ func (e Env) healthNotice(ctx context.Context, orch agent, s Session, rec agent,
 		return []string{string(rec.Handle) + ": " + code + ", and no agent of another model family is in the session"}, nil
 	}
 	if to != orch.Handle {
-		body += "\n\nSent to you because the finding is about the orchestrator " + string(orch.Handle) + " itself."
+		body += "\n\nSent to you because the finding is about the lead " + string(orch.Handle) + " itself."
 	}
 	if err := e.sendSystem(ctx, rec.Handle, to, subject, body); err != nil {
 		return nil, err
@@ -234,7 +234,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		}
 	}
 	peers, byHandle, crewLead := e.sessionPeersForError(rec)
-	to, why, found := core.ErrorRecipient(peerOf(rec), peers, crewLead, code, func(h core.Handle) bool {
+	to, why, found := core.ErrorRecipient(e.leadPeer(rec), peers, crewLead, code, func(h core.Handle) bool {
 		cand, ok := byHandle[h]
 		return ok && e.flagged(cand)
 	})
@@ -268,6 +268,10 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 	if err != nil {
 		return nil, nil, ""
 	}
+	rule, err := e.leadRuleOf(rec.Endpoint().Session())
+	if err != nil {
+		return nil, nil, ""
+	}
 	byHandle := make(map[core.Handle]agent, len(recs))
 	var peers []core.Peer
 	for _, r := range recs {
@@ -275,7 +279,7 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 			continue
 		}
 		byHandle[r.Handle] = r
-		peers = append(peers, peerOf(r))
+		peers = append(peers, leadPeerOf(r, rule))
 	}
 	crewLead := ""
 	if name := e.sessionCrew(rec.SessionID, rec.Role); name != "" && e.Crews != nil {
@@ -287,9 +291,9 @@ func (e Env) sessionPeersForError(rec agent) ([]core.Peer, map[core.Handle]agent
 }
 
 // findingRecipient is who hears a watchdog finding about rec: the
-// orchestrator, or, for a finding about the orchestrator itself, a live agent
+// lead, or, for a finding about the lead itself, a live agent
 // of another model family in s. ok is false when the finding is about the
-// orchestrator and no such agent exists: the caller tells the desktop.
+// lead and no such agent exists: the caller tells the desktop.
 func (e Env) findingRecipient(s Session, rec, orch agent) (to core.Handle, ok bool) {
 	if rec.Handle != orch.Handle {
 		return orch.Handle, true
@@ -299,7 +303,7 @@ func (e Env) findingRecipient(s Session, rec, orch agent) (to core.Handle, ok bo
 }
 
 // otherFamily finds a live agent in s of a model family other than rec's and
-// the orchestrator's, whose own last turn did not end in an error. Only a crew
+// the lead's, whose own last turn did not end in an error. Only a crew
 // member (RoleCaps) takes over a stalled goal.
 func (e Env) otherFamily(s Session, rec, orch agent) (agent, bool) {
 	recs, err := e.agents()

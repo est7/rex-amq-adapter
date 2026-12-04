@@ -155,9 +155,10 @@ func TestFinding1OpenOpIDNeverCreatesDuplicateSessionAfterClose(t *testing.T) {
 			t.Fatalf("o2 retry created a duplicate session: %d sessions", len(term.sessions_))
 		}
 
-		// Retrying o1 MUST still adopt its own live session:epic-1.
-		adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-		adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+		// Retrying o1 MUST still adopt its own live session:epic-1, once its
+		// lead holds the handle o1 reserved for it.
+		o1, _, _ := e.Store.EpicOp(store.EpicOpOpen, req1.OpID)
+		put(t, e, seed{Handle: o1.LeadHandle, Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: "session:epic-1", AdoptedAt: time.Now(), Launch: o1.LeadLaunch})
 		retry1, err := openWithin(e, loc, req1, 2*time.Second)
 		if err != nil || !retry1.Replayed || retry1.SessionID != "session:epic-1" {
 			t.Fatalf("o1 retry: %+v err=%v, want replayed session:epic-1", retry1, err)

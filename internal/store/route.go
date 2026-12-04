@@ -11,18 +11,13 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/fsutil"
 )
 
-// A Hub's narrators reach whichever of its personal agents is live (C26):
-//
-//   - activity/<handle>: touched at each prompt a personal agent submits;
-//     its mtime is when the user last spoke to it. Derived state, written
-//     without the lease's CAS: a lost touch only makes the recency older.
-//   - extensions/rex-amq-adapter/redelivered/<msg_id>.json: a narrator's
-//     message left unread by a personal agent that departed, delivered again
-//     to a live personal agent of the Hub (Redelivery), so delivering it
-//     again is skipped: at least once, deduplicated by the original id.
+// A Hub rings whichever of its personal agents the user spoke to last
+// (C26): activity/<handle> is touched at each prompt a personal agent
+// submits; its mtime is when the user last spoke to it. Derived state,
+// written without the lease's CAS: a lost touch only makes the recency
+// older.
 
-func (p Paths) activity() string    { return filepath.Join(p.Home, "activity") }
-func (p Paths) redelivered() string { return filepath.Join(p.Extensions(), "redelivered") }
+func (p Paths) activity() string { return filepath.Join(p.Home, "activity") }
 
 // TouchActivity records that h's user spoke to it now.
 func (s Store) TouchActivity(h core.Handle, at time.Time) error {
@@ -51,35 +46,4 @@ func (s Store) ActivityAt(h core.Handle) (time.Time, bool, error) {
 		return time.Time{}, false, err
 	}
 	return st.ModTime(), true, nil
-}
-
-// Redelivery is a message delivered again: the original's id and mailbox,
-// and the new message's id and recipient.
-type Redelivery struct {
-	OrigID string      `json:"orig_id"`
-	From   core.Handle `json:"from"`
-	Left   core.Handle `json:"left"`
-	NewID  string      `json:"new_id"`
-	To     core.Handle `json:"to"`
-	At     time.Time   `json:"at"`
-}
-
-func (s Store) redeliveryPath(origID string) string {
-	return filepath.Join(s.P.redelivered(), fileKey(origID)+".json")
-}
-
-// Redelivered reads the redelivery of message origID; ok is false when it
-// was not delivered again.
-func (s Store) Redelivered(origID string) (Redelivery, bool, error) {
-	var r Redelivery
-	ok, err := readJSON(s.redeliveryPath(origID), &r)
-	return r, ok, err
-}
-
-// PutRedelivery records r.
-func (s Store) PutRedelivery(r Redelivery) error {
-	if r.OrigID == "" || r.NewID == "" {
-		return errors.New("a redelivery needs the original id and the new one")
-	}
-	return writeJSON(s.redeliveryPath(r.OrigID), r)
 }

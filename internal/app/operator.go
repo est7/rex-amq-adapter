@@ -23,8 +23,8 @@ import (
 //  2. A top-level attended standalone agent: no role, depth 0, no parent,
 //     not launched, not unattended, in a session with no recorded policy,
 //     crew, or Epic lifecycle, and with no other live agent above it. Those
-//     are persisted records only: an Epic whose narrator crashed is still
-//     an Epic.
+//     are persisted records only: an Epic whose lead crashed is still an
+//     Epic.
 //  3. No agent at all: a shell outside Rex or in a Rex pane with no live
 //     agent, or a harness session no hook adopted (a Desktop app's agent)
 //     outside any agent's pane; never unattended (unattendedMarker), and
@@ -349,17 +349,8 @@ func hubFlagDir(flag string) (string, error) {
 	return dir, nil
 }
 
-// epicSelf reports whether rec is an Epic's own lead or narrator: the
-// readers of its own session's view and grant beside the Operator.
-func (e Env) epicSelf(rec agent) (bool, error) {
-	if rec.Role == core.NarratorRole && placed(rec) {
-		return true, nil
-	}
-	return e.sessionLead(rec)
-}
-
 // OperatorGate admits an Operator (ResolveOperator) and, with self, an
-// Epic's own lead or narrator, whose command then reads its own session
+// Epic's own lead, whose command then reads its own session
 // only. Every other caller is refused with guard_denied.
 func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 	if err := e.fenceConsult(); err != nil {
@@ -373,7 +364,7 @@ func (e Env) OperatorGate(getenv func(string) string, self bool) error {
 	if opErr == nil || !self || r.rec == nil || r.deep {
 		return opErr
 	}
-	if ok, err := e.epicSelf(*r.rec); err != nil || ok {
+	if ok, err := e.sessionLead(*r.rec); err != nil || ok {
 		return err
 	}
 	return opErr
@@ -399,7 +390,7 @@ func OperatorGate(getenv func(string) string, self bool) error {
 func operatorRefused(reason, format string, a ...any) *fault.Error {
 	return fault.New(fault.GuardDenied, "%s: %s", ErrRefused, fmt.Sprintf(format, a...)).
 		WithCause(ErrRefused).With("reason", reason).
-		WithHint("an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead or narrator instead")
+		WithHint("an Epic is operated by the user, their personal agent, or a top-level agent they started; an agent working in an Epic asks its lead instead")
 }
 
 func operatorUnder(rec agent) error {

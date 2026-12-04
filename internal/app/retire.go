@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/est7/rex-amq-adapter/internal/fault"
 	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/fault"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/rex"
@@ -14,12 +15,10 @@ import (
 
 // Retiring is how a session's agent closes a peer whose work is done. A raw
 // `rex block close` looks like a crash to collection, which parks the record
-// for block_gone and mails the orchestrator that the peer quit or crashed,
-// and the narrator hears an urgent "left". A retire marks the record
-// departed for store.DepartRetired first, telling nobody, and only then
-// closes the block: the SessionEnd hook and collection that follow find a
-// departed record and do nothing, and the narrator hears a routine
-// "retired".
+// for block_gone and mails the lead that the peer quit or crashed. A retire
+// marks the record departed for store.DepartRetired first, telling nobody,
+// and only then closes the block: the SessionEnd hook and collection that
+// follow find a departed record and do nothing.
 
 // Actions a retire reports.
 const (
@@ -67,7 +66,7 @@ type RetireResult struct {
 // for retired, retires its waker, clears its window notes, and closes its
 // block on the record's server. It refuses a caller that is not an adopted
 // agent, a target outside the caller's Rex session, the caller itself, and a
-// narrator, personal, or orchestrator target; unless forced, also a target
+// personal agent or the Epic's lead as target; unless forced, also a target
 // that is not at rest. A target already departed is a no-op
 // (RetireAlreadyDeparted). It checks the block before anything changes
 // (spec §4.6, R19): a block that shows something else is never closed; when
@@ -97,8 +96,8 @@ func (e Env) Retire(ctx context.Context, loc Location, r RetireRequest) (RetireR
 		}
 	}
 	// A retired peer whose pane is closed will not take its handle back: it
-	// leaves the amq root. Its identity stays for its session's narrator
-	// until the Epic closes. A pane left open keeps it: the agent still runs.
+	// leaves the amq root. Its identity stays for its session's view until
+	// the Epic closes. A pane left open keeps it: the agent still runs.
 	if res.Action == RetireRetired && !res.DryRun && (res.Pane == PaneClosed || res.Pane == PaneGone) {
 		if rep, rerr := e.retireRoster(ctx, []core.Handle{r.Handle}, nil); rerr != nil || len(rep.Kept) > 0 {
 			fmt.Fprintf(Diagnostics, "retire %s from the roster: kept %v: %v\n", r.Handle, rep.Kept, rerr)
@@ -249,6 +248,11 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 	}
 	if !core.RoleCaps(target.Role).Retirable {
 		return agent{}, fmt.Errorf("%w: %s is the session's %s agent, which retire does not close", ErrRefused, h, target.Role)
+	}
+	if lead, err := e.sessionLead(target); err != nil {
+		return agent{}, err
+	} else if lead {
+		return agent{}, fmt.Errorf("%w: %s leads its Epic, which retire does not close", ErrRefused, h)
 	}
 	return target, nil
 }

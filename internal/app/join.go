@@ -34,8 +34,8 @@ var ErrCrewTaken = errors.New("this Rex session already works as another crew")
 // handing over what it knows. Without a role it takes the crew's lead. A
 // session works as one crew, which briefs every agent in it, in any tab; a
 // session already working as another crew with other agents in it refuses,
-// since their conventions would change under them. A narrator or personal
-// agent (no crew member, RoleCaps) never joins a crew.
+// since their conventions would change under them. A personal agent or a
+// consultant (no crew member, RoleCaps) never joins a crew.
 func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joined, error) {
 	plan, err := e.joinPlan(ctx, loc, crewName, role)
 	if err != nil {
@@ -52,18 +52,18 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 	} else {
 		mates = e.joinSession(ctx, rec, blk, recs, false)
 	}
-	if rec.Role == core.OrchestratorRole && was != core.OrchestratorRole {
-		e.tellMates(ctx, peerOf(rec), mates, "")
+	lead := e.leadPeer(rec)
+	if lead.Lead && was != rec.Role {
+		e.tellMates(ctx, lead, mates, "")
 	}
-	e.alignHolds(ctx, rec, was)
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	out := Joined{Agent: rec, Label: core.PaneLabel(rec.Handle, rec.Role, rec.Task), Crew: c}
 	out.Briefing = joinNotices(core.BriefNotice(e.briefingIn(ctx, rec, rec.Role, e.sessionCrew(blk.SessionID, rec.Role))))
-	if rec.Role != core.OrchestratorRole && core.RoleCaps(rec.Role).Announced {
-		if orch := core.OrchestratorNotice(mates); orch != "" {
-			out.Briefing = strings.TrimSpace(out.Briefing + "\n\n" + orch)
+	if !lead.Lead && core.RoleCaps(rec.Role).Announced {
+		if n := core.LeadNotice(mates); n != "" {
+			out.Briefing = strings.TrimSpace(out.Briefing + "\n\n" + n)
 		}
 	}
 	if rest := othersNeeded(c.Members, rec.Role); len(rest) > 0 {
@@ -238,7 +238,7 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 			return joinPlan{}, fmt.Errorf("crew %s names no lead: pass --role", name)
 		}
 		if !core.RoleCaps(role).Crew() {
-			return joinPlan{}, fmt.Errorf("%w: a %s or %s agent never joins a crew", ErrRefused, core.NarratorRole, core.PersonalRole)
+			return joinPlan{}, fmt.Errorf("%w: a %s or %s agent never joins a crew", ErrRefused, core.PersonalRole, core.ConsultantRole)
 		}
 	}
 	if role == "" {

@@ -37,8 +37,8 @@ func (e Env) endpointOf(h core.Handle) (core.Endpoint, error) {
 }
 
 // gatewayEndpoint is rec as the gateway sees it now: its endpoint, marked
-// Lead when rec leads its Epic (sessionLead), which is whom a narrator's
-// control mail may reach.
+// Lead when rec leads its Epic (sessionLead), which is whom the Operator's
+// relay may reach.
 //
 // A personal agent with a valid lease in a Hub session is a member of that
 // Hub (Endpoint.Hub), from the session's recorded policy alone: never from
@@ -68,7 +68,7 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 // adapter recorded at sending. A message the adapter has no record of (sent
 // with amq directly) is judged by its sender's record now, as an unverified
 // send: its header's labels and sender name prove nothing, so it never
-// reaches a personal agent or a narrator.
+// reaches a personal agent.
 func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.Decision, core.Endpoint, error) {
 	var ac adapterContext
 	h.ContextOf(store.ProvenanceContextKey, &ac)
@@ -342,11 +342,11 @@ func refusal(code fault.Code, reason, format string, a ...any) *fault.Error {
 
 // refusedSend is refused for from's send to to, pointing a member that tried
 // to mail a personal agent at the path that reaches one: an Epic lead's
-// hand-back, which the Epic's narrator relays.
+// hand-back, which the Hub's inbox keeps and rings the personal agent for.
 func refusedSend(from, to core.Endpoint, d core.Decision) error {
 	err := refused(fmt.Sprintf("%s to %s", from.Handle, to.Handle), d)
 	if d.Reason == core.ReasonPersonalOnly && to.Role == core.PersonalRole && from.Role != core.PersonalRole {
-		return fmt.Errorf(`%w: report with "rex-amq-adapter epic handback @<file>" (an Epic lead's path; the Epic's narrator relays it to the personal agent)`, err)
+		return fmt.Errorf(`%w: report with "rex-amq-adapter epic handback @<file>" (an Epic lead's path; the Hub's inbox keeps it and rings the personal agent)`, err)
 	}
 	return err
 }
@@ -640,8 +640,9 @@ func joinHandles(hs []core.Handle) string {
 	return s
 }
 
-// Link grants the Personal agent in loc's session and the Narrator of Epic
-// session epic (on the same server) the right to exchange mail; unlink
+// Link grants the Personal agent in loc's session Epic session epic (on the
+// same server): its view, its close, and the Operator's relay to its lead;
+// unlink
 // (link false) revokes it. Either takes effect on the next decision, for
 // running wakers and hooks too. changed is false when nothing changed.
 func (e Env) Link(ctx context.Context, loc Location, epic string, link bool) (l core.Link, changed bool, err error) {
@@ -656,7 +657,7 @@ func (e Env) PreviewLink(ctx context.Context, loc Location, epic string, link bo
 
 // A personal agent of a Hub links the Epic to its Hub, so every personal
 // agent of the Hub shares it (core.LinkMatchesPersonal), naming itself the
-// narrator's preferred recipient; one of no Hub links its own session.
+// preferred one to ring; one of no Hub links its own session.
 // Linking an Epic its Hub already has changes nothing. Unlinking removes
 // every link that grants the caller the Epic: its Hub's and its session's.
 func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun bool) (l core.Link, changed bool, err error) {

@@ -238,52 +238,6 @@ func TestManagedMailReply(t *testing.T) {
 	}
 }
 
-// A narrator's one write into its Epic is a user-control directive to the
-// orchestrator, sent with --control <request id> (core.OpControl). Without
-// it, or to anyone else, the gateway refuses, and what arrives through the
-// managed send passes the orchestrator's arrival gate.
-func TestManagedMailNarratorControlReachesOnlyTheOrchestrator(t *testing.T) {
-	e, ctx := managedWorld(t)
-	put(t, e,
-		seed{Handle: "claude-05", Role: core.NarratorRole, SessionID: "session:a"},
-		seed{Handle: "claude-03", Role: core.OrchestratorRole, SessionID: "session:a"},
-	)
-	for _, h := range []string{"claude-05", "claude-03"} {
-		if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), h); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, _, err := run(t, e, ctx, "claude-05", "send", "--to", "claude-03", "--subject", "s", "--body", "b"); !errors.Is(err, ErrRefused) {
-		t.Fatalf("a narrator's plain send to the orchestrator: %v", err)
-	}
-	if _, code, err := run(t, e, ctx, "claude-05", "send", "--to", "claude-03", "--control", "", "--body", "b"); !errors.Is(err, ErrUsage) || code != 2 {
-		t.Fatalf("--control without a request id: %d %v", code, err)
-	}
-	if _, _, err := run(t, e, ctx, "claude-05", "send", "--to", "claude-02", "--control", "req-7", "--body", "b"); !errors.Is(err, ErrRefused) {
-		t.Fatalf("a narrator's control to a worker: %v", err)
-	}
-	if _, _, err := run(t, e, ctx, "claude-02", "send", "--to", "claude-03", "--control", "req-8", "--body", "b"); !errors.Is(err, ErrRefused) {
-		t.Fatalf("a worker sending a control directive: %v", err)
-	}
-	out, code, err := run(t, e, ctx, "claude-05", "send", "--to", "claude-03", "--control", "req-7", "--subject", "directive", "--body", "the user: ship it", "--json")
-	if err != nil || code != 0 {
-		t.Fatalf("control: %d %v %s", code, err, out)
-	}
-	var sent amq.Sent
-	if err := json.Unmarshal([]byte(out), &sent); err != nil || sent.ID == "" {
-		t.Fatalf("output %q", out)
-	}
-	p, ok, err := e.Store.ProvenanceOf(sent.ID, "", "", nil)
-	if err != nil || !ok || p.Op != core.OpControl || p.ControlRequestID != "req-7" {
-		t.Fatalf("provenance %+v %v %v", p, ok, err)
-	}
-	orch, _, _ := e.agentAt("block:claude-03")
-	kept, err := e.admit(context.Background(), orch)
-	if err != nil || len(kept) != 1 || kept[0] != sent.ID {
-		t.Fatalf("the orchestrator's gate kept %v (%v), want %s", kept, err, sent.ID)
-	}
-}
-
 // Managed send and reply pass --notify, --follow-up, --news-within, and
 // --reminder-notify through the gateway and reject invalid combinations before
 // sending.
@@ -332,38 +286,6 @@ func TestManagedMailNotifyFollowUpNewsWithin(t *testing.T) {
 	rh, err := amq.ReadHeader(e.Paths.Root(), "claude-02", amq.BoxUnread, rep.ID)
 	if err != nil || rh.Notify != "passive" || !rh.Passive() || rh.ReplyBy == nil || rh.NewsBy == nil {
 		t.Fatalf("reply header: %+v %v", rh, err)
-	}
-}
-
-// narratorMailRequest hashing accounts for --notify, --follow-up, --news-within,
-// and --reminder-notify under --op-id while keeping omitted fields backwards-compatible.
-func TestNarratorOpIDHashesNotifyFollowUpNewsWithin(t *testing.T) {
-	base := narratorMailRequest{
-		To:      []core.Handle{"claude-01"},
-		Subject: "progress",
-		Body:    "S1 done",
-	}
-	withNotify := base
-	withNotify.Notify = "passive"
-	withFollowUp := base
-	withFollowUp.FollowUp = "30m0s"
-	withNews := base
-	withNews.NewsWithin = "20m0s"
-	withRem := withFollowUp
-	withRem.ReminderNotify = "passive"
-
-	seen := map[string]string{base.hash(): "base"}
-	for name, r := range map[string]narratorMailRequest{
-		"notify":          withNotify,
-		"follow_up":       withFollowUp,
-		"news_within":     withNews,
-		"reminder_notify": withRem,
-	} {
-		h := r.hash()
-		if prev, dup := seen[h]; dup {
-			t.Errorf("%s collided with %s (hash %s)", name, prev, h)
-		}
-		seen[h] = name
 	}
 }
 

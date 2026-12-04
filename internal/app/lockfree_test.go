@@ -102,8 +102,7 @@ func TestStopSupervisionCallsNoAmqUnderTheLifecycleLock(t *testing.T) {
 
 func TestOpenEpicCreatesItsSessionOutsideTheLifecycleLock(t *testing.T) {
 	e, _, loc, goal := openEpicWorld(t)
-	adoptPane(t, e, "block:epic-1-1", "claude-02", core.NarratorRole)
-	adoptPane(t, e, "block:epic-1-2", "claude-03", core.OrchestratorRole)
+	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
 	w := watchLocks(&e)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

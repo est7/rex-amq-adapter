@@ -48,22 +48,15 @@ func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 		takesWorkerPlace: true,
 		mailsAnyone:      true, peersPointer: true, matesTold: true,
 	}
-	orchestrator := worker
-	orchestrator.retireRefused = true
 	want := map[string]roleOutcome{
 		core.PersonalRole: {
 			hub: true, autoPersonalBeside: true, personalAdmittedBeside: true,
 			summonRefused: true, retireRefused: true, ownTab: true,
 		},
-		core.NarratorRole: {
-			conflictBesidePersonal: true, personalAdmittedBeside: true, workerAdmittedBeside: true,
-			retireRefused: true, ownTab: true,
-		},
-		core.OrchestratorRole: orchestrator,
-		"implementer":         worker,
-		"reviewer":            worker,
-		"translator":          worker, // a custom role
-		"":                    worker, // an unlabelled agent
+		"implementer": worker,
+		"reviewer":    worker,
+		"translator":  worker, // a custom role
+		"":            worker, // an unlabelled agent
 	}
 	for role, w := range want {
 		name := role
@@ -162,7 +155,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 		t.Errorf("agent list --all leaves out a %q agent", role)
 	}
 	peer := core.Peer{Handle: "pi-01", Kind: core.Pi, Role: role, Block: "block:r"}
-	lead := core.Peer{Handle: "pi-03", Kind: core.Pi, Role: core.OrchestratorRole, Block: "block:o", Lead: true}
+	lead := core.Peer{Handle: "pi-03", Kind: core.Pi, Role: implementerRole, Block: "block:o", Lead: true}
 	windowOf := map[string]string{"block:r": "window:1", "block:m": "window:1"}
 	o.mate = slices.ContainsFunc(core.SessionMates("block:m", windowOf, []core.Peer{peer}), func(p core.Peer) bool { return p.Handle == "pi-01" })
 	to, _, _ := core.DepartureMail(peer, session, []core.Peer{lead})

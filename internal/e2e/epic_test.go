@@ -11,10 +11,10 @@ import (
 )
 
 // A personal agent opens an Epic with one command, in a private Rex server:
-// the Epic's session gets an orchestrator and a narrator, both adopted, and
-// the link between the personal agent and the Epic is recorded. The same
-// command run again under its --op-id starts nothing: it reports the same
-// session, replayed and opened.
+// the Epic's session gets one agent, its implementer lead, adopted (the
+// result's narrator key stays, empty), and the link between the personal
+// agent and the Epic is recorded. The same command run again under its
+// --op-id starts nothing: it reports the same session, replayed and opened.
 func TestPersonalAgentOpensAnEpic(t *testing.T) {
 	w := newWorld(t)
 	tb := w.newTab("me", "personal")
@@ -53,8 +53,8 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 	if err := envelopeData(line, &res); err != nil {
 		t.Fatalf("output %q: %v", out, err)
 	}
-	if !res.Linked || res.Lead.Role != "orchestrator" || res.Lead.Status != "adopted" || res.Narrator.Status != "adopted" ||
-		res.Lead.Handle != w.handleOf("orchestrator") || res.Narrator.Handle != w.handleOf("narrator") {
+	if !res.Linked || res.Lead.Role != "implementer" || res.Lead.Status != "adopted" || res.Narrator != (struct{ Block, Status, Handle string }{}) ||
+		res.Lead.Handle != w.handleOf("lead") {
 		t.Fatalf("result %+v\n%s", res, w.dump())
 	}
 	links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "links", "*.json"))
@@ -66,7 +66,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		t.Errorf("link %s: %v", b, err)
 	}
 	who, code := w.adapterIn(res.Lead.Block, "agent", "list", "--all")
-	if code != 0 || !strings.Contains(who, `"role":"orchestrator"`) || !strings.Contains(who, `"role":"narrator"`) || !strings.Contains(who, `"tab":"narrator(`+res.Narrator.Handle+`) | e2e-login"`) {
+	if code != 0 || !strings.Contains(who, `"role":"implementer"`) || strings.Contains(who, `"role":"narrator"`) {
 		t.Errorf("agent list in the Epic: %d\n%s", code, who)
 	}
 
@@ -86,7 +86,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		t.Errorf("the retry changed the sessions:\n%s\nthen\n%s", sessions, after)
 	}
 	// The human's cockpit, from outside Rex, names the personal agent and
-	// reads its linked Epic; run from the orchestrator's pane it is refused.
+	// reads its linked Epic; run from the lead's pane it is refused.
 	// ME_UNATTENDED is cleared: the agent running the tests may carry it.
 	quiet := []string{"ME_UNATTENDED="}
 	out, code = w.adapterRunEnv(quiet, "epic", "list", "--personal", w.handleOf("me"))
@@ -104,7 +104,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		t.Errorf("the cockpit outside Rex: exit %d\n%s", code, out)
 	}
 	if out, code := w.adapterRunEnv(append(quiet, "REX_BLOCK="+res.Lead.Block), "epic", "list", "--personal", w.handleOf("me")); code != 6 || !strings.Contains(out, `"code":"guard_denied"`) {
-		t.Errorf("the cockpit from the orchestrator's pane: exit %d\n%s", code, out)
+		t.Errorf("the cockpit from the lead's pane: exit %d\n%s", code, out)
 	}
 }
 
@@ -130,7 +130,7 @@ func TestPersonalAgentClosesAnEpic(t *testing.T) {
 	if err := envelopeData(line, &res); err != nil || res.Session == "" {
 		t.Fatalf("output %q: %v", out, err)
 	}
-	orch := w.handleOf("orchestrator")
+	orch := w.handleOf("lead")
 
 	w.typeInto(tb.first, "epic close "+res.Session)
 	w.until("the refused close to finish", 10*time.Second, func() bool { return exits() == 2 })
@@ -160,10 +160,10 @@ func TestPersonalAgentClosesAnEpic(t *testing.T) {
 	// A closed Epic is never revived: its agents' identities go, and so do
 	// their mailboxes.
 	if _, err := os.Stat(filepath.Join(w.home, "identities", orch+".json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the closed Epic's orchestrator kept its identity: %v", err)
+		t.Errorf("the closed Epic's lead kept its identity: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(w.root(), "agents", orch)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the closed Epic's orchestrator kept its mailbox: %v", err)
+		t.Errorf("the closed Epic's lead kept its mailbox: %v", err)
 	}
 	if links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "links", "*.json")); len(links) != 0 {
 		t.Errorf("links left: %v", links)
@@ -199,7 +199,7 @@ func TestExternalOperatorOpensAndClosesAnEpic(t *testing.T) {
 		Lead      struct{ Block, Status string } `json:"lead"`
 		Narrator  struct{ Status string }        `json:"narrator"`
 	}
-	if err := envelopeData(out, &res); err != nil || !res.Linked || res.Hub != hub || res.Lead.Status != "adopted" || res.Narrator.Status != "adopted" {
+	if err := envelopeData(out, &res); err != nil || !res.Linked || res.Hub != hub || res.Lead.Status != "adopted" || res.Narrator.Status != "" {
 		t.Fatalf("open result %+v (%v)\n%s", res, err, w.dump())
 	}
 	if b, err := os.ReadFile(res.GrantPath); err != nil || !strings.Contains(string(b), "- relayed_by: agy (interactive agent)\n") {
@@ -235,11 +235,10 @@ func TestExternalOperatorOpensAndClosesAnEpic(t *testing.T) {
 }
 
 // The Operator outside Rex, with no personal agent live, runs an Epic
-// through its Hub's inbox: the lead's hand-back and the narrator's mail to
-// `personal` are kept there (routed_to hub), `hub inbox --wait` reads them
-// with no Rex call of its own, and `hub reply` and `hub send` keep the
-// Operator's words and mail them to the narrator, which takes them as the
-// gateway's adapter_operator_relay.
+// through its Hub's inbox: the lead's hand-back is kept there once,
+// `hub inbox --wait` reads it with no Rex call of its own, and `hub reply`
+// and `hub send` keep the Operator's words and relay them to the lead
+// itself, which takes them as the gateway's adapter_operator_relay.
 func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 	w := newWorld(t)
 	hub, err := filepath.EvalSymlinks(w.project("hub"))
@@ -253,7 +252,7 @@ func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 		Lead     struct{ Block, Status, Handle string } `json:"lead"`
 		Narrator struct{ Block, Status, Handle string } `json:"narrator"`
 	}
-	if code != 0 || envelopeData(out, &res) != nil || res.Lead.Status != "adopted" || res.Narrator.Status != "adopted" {
+	if code != 0 || envelopeData(out, &res) != nil || res.Lead.Status != "adopted" || res.Narrator.Status != "" {
 		t.Fatalf("epic open: exit %d\n%s\n%s", code, out, w.dump())
 	}
 	type page struct {
@@ -286,37 +285,37 @@ func TestExternalOperatorRunsAnEpicThroughTheHubInbox(t *testing.T) {
 	if p := <-waited; len(p.Items) != 1 || p.Items[0].Kind != "handback" || p.Items[0].Epic != res.Session {
 		t.Fatalf("hub inbox --wait: %+v", p)
 	}
-	if out, code := w.adapterIn(res.Narrator.Block, "mail", "send", "--to", "personal", "--kind", "question", "--subject", "hand-back ready", "--body", "PR #5: merge it?", "--json"); code != 0 || !strings.Contains(out, `"routed_to":"hub"`) {
-		t.Fatalf("the narrator's mail with no personal agent live: exit %d\n%s", code, out)
+	// The same report again is not kept twice.
+	if out, code := w.adapterIn(res.Lead.Block, "epic", "handback", "## Review queue\nPR #5 waits on the user"); code != 0 {
+		t.Fatalf("the same hand-back again: exit %d\n%s", code, out)
 	}
-	p := inbox("--since", "1")
-	if len(p.Items) != 1 || p.Items[0].Kind != "narrator" || p.Items[0].Body != "PR #5: merge it?" || p.NextSince != 2 {
-		t.Fatalf("the narrator's entry: %+v", p)
+	if p := inbox("--since", "1"); len(p.Items) != 0 {
+		t.Fatalf("a hand-back kept twice: %+v", p)
 	}
-	if out, code := w.adapterRunEnv(desktop, "hub", "reply", "2", "--body", "yes, merge it", "--hub", hub, "--op-id", "e2e-reply-1"); code != 0 || !strings.Contains(out, `"control":"hub:3"`) {
+	reply := []string{"hub", "reply", "1", "--body", "yes, merge it", "--hub", hub, "--op-id", "e2e-reply-1"}
+	if out, code := w.adapterRunEnv(desktop, reply...); code != 0 || !strings.Contains(out, `"control":"hub:2"`) || !strings.Contains(out, `"lead":"`+res.Lead.Handle+`"`) {
 		t.Fatalf("hub reply: exit %d\n%s", code, out)
 	}
-	if out, code := w.adapterRunEnv(desktop, "hub", "send", res.Session, "--body", "also update the changelog", "--hub", hub); code != 0 || !strings.Contains(out, `"control":"hub:4"`) {
+	if out, code := w.adapterRunEnv(desktop, reply...); code != 0 || !strings.Contains(out, `"replayed":true`) {
+		t.Fatalf("hub reply replayed under its op id: exit %d\n%s", code, out)
+	}
+	if out, code := w.adapterRunEnv(desktop, "hub", "send", res.Session, "--body", "also update the changelog", "--hub", hub); code != 0 || !strings.Contains(out, `"control":"hub:3"`) {
 		t.Fatalf("hub send: exit %d\n%s", code, out)
 	}
-	p = inbox("--since", "2", "--kind", "operator")
-	if len(p.Items) != 2 || p.Items[0].InReplyTo != 2 || p.Items[1].InReplyTo != 0 || p.Items[1].Body != "also update the changelog" {
+	p := inbox("--since", "1", "--kind", "operator")
+	if len(p.Items) != 2 || p.Items[0].InReplyTo != 1 || p.Items[1].InReplyTo != 0 || p.Items[1].Body != "also update the changelog" {
 		t.Fatalf("the Operator's entries: %+v", p)
 	}
-	// The narrator takes both: its drain reads them (the gateway kept them).
-	drained, code := w.adapterIn(res.Narrator.Block, "mail", "drain", "--include-body", "--json")
-	if code != 0 || !strings.Contains(drained, "operator hub:3: yes, merge it") || !strings.Contains(drained, "operator hub:4: also update the changelog") {
-		t.Fatalf("the narrator's drain: exit %d\n%s", code, drained)
-	}
-	// It relays the user's words to the lead under the entry's control id.
-	if out, code := w.adapterIn(res.Narrator.Block, "mail", "send", "--to", res.Lead.Handle, "--control", "hub:3", "--subject", "the user: merge PR #5", "--body", "yes, merge it"); code != 0 {
-		t.Fatalf("the narrator's relay to the lead: exit %d\n%s", code, out)
+	// The lead takes both, once each: its drain reads them (the gateway kept them).
+	drained, code := w.adapterIn(res.Lead.Block, "mail", "drain", "--include-body", "--json")
+	if code != 0 || strings.Count(drained, "operator hub:2: yes, merge it") != 1 || !strings.Contains(drained, "operator hub:3: also update the changelog") {
+		t.Fatalf("the lead's drain: exit %d\n%s", code, drained)
 	}
 	if out, code := w.adapterRunEnv(desktop, "epic", "close", res.Session, "--asked", "close it", "--hub", hub, "--force"); code != 0 || !strings.Contains(out, `"lifecycle_state":"closed"`) {
 		t.Fatalf("epic close: exit %d\n%s", code, out)
 	}
 	// Closed: the inbox stays readable for the Epic, and nothing more is relayed to it.
-	if p := inbox("--epic", res.Session); len(p.Items) != 4 {
+	if p := inbox("--epic", res.Session); len(p.Items) != 3 {
 		t.Errorf("the closed Epic's entries: %+v", p)
 	}
 	if out, code := w.adapterRunEnv(desktop, "hub", "send", res.Session, "--body", "too late", "--hub", hub); code == 0 {
