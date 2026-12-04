@@ -94,8 +94,8 @@ func TestJoinClaimsTheSessionAndRefusesASecondCrew(t *testing.T) {
 // it was.
 func TestASummonedPeerGetsATabOfItsOwn(t *testing.T) {
 	w := newWorld(t)
-	tb := w.newTab("lead", "")
-	w.ready("lead")
+	tb := w.newTab("caller", "")
+	w.ready("caller")
 	labels := func() []string {
 		var s struct {
 			Windows []struct {
@@ -113,11 +113,11 @@ func TestASummonedPeerGetsATabOfItsOwn(t *testing.T) {
 	}
 	before, tabs := w.tabLabel(tb, tb.first), len(labels())
 	w.typeInto(tb.first, "agent summon implementer --subject fix --body do-it --kind todo --asked go --harness claude --cwd "+w.project("app"))
-	w.until("the summon to finish", 40*time.Second, func() bool { return strings.Contains(w.joined("lead"), "exit=") })
-	if out := w.joined("lead"); !strings.Contains(out, "exit=0") {
+	w.until("the summon to finish", 40*time.Second, func() bool { return strings.Contains(w.joined("caller"), "exit=") })
+	if out := w.joined("caller"); !strings.Contains(out, "exit=0") {
 		t.Fatalf("summon:\n%s\n%s", out, w.dump())
 	}
-	want := "implementer(" + w.handleOf("orchestrator") + ") | fix" // a launched claude is a scripted agent of that name
+	want := "implementer(" + w.handleOf("lead") + ") | fix" // a launched claude is a scripted agent of that name
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		got := labels()
 		if len(got) == tabs+1 && slices.Contains(got, want) {
