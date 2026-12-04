@@ -49,8 +49,11 @@ const gitSlotFor = 30 * time.Second
 type GitSlot struct{ Bin string }
 
 // SlotError is a git-slot refusal or failure: its error code and message.
+// Allocated is the slot git-slot made the branch in before a later step
+// failed (a post-assign hook: hook_failed), when its envelope proves it.
 type SlotError struct {
 	Code, Message, Hint string
+	Allocated           *Slot
 }
 
 func (e *SlotError) Error() string {
@@ -91,7 +94,11 @@ func (g GitSlot) Assign(ctx context.Context, repo, branch, from string) (Slot, e
 		return Slot{}, fmt.Errorf("git-slot assign %s: %w: %s", branch, runErr, strings.TrimSpace(errOut.String()))
 	}
 	if !env.OK {
-		return Slot{}, &SlotError{Code: env.Error.Code, Message: env.Error.Message, Hint: env.Error.Hint}
+		se := &SlotError{Code: env.Error.Code, Message: env.Error.Message, Hint: env.Error.Hint}
+		if env.Error.Code == "hook_failed" && env.Data.CreatedBranch && env.Data.Branch == branch && env.Data.Path != "" {
+			se.Allocated = &Slot{Path: env.Data.Path, Branch: branch, CreatedBranch: true}
+		}
+		return Slot{}, se
 	}
 	if env.Data.Path == "" {
 		return Slot{}, fmt.Errorf("git-slot assign %s named no path", branch)
@@ -153,6 +160,14 @@ func (e Env) openWorktree(ctx context.Context, name, crewName, dir, opID string)
 	if err != nil {
 		var se *SlotError
 		if errors.As(err, &se) {
+			// git-slot made this op's branch and then failed after it: the
+			// slot is this op's, so a retry once the cause is fixed takes it.
+			if a := se.Allocated; a != nil && claimed && a.Branch == claim.Branch {
+				claim.Owned, claim.Path = true, a.Path
+				if err := e.Store.PutEpicSlotClaim(claim); err != nil {
+					return nil, "", fmt.Errorf("record the Epic's worktree %s: %w", a.Path, err)
+				}
+			}
 			return nil, "", refusal(fault.FailedPrecondition, "worktree_"+se.Code, "the Epic's worktree: %v", se)
 		}
 		return nil, "", fmt.Errorf("the Epic's worktree: %w", err)
