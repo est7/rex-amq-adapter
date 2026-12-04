@@ -50,7 +50,9 @@ type GitSlot struct{ Bin string }
 
 // SlotError is a git-slot refusal or failure: its error code and message.
 // Allocated is the slot git-slot made the branch in before a later step
-// failed (a post-assign hook: hook_failed), when its envelope proves it.
+// failed (a post-assign hook, hook_failed; a submodule it could not check
+// out, submodules_incomplete), when its envelope proves it: changed, and
+// data naming the branch, its path, and created_branch.
 type SlotError struct {
 	Code, Message, Hint string
 	Allocated           *Slot
@@ -75,8 +77,9 @@ func (g GitSlot) Assign(ctx context.Context, repo, branch, from string) (Slot, e
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	runErr := cmd.Run()
 	var env struct {
-		OK   bool `json:"ok"`
-		Data struct {
+		OK      bool `json:"ok"`
+		Changed bool `json:"changed"`
+		Data    struct {
 			Path          string `json:"path"`
 			Branch        string `json:"branch"`
 			CreatedBranch bool   `json:"created_branch"`
@@ -95,7 +98,7 @@ func (g GitSlot) Assign(ctx context.Context, repo, branch, from string) (Slot, e
 	}
 	if !env.OK {
 		se := &SlotError{Code: env.Error.Code, Message: env.Error.Message, Hint: env.Error.Hint}
-		if env.Error.Code == "hook_failed" && env.Data.CreatedBranch && env.Data.Branch == branch && env.Data.Path != "" {
+		if env.Changed && env.Data.CreatedBranch && env.Data.Branch == branch && env.Data.Path != "" {
 			se.Allocated = &Slot{Path: env.Data.Path, Branch: branch, CreatedBranch: true}
 		}
 		return Slot{}, se

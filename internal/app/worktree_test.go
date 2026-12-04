@@ -410,3 +410,33 @@ func TestGitSlotNamesTheSlotAFailedHookLeft(t *testing.T) {
 		t.Fatalf("the same branch once the hook passes: %+v %v", again, err)
 	}
 }
+
+// Any git-slot failure whose envelope says it changed something and names
+// the branch it made, with its path, gives the slot (submodules_incomplete
+// as well as hook_failed); one that changed nothing, or names another
+// branch, gives none.
+func TestGitSlotKeepsAnAllocationFromAnyChangedFailure(t *testing.T) {
+	dir := t.TempDir()
+	stub := func(envelope string) GitSlot {
+		bin := filepath.Join(dir, "git-slot")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat <<'JSON'\n"+envelope+"\nJSON\nexit 7\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return GitSlot{Bin: bin}
+	}
+	for _, c := range []struct {
+		name, envelope string
+		allocated      bool
+	}{
+		{"submodules_incomplete", `{"ok":false,"v":1,"error":{"code":"submodules_incomplete","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":true}}`, true},
+		{"changed nothing", `{"ok":false,"v":1,"error":{"code":"submodules_incomplete","message":"m"},"changed":false,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":true}}`, false},
+		{"another branch", `{"ok":false,"v":1,"error":{"code":"hook_failed","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/y-01","created_branch":true}}`, false},
+		{"a branch it did not make", `{"ok":false,"v":1,"error":{"code":"hook_failed","message":"m"},"changed":true,"exit":7,"data":{"path":"/s/slot-02","branch":"epic/x-01","created_branch":false}}`, false},
+	} {
+		_, err := stub(c.envelope).Assign(context.Background(), dir, "epic/x-01", "HEAD")
+		var se *SlotError
+		if !errors.As(err, &se) || (se.Allocated != nil) != c.allocated || c.allocated && (se.Allocated.Path != "/s/slot-02" || se.Allocated.Branch != "epic/x-01") {
+			t.Errorf("%s: %#v %v", c.name, se, err)
+		}
+	}
+}
