@@ -139,11 +139,13 @@ func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
 }
 
 // closedEpicSlots are the acquisitions of the closed Epic session, under
-// LockEpicLifecycle. One is the Epic's when it recorded the session; when
-// its open died before recording it, when the handle it reserved for the
-// lead was first adopted in the session with that launch (launchReceipt),
-// or when the session's policy was stamped with its open's op id (openedIn).
-// Such a one is stamped with the session.
+// LockEpicLifecycle. One is the Epic's when it recorded the session (the
+// open writes it as soon as Rex answers, before the session's policy), or,
+// when its open died before that, when the handle it reserved for the lead
+// was first adopted in the session with that launch (launchReceipt); such
+// a one is stamped with the session. Nothing else ties a slot to a
+// session: a policy's or op record's open op id may be written by a replay
+// or a close that bound the op by its label.
 func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotAcquisition, error) {
 	lctx, cancel := context.WithTimeout(ctx, releaseFor)
 	defer cancel()
@@ -158,7 +160,7 @@ func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotA
 	}
 	var mine []store.SlotAcquisition
 	for _, a := range all {
-		if a.SessionID == "" && e.openedIn(a, session) {
+		if a.SessionID == "" && e.launchedIn(a, session) {
 			a.SessionID = session
 			if err := e.Store.PutSlotAcquisition(a); err != nil {
 				fmt.Fprintf(Diagnostics, "record %s's session %s: %v\n", a.ID, session, err)
@@ -171,21 +173,11 @@ func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotA
 	return mine, nil
 }
 
-// openedIn reports whether acquisition a, which recorded no session, is
-// the one of the open that created session, on evidence that open wrote
-// itself: its lead's launch was adopted there, or session's policy was
-// stamped with a's op id (newEpicSession) from the same server. An open op
-// record bound to session is not such evidence: a close binds a creating
-// one by its label (creatingOpenForClose).
-func (e Env) openedIn(a store.SlotAcquisition, session string) bool {
-	if in, ok, err := e.launchReceipt(store.EpicOpRecord{LeadHandle: a.LeadHandle, LeadLaunch: a.LeadLaunch}); err == nil && ok && in.SessionID == session {
-		return true
-	}
-	if a.OpID == "" {
-		return false
-	}
-	p, ok, err := e.Store.SessionPolicy(session)
-	return err == nil && ok && p.OpenOpID == a.OpID && (p.Server == "" || a.Server == "" || p.Server == a.Server)
+// launchedIn reports whether the lead of acquisition a's open was first
+// adopted in session with that open's launch.
+func (e Env) launchedIn(a store.SlotAcquisition, session string) bool {
+	in, ok, err := e.launchReceipt(store.EpicOpRecord{LeadHandle: a.LeadHandle, LeadLaunch: a.LeadLaunch})
+	return err == nil && ok && in.SessionID == session
 }
 
 // settleRelease parks a's slot under its lease with no lock held, then

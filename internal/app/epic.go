@@ -574,7 +574,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("record --op-id %q before creating the Epic's session: %w", r.OpID, err))
 		}
 	}
-	session, blocks, policyErr, crewErr, notaryErr, err := e.newEpicSession(ctx, name, panes, crewName, o, grant, r.OpID)
+	session, blocks, policyErr, crewErr, notaryErr, err := e.newEpicSession(ctx, name, panes, crewName, o, grant, r.OpID, acq)
 	if err != nil {
 		// Rex was not asked: the names are free again. After an ambiguous
 		// reply (it may have started the panes) they stay reserved until
@@ -593,12 +593,6 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			err = abandon(err)
 		}
 		return EpicResult{OpID: r.OpID}, err
-	}
-	if acq != nil {
-		acq.SessionID, acq.UpdatedAt = session, e.Now().UTC()
-		if err := e.Store.PutSlotAcquisition(*acq); err != nil {
-			fmt.Fprintf(Diagnostics, "record the session %s in the Epic's worktree %s: %v\n", session, acq.Path, err)
-		}
 	}
 	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0], harness: kind}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Worktree: wt, NoWorktree: plan.none}
@@ -662,7 +656,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 // recorded. The lifecycle lock is taken only for the records, after Rex
 // created the session. policyErr, crewErr, and notaryErr are what could not
 // be recorded; the session stands.
-func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, crewName string, by opener, grant epicGrant, openOpID string) (session string, blocks []string, policyErr, crewErr, notaryErr, err error) {
+func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, crewName string, by opener, grant epicGrant, openOpID string, acq *store.SlotAcquisition) (session string, blocks []string, policyErr, crewErr, notaryErr, err error) {
 	unlockOpening, err := e.Store.LockEpicOpening(ctx)
 	if err != nil {
 		return "", nil, nil, nil, nil, fmt.Errorf("%w: %v", errEpicNotAsked, err)
@@ -671,6 +665,15 @@ func (e Env) newEpicSession(ctx context.Context, name string, panes []rex.Pane, 
 	session, _, blocks, err = e.Rex.NewSession(ctx, name, panes)
 	if err != nil {
 		return session, blocks, nil, nil, nil, err
+	}
+	if acq != nil {
+		// The Epic's worktree names the session first, before anything else
+		// does: the close takes a slot by its own record (or its lead's
+		// launch), never by a record a replay could write as well.
+		acq.SessionID, acq.UpdatedAt = session, e.Now().UTC()
+		if err := e.Store.PutSlotAcquisition(*acq); err != nil {
+			fmt.Fprintf(Diagnostics, "record the session %s in the Epic's worktree %s: %v\n", session, acq.Path, err)
+		}
 	}
 	// The session runs now: its records are written even when the caller's
 	// context ends meanwhile, within a bound, since its agents' adoptions

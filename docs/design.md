@@ -2529,10 +2529,12 @@ task (its pane label) signals nothing. The personal agent reads
    `epic-lifecycle.lock` (`closedEpicSlots`) it finds every acquisition
    whose `session_id` is the Epic's, or, when its open died before recording
    it, whose lead handle and launch the Epic's lead was first adopted with
-   (`launchReceipt`, read before the roster's identities go), or whose open
-   op id the Epic's policy was stamped with, from the same server (an op
-   record bound to the session is no evidence: a close binds a creating op
-   by its label); such a one is stamped with the session. A held,
+   (`launchReceipt`, read before the roster's identities go); such a one is
+   stamped with the session. The open writes the session on its
+   acquisition as soon as Rex answers, before the session's policy; no
+   policy's or op record's open op id ties a slot to a session, since a
+   replay, or a close that bound a creating op by its label, writes those
+   too. A held,
    kept, or uncertain one with a lease is parked under that lease with no
    lock held, so a slot given to a successor since is refused (`ended`) and
    never parked; the answer is recorded under the lock again

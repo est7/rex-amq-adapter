@@ -219,11 +219,12 @@ func TestALateParkAnswerNeverUndoesARelease(t *testing.T) {
 	}
 }
 
-// An open that died after Rex created its session and its policy was
-// stamped with the open's op id, before the slot's record or the lead's
-// adoption named the session: the close finds the slot by that op id.
-func TestACloseFindsTheSlotByItsOpenOpID(t *testing.T) {
-	e, stub, session, _ := openedWithSlot(t)
+// A session's policy stamped with the open's op id proves nothing of a
+// slot with no session: a replay stamps it too, on a binding a close made
+// by the Epic's label. With no adopted lead, the close leaves the slot
+// attached and listed, never parked.
+func TestACloseNeverTakesASlotByItsPolicyAlone(t *testing.T) {
+	e, stub, session, held := openedWithSlot(t)
 	records, _ := filepath.Glob(filepath.Join(e.Paths.Extensions(), "epic-slots", "*.json"))
 	if len(records) != 1 {
 		t.Fatalf("the slot's records: %q", records)
@@ -238,8 +239,58 @@ func TestACloseFindsTheSlotByItsOpenOpID(t *testing.T) {
 	if err := os.WriteFile(records[0], b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 {
-		t.Fatalf("the close: %v %v; attached %+v", slot, err, stub.attached())
+	if b, err := os.ReadFile(filepath.Join(e.Paths.SessionDir(session), "policy.json")); err != nil || !strings.Contains(string(b), `"open_op_id":"op-open"`) {
+		t.Fatalf("the policy: %s %v", b, err)
+	}
+	if _, _, err := closeOf(t, e, session, ""); err != nil {
+		t.Fatalf("the close: %v", err)
+	}
+	if len(parksOf(stub)) != 0 || len(stub.attached()) != 1 || stub.attached()[0].Lease != held.Lease {
+		t.Fatalf("git-slot was asked %q; attached %+v", parksOf(stub), stub.attached())
+	}
+	if listed := listedSlots(t, e); len(listed) != 1 {
+		t.Fatalf("listed %+v", listed)
+	}
+}
+
+// The open names the session on its slot's record as soon as Rex answers,
+// before the session's policy or any other record: an open killed after
+// that leaves the slot its Epic's for the close.
+func TestAnOpenNamesItsSessionOnItsSlotFirst(t *testing.T) {
+	e, term, loc, goal, _ := worktreeWorld(t)
+	var unlock func()
+	held := make(chan error, 1)
+	term.sessionStarted = func(string, []string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		unlock, err = e.Store.LockLifecycle(ctx)
+		held <- err
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-first"}, 30*time.Second)
+		done <- err
+	}()
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	named := false
+	for deadline := time.Now().Add(3 * time.Second); !named && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		records, _ := filepath.Glob(filepath.Join(e.Paths.Extensions(), "epic-slots", "*.json"))
+		for _, r := range records {
+			if b, err := os.ReadFile(r); err == nil && strings.Contains(string(b), `"session_id":"session:epic-1"`) {
+				named = true
+			}
+		}
+	}
+	_, policyErr := os.Stat(filepath.Join(e.Paths.SessionDir("session:epic-1"), "policy.json"))
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("the open: %v", err)
+	}
+	if !named || !os.IsNotExist(policyErr) {
+		t.Fatalf("the slot named the session before its policy: %v (policy %v)", named, policyErr)
 	}
 }
 
