@@ -1730,10 +1730,13 @@ queued window notes, and activity recency, so the handle can be named afresh
 and its next agent hears nothing of the last. The identity goes last, and only
 once the rest is gone: a forget that fails part-way keeps it, and the next pass
 resumes. The roster's forget is the same one. It runs under the handle's
-ledger lock, and a window note for another agent, an injector's outcome, and
-an announcement are written under that lock only while the handle still
-holds the lease they were read with, so one composed before its occupant was
-forgotten is never left for the handle's next holder. A server that
+ledger lock, and every write of an occupant's state (window notes, inject
+history, announcements, titles and task note, turn and turn-error marks,
+activity, the sent cursor it seeds) is made under that lock only while the
+handle still holds the lease it was read with, acquired at the same time
+(`writeOccupied`), so a write composed before its occupant was forgotten is
+never left for the handle's next holder, even when the same process takes
+the handle again. A server that
 cannot be reached leaves its leases alone, since absence cannot be proven. The
 departed identity itself is the reservation: while it exists its handle is
 taken for new names, and its sessions get the handle back on resume. Past 7 days a
