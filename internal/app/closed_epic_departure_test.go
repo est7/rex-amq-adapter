@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -78,5 +81,82 @@ func TestALifecycleReadFailureIsNotClosure(t *testing.T) {
 	}
 	if rows, rings := attentionRows(t, e, hub); len(rows) != 1 || rows[0].Subject != attentionLeadLeft || rings != 1 {
 		t.Fatalf("an open Epic's lead departure: rows %+v, rings %d; want one lead_departed and one ring", rows, rings)
+	}
+}
+
+// soleLeadLeftUnsettled is leadLeftUnsettled with no other member live, so
+// the finisher mails nobody and its clock reads are its own.
+func soleLeadLeftUnsettled(t *testing.T, e Env) agent {
+	t.Helper()
+	for _, h := range []core.Handle{"codex-02", "codex-03"} {
+		if err := unplant(e.Store, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leadLeftUnsettled(t, e)
+	return recordOf(t, e, "codex-01")
+}
+
+// A force-close that commits while the lead's departure is being finished,
+// before it decides whether to tell the Hub, leaves the Hub untold.
+func TestACloseBeforeTheLeadDepartureIsKeptTellsTheHubNothing(t *testing.T) {
+	ctx := context.Background()
+	e, key, hub := attentionWorld(t)
+	departed := soleLeadLeftUnsettled(t, e)
+	finisher := e
+	closed := false
+	finisher.Now = func() time.Time {
+		if !closed {
+			closed = true
+			res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: key.SessionID, Force: true, Asked: "close the test Epic"})
+			if err != nil || !res.Changed || res.LifecycleState != store.EpicClosed {
+				t.Fatalf("setup: close: %+v %v", res, err)
+			}
+		}
+		return e.Now()
+	}
+	if err := finisher.finishDeparture(ctx, departed); err != nil {
+		t.Fatal(err)
+	}
+	if rows, rings := attentionRows(t, e, hub); len(rows) != 0 || rings != 0 {
+		t.Fatalf("a lead_departed was kept after the close committed: rows %d, rings %d", len(rows), rings)
+	}
+}
+
+// A close cannot commit between the finisher's check that the Epic is open
+// and the lead_departed it keeps: the close waits for the entry, which then
+// stays as history from before the close.
+func TestACloseCannotCommitBetweenTheOpenCheckAndTheLeadDeparted(t *testing.T) {
+	ctx := context.Background()
+	e, key, hub := attentionWorld(t)
+	departed := soleLeadLeftUnsettled(t, e)
+	finisher := e
+	calls := 0
+	var inWindow error = errors.New("no close was tried")
+	finisher.Now = func() time.Time {
+		// The first read dates the entry; the second is taken for the entry
+		// itself, after the open check.
+		if calls++; calls == 2 {
+			short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			defer cancel()
+			_, inWindow = e.CloseEpicFor(short, Operator{}, CloseRequest{Session: key.SessionID, Force: true, Asked: "close the test Epic"})
+		}
+		return e.Now()
+	}
+	if err := finisher.finishDeparture(ctx, departed); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := attentionRows(t, e, hub)
+	if inWindow == nil && len(rows) != 0 {
+		t.Fatalf("a close committed between the open check and the entry, and the entry was kept: rows %+v", rows)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("an open Epic's lead departure: rows %+v, want one lead_departed", rows)
+	}
+	if res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: key.SessionID, Force: true, Asked: "close the test Epic"}); err != nil || res.LifecycleState != store.EpicClosed {
+		t.Fatalf("the close after the entry: %+v %v", res, err)
+	}
+	if rows, _ := attentionRows(t, e, hub); len(rows) != 1 {
+		t.Fatalf("the entry from before the close did not stay as history: rows %+v", rows)
 	}
 }

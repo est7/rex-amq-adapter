@@ -882,8 +882,11 @@ gateway.
   (`wakeForDeparture`; `finishDeparture` rings after it releases the
   handle's lock). A lead departure settled after its Epic's lifecycle was
   closed (a force-close while it was still unfinished) keeps nothing: a
-  closed Epic is not revived. An unreadable lifecycle is not a closed one;
-  the departure stays unfinished and is tried again.
+  closed Epic is not revived. The check and the entry are made under the
+  lifecycle lock, which a close holds while it records the Epic closed, so
+  an entry kept before the close stays history and none is kept after. An
+  unreadable lifecycle is not a closed one; the departure stays unfinished
+  and is tried again.
 - A hook-less departure (a crash, and possibly a closed pane) has nothing to
   react to, so a session with a live lead has a watcher: a detached
   `__internal watch <server> <session>` (`watcher.go`) whose every look
