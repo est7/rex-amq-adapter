@@ -345,7 +345,7 @@ func (e Env) leaveSession(ctx context.Context, rec agent) {
 	note := core.LeftNotice(peerOf(rec))
 	for _, r := range recs {
 		if r.Live() && r.Handle != rec.Handle && r.Server == rec.Server && together(r, rec) && core.RoleCaps(r.Role).Announced {
-			if err := e.noteWindow(ctx, r.Handle, note); err != nil {
+			if err := e.noteWindow(ctx, r, note); err != nil {
 				fmt.Fprintf(Diagnostics, "tell %s that %s left: %v\n", r.Handle, rec.Handle, err)
 			}
 		}
@@ -455,6 +455,19 @@ func (e Env) forgetIfOver(ctx context.Context, h core.Handle) error {
 	if p := now.departure(); p != nil && p.Unfinished {
 		return nil
 	}
+	return e.forgetIdentity(ctx, h)
+}
+
+// forgetIdentity forgets h (Store.ForgetIdentity) under its ledger lock,
+// which the writers of its window notes and titles hold: one that read h
+// live either wrote before the forget, which removes what it wrote, or
+// finds h gone (noteWindow). The caller holds the lifecycle lock.
+func (e Env) forgetIdentity(ctx context.Context, h core.Handle) error {
+	unlock, err := e.Store.LockLedger(ctx, h)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return e.Store.ForgetIdentity(h)
 }
 

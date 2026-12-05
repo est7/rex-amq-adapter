@@ -35,7 +35,7 @@ func TestHookReplyBudget(t *testing.T) {
 	// add to the start notice.
 	queue := func() {
 		for _, p := range joined {
-			e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, core.JoinedNotice(p))
+			e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, []agent{lead}, core.JoinedNotice(p))
 		}
 	}
 	queue()
@@ -128,7 +128,7 @@ func TestHookReplyBoundsQueuedNotes(t *testing.T) {
 	parts := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, 0)
 	for i := 0; i < 200; i++ {
 		p := core.Peer{Handle: core.Handle("codex-" + strings.Repeat("9", 1+i%5) + string(rune('a'+i%26))), Kind: core.Codex, Role: "implementer"}
-		e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, core.JoinedNotice(p))
+		e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, []agent{lead}, core.JoinedNotice(p))
 	}
 	mail := core.HookNotice(core.Announcement{Unread: 1, Fresh: 1, Speak: true}, lead.Handle, e.SelfBin, core.PromptSubmitted)
 	r, err := e.withWindowNotes(lead.Handle, true, &parts, mail, core.ContextCap)

@@ -1726,7 +1726,11 @@ ledger, sent cursor, inject log, titles, task note, turn and turn-error mark,
 queued window notes, and activity recency, so the handle can be named afresh
 and its next agent hears nothing of the last. The identity goes last, and only
 once the rest is gone: a forget that fails part-way keeps it, and the next pass
-resumes. The roster's forget is the same one. A server that
+resumes. The roster's forget is the same one. It runs under the handle's
+ledger lock, and a window note for another agent is written under that lock
+only while its recipient still holds the lease it was read with, so a note
+composed before its recipient was forgotten is never left for the handle's
+next holder. A server that
 cannot be reached leaves its leases alone, since absence cannot be proven. The
 departed identity itself is the reservation: while it exists its handle is
 taken for new names, and its sessions get the handle back on resume. Past 7 days a
