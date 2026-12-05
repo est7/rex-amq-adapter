@@ -33,7 +33,7 @@ func claudeScreen(t *testing.T, box string) string {
 	if box != "" {
 		name = "claude-draft.ansi"
 	}
-	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "detect", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}

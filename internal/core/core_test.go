@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/screen"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 func set(hs ...Handle) map[Handle]bool {
@@ -81,18 +81,18 @@ func TestDecideWrite(t *testing.T) {
 		write bool
 		code  string
 	}{
-		{AtPrompt{Box: screen.BoxEmpty, RawState: StateIdle}, true, ""},
-		{AtPrompt{Box: screen.BoxEmpty, RawState: StateDone}, true, ""},
-		{AtPrompt{Box: screen.BoxEmpty, RawState: StateError}, true, ""},
-		{Unknown{Why: "no_signal", Box: screen.BoxEmpty}, true, ""},
+		{AtPrompt{Box: detect.BoxEmpty, RawState: StateIdle}, true, ""},
+		{AtPrompt{Box: detect.BoxEmpty, RawState: StateDone}, true, ""},
+		{AtPrompt{Box: detect.BoxEmpty, RawState: StateError}, true, ""},
+		{Unknown{Why: "no_signal", Box: detect.BoxEmpty}, true, ""},
 		{InTurn{Backed: true}, false, CodeAgentWorking},
 		{InTurn{Backed: false}, false, CodeWorkingUnconfirmed},
-		{Unknown{Why: "stale_quiet", Box: screen.BoxEmpty}, false, "agent_state_unknown"},
+		{Unknown{Why: "stale_quiet", Box: detect.BoxEmpty}, false, "agent_state_unknown"},
 		{AwaitingUser{Kind: "question"}, false, "agent_blocked"},
 		{AwaitingUser{}, false, "agent_blocked"}, // Codex approval: no kind
-		{Unknown{Why: "unknown_state:paused", Unrecognized: "paused", Box: screen.BoxEmpty}, false, "agent_state_unknown"},
-		{AtPrompt{Box: screen.BoxDraft}, false, "draft_in_box"},
-		{AtPrompt{Box: screen.BoxMissing}, false, "box_not_found"},
+		{Unknown{Why: "unknown_state:paused", Unrecognized: "paused", Box: detect.BoxEmpty}, false, "agent_state_unknown"},
+		{AtPrompt{Box: detect.BoxDraft}, false, "draft_in_box"},
+		{AtPrompt{Box: detect.BoxMissing}, false, "box_not_found"},
 		{AwaitingUser{Kind: "trust_screen", TrustPhrase: "Trust this folder?"}, false, "trust_screen"},
 	}
 	for _, c := range cases {
@@ -116,17 +116,17 @@ func TestDecideConfirm(t *testing.T) {
 	}{
 		{"OSC rising edge", Confirmation{PreOSCReports: true, PreOSCWorking: false, PostOSCWorking: true}, Accepted, "", NoCleanup},
 		{"turn ledger seq edge", Confirmation{PreTurnSeq: 1, PostTurnSeq: 2, PreOSCReports: true, PreOSCWorking: true}, Accepted, "", NoCleanup},
-		{"competing turn seq edge with our doorbell still in box is never Accepted", Confirmation{PreTurnSeq: 1, PostTurnSeq: 2, PreOSCReports: true, PreOSCWorking: true, Box: screen.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
-		{"frozen OSC working level is never Accepted", Confirmation{PreTurnSeq: 1, PostTurnSeq: 1, PreOSCReports: true, PreOSCWorking: true, PostOSCWorking: true, Box: screen.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
+		{"competing turn seq edge with our doorbell still in box is never Accepted", Confirmation{PreTurnSeq: 1, PostTurnSeq: 2, PreOSCReports: true, PreOSCWorking: true, Box: detect.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
+		{"frozen OSC working level is never Accepted", Confirmation{PreTurnSeq: 1, PostTurnSeq: 1, PreOSCReports: true, PreOSCWorking: true, PostOSCWorking: true, Box: detect.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
 		{"frozen OSC working with empty box twice accepts via box_emptied", Confirmation{PreTurnSeq: 1, PostTurnSeq: 1, PreOSCReports: true, PreOSCWorking: true, PostOSCWorking: true, EmptiedTwice: true}, Accepted, "box_emptied", NoCleanup},
-		{"leftover doorbell erased", Confirmation{PreOSCReports: true, Box: screen.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
-		{"user draft left untouched", Confirmation{PreOSCReports: true, Box: screen.BoxDraft}, Deferred, CodeDraftInBox, NoCleanup},
-		{"OSC reporting empty without edge is unconfirmed", Confirmation{PreOSCReports: true, Box: screen.BoxEmpty}, Deferred, "unconfirmed", NoCleanup},
+		{"leftover doorbell erased", Confirmation{PreOSCReports: true, Box: detect.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
+		{"user draft left untouched", Confirmation{PreOSCReports: true, Box: detect.BoxDraft}, Deferred, CodeDraftInBox, NoCleanup},
+		{"OSC reporting empty without edge is unconfirmed", Confirmation{PreOSCReports: true, Box: detect.BoxEmpty}, Deferred, "unconfirmed", NoCleanup},
 		// Without status reports one empty poll may precede the harness drawing the paste.
-		{"statusless single empty poll is unconfirmed", Confirmation{PreOSCReports: false, Box: screen.BoxEmpty}, Deferred, "unconfirmed", NoCleanup},
-		{"statusless emptied twice accepts", Confirmation{PreOSCReports: false, Box: screen.BoxEmpty, EmptiedTwice: true}, Accepted, "box_emptied", NoCleanup},
-		{"OSC reporting idle with emptied twice does not accept", Confirmation{PreOSCReports: true, PreOSCWorking: false, Box: screen.BoxEmpty, EmptiedTwice: true}, Deferred, "unconfirmed", NoCleanup},
-		{"statusless leftover doorbell erased", Confirmation{PreOSCReports: false, Box: screen.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
+		{"statusless single empty poll is unconfirmed", Confirmation{PreOSCReports: false, Box: detect.BoxEmpty}, Deferred, "unconfirmed", NoCleanup},
+		{"statusless emptied twice accepts", Confirmation{PreOSCReports: false, Box: detect.BoxEmpty, EmptiedTwice: true}, Accepted, "box_emptied", NoCleanup},
+		{"OSC reporting idle with emptied twice does not accept", Confirmation{PreOSCReports: true, PreOSCWorking: false, Box: detect.BoxEmpty, EmptiedTwice: true}, Deferred, "unconfirmed", NoCleanup},
+		{"statusless leftover doorbell erased", Confirmation{PreOSCReports: false, Box: detect.BoxDraft, OursInBox: true}, Deferred, "not_submitted", ClearOurText},
 	}
 	for _, tc := range cases {
 		o, cl := DecideConfirm(tc.c)
@@ -622,5 +622,13 @@ func TestStartupHooksNeedReviewNamesTheFix(t *testing.T) {
 	got, _ = DecideStartup(StartupObservation{Activity: AwaitingUser{Kind: "trust_screen", TrustPhrase: "Trust this folder?"}})
 	if strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, `"Trust this folder?"`) {
 		t.Fatalf("folder trust note: %+v", got)
+	}
+}
+
+func TestKindOfReadsOnlyAHandleNameHandleMade(t *testing.T) {
+	for h, want := range map[Handle]Kind{"claude-02": Claude, "codex-13": Codex, "agy-80": Agy, "pi-01": Pi, "lead": "", "claude-x": "", "gemini-01": "", "claude-1": "", "claude-01-b": ""} {
+		if got := KindOf(h); got != want {
+			t.Errorf("KindOf(%q) = %q, want %q", h, got, want)
+		}
 	}
 }

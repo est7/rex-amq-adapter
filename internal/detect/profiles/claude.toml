@@ -1,0 +1,94 @@
+# Claude Code. Every rule here is evaluated by internal/detect; the order of
+# [[dialogs]] is their priority, the first match wins.
+
+[harness]
+kind = "claude"
+osc_apps = ["claude-code"]
+osc_working_is_turn = true
+max_quiet = "15m"
+
+# `❯` right under a border (plain, or titled with the session name), continued
+# until the bottom rule. Dim text is a placeholder or the queued-message hint.
+[prompt_box]
+id = "claude.box"
+recognizer = "ruled"
+glyph = "❯"
+titled_top = true
+ignore_dim = true
+below_guard = true
+
+[dialog_chrome]
+interactive_prefixes = ["❯", "›", "│", "╭", "╰", "☐", "⚠", "Esc"]
+option_regex = '^(❯ ?)?\d+\. '
+first_option_regex = '^(❯ ?)?1\. '
+footer = "Esc to cancel"
+
+# The permission dialog of an unattended session counts down and then blocks
+# the request itself, so nobody needs to answer it. The whole warning, clock
+# included, must open the bottom dialog's lead paragraph: a fragment is prose
+# an agent may write, quote, or run. It hides an empty box drawn under it.
+# It comes first: anchored on the bottom dialog's footer, it outranks a trust
+# phrase anywhere on screen, which may be transcript text above it.
+[[dialogs]]
+id = "claude.permission_countdown"
+kind = "permission_countdown"
+self_denying = true
+suppress_empty_box = true
+region = "footer_dialog"
+footer_dialog = { footer_reach = 20, options_reach = 12, lead_prefix = "⚠", lead_reach = 10 }
+match = { regex = '^⚠\x{FE0F}? ?Claude Code will automatically block this request in \d+:\d{2}, to avoid holding up an unattended session Do you want [^⚠│]*\?$' }
+
+# Trust screens save their answer for every later session in the folder, and
+# Enter picks the preselected "trust". A phrase over an empty box is only
+# transcript text (an agent quoting the dialog).
+[[dialogs]]
+id = "claude.trust_folder"
+kind = "trust"
+trust = "folder"
+region = "whole"
+unless_box = ["empty"]
+match = { any = [
+  { contains = "Quick safety check: Is this a project you created or one you trust" },
+  { contains = "Do you trust the files in this folder?" },
+  { contains = "Yes, I trust this folder" },
+] }
+
+[[dialogs]]
+id = "claude.trust_settings"
+kind = "trust"
+trust = "settings"
+region = "whole"
+unless_box = ["empty"]
+match = { contains = "Yes, I trust these settings" }
+
+# A project .mcp.json server waiting for approval; Enter would approve the
+# command it names. Two or more: "2 new MCP servers found in this project".
+[[dialogs]]
+id = "claude.trust_mcp"
+kind = "trust"
+trust = "mcp"
+region = "whole"
+unless_box = ["empty"]
+match = { any = [
+  { contains = "New MCP server found" },
+  { contains = "new MCP servers found in this project" },
+] }
+
+[[states]]
+name = "box_empty"
+[[states]]
+name = "box_draft"
+[[states]]
+name = "working"
+[[states]]
+name = "question"
+[[states]]
+name = "permission"
+[[states]]
+name = "permission_countdown"
+[[states]]
+name = "trust_folder"
+[[states]]
+name = "trust_settings"
+[[states]]
+name = "trust_mcp"

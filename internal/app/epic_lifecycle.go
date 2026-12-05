@@ -225,7 +225,7 @@ func fill[T comparable](dst *T, v T) {
 // not, waits as the first run did for its lead, and moves the lifecycle on.
 func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord, seed store.EpicLifecycle, grant epicGrant) (EpicResult, error) {
 	res := EpicResult{SessionID: op.SessionID, OpID: op.OpID, Replayed: true, Hub: o.hub.Dir(), NoHub: o.noHub(),
-		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock}}}
+		Lead: EpicLead{Role: epicLead(seed.Crew), EpicAgent: EpicAgent{Block: op.LeadBlock, harness: core.KindOf(op.LeadHandle)}}}
 	if op.WorktreeDir != "" {
 		res.Worktree = &EpicWorktree{Dir: op.WorktreeDir, Branch: op.WorktreeBranch}
 	}
@@ -650,7 +650,7 @@ func (e Env) ensureSessionCrew(ctx context.Context, session, crewName string, by
 func (e Env) awaitEpicAgents(ctx context.Context, res *EpicResult) []error {
 	var errs []error
 	a := &res.Lead.EpicAgent
-	s, err := e.AwaitStartup(ctx, a.Block)
+	s, err := e.AwaitStartup(ctx, a.Block, a.harness)
 	if err != nil {
 		return append(errs, fmt.Errorf("await %s: %w", a.Block, err))
 	}

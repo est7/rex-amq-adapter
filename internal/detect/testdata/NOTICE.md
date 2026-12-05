@@ -1,10 +1,11 @@
 # Fixture provenance
 
-`claude-*`, `codex-*`, `cursor-*`, `gemini-*`, `opencode-*` and `pi-*`
+`claude-*`, `codex-*`, `pi-*` and `negative-opencode-empty.ansi` (its
+`opencode-empty.ansi`, kept only as a layout no supported harness draws)
 screens without a `working` suffix are copied from herdr-projects
-(`tests/fixtures/prompt_box/`), and the detection logic in `../promptbox.go`
-and `../trust.go` is ported from its `src/prompt_box.rs` and
-`src/trust_screen.rs`:
+(`tests/fixtures/prompt_box/`), and the box recognizers and trust and
+countdown rules of `../evaluate.go` and `../profiles/` are ported from its
+`src/prompt_box.rs` and `src/trust_screen.rs`:
 
     MIT License
 
@@ -35,3 +36,9 @@ working, with a queued prompt, and with an unsent draft.
 `rex-*.ansi` were captured from Rex 0.0.1792158932 (`rex capture --format=vt`)
 with Claude Code 2.1.303 and Codex 0.163.0: an empty box showing the
 placeholder hint, an unsent draft, and Claude's AskUserQuestion dialog.
+
+`synthetic-*.ansi` are written by hand or edited from the captures above
+(`fixtures.toml` names each one's provenance and what was changed): dialogs
+copied as Claude Code, Codex and agy draw them, a transcript quoting a trust
+dialog above an empty box, OSC 8 hyperlinks inside agy's empty box as real agy
+captures carry them, and shell prompts.

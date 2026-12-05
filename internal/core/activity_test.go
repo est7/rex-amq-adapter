@@ -4,55 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/screen"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
-
-func TestHarnessProfilesDeclareExpectedInvariants(t *testing.T) {
-	for _, k := range []Kind{Claude, Codex, Agy, Pi} {
-		p := ProfileFor(k)
-		if p.Kind != k {
-			t.Errorf("ProfileFor(%q).Kind = %q", k, p.Kind)
-		}
-		if p.MaxQuiet <= 0 {
-			t.Errorf("ProfileFor(%q).MaxQuiet = %v, want > 0", k, p.MaxQuiet)
-		}
-		if len(p.TurnOpenHooks) == 0 || len(p.TurnCloseHooks) == 0 {
-			t.Errorf("ProfileFor(%q) missing hook mappings: open=%v close=%v", k, p.TurnOpenHooks, p.TurnCloseHooks)
-		}
-	}
-	if ProfileFor(Agy).OSCWorkingIsTurn {
-		t.Error("Agy.OSCWorkingIsTurn must be false (antigravity-cli#1915)")
-	}
-	for _, k := range []Kind{Claude, Codex, Pi} {
-		if !ProfileFor(k).OSCWorkingIsTurn {
-			t.Errorf("%s.OSCWorkingIsTurn must be true", k)
-		}
-	}
-	if !ProfileFor(Claude).HasSelfDenyingCountdown {
-		t.Error("Claude must enable HasSelfDenyingCountdown")
-	}
-	if ProfileFor(Codex).HasSelfDenyingCountdown || ProfileFor(Agy).HasSelfDenyingCountdown {
-		t.Error("non-Claude harnesses must not enable HasSelfDenyingCountdown")
-	}
-}
-
-func TestProfileForSignalInfersAgyBeforeAdoption(t *testing.T) {
-	sig := ExternalSignal{Source: SignalRexStatus, State: StateBlocked, Kind: "permission", App: "antigravity", Msg: "Approve plan"}
-	if p := ProfileForSignal("", sig); p.Kind != Agy || !p.IsPassiveBanner(sig) {
-		t.Fatalf("App=antigravity: got %+v", p)
-	}
-	sigEff := ExternalSignal{Source: SignalRexStatus, State: StateBlocked, Kind: "permission", EffectiveApp: "antigravity", Msg: "Approve plan"}
-	if p := ProfileForSignal("", sigEff); p.Kind != Agy || !p.IsPassiveBanner(sigEff) {
-		t.Fatalf("EffectiveApp=antigravity: got %+v", p)
-	}
-	sigOther := ExternalSignal{Source: SignalRexStatus, State: StateBlocked, Kind: "permission", Msg: "Approve plan"}
-	if p := ProfileForSignal("", sigOther); p.IsPassiveBanner(sigOther) {
-		t.Fatalf("unadopted without antigravity app must not match passive banner: %+v", p)
-	}
-	if p := ProfileForSignal(Claude, sig); p.Kind != Claude || p.IsPassiveBanner(sig) {
-		t.Fatalf("explicit Claude kind must not treat Approve plan as passive: %+v", p)
-	}
-}
 
 func TestAssessActivity(t *testing.T) {
 	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
@@ -61,11 +14,11 @@ func TestAssessActivity(t *testing.T) {
 		App: "antigravity", EffectiveApp: "antigravity", Msg: "Approve plan",
 	}
 
-	t.Run("agy passive Approve plan resolves to AtPrompt for empty and draft boxes", func(t *testing.T) {
-		for _, box := range []screen.BoxState{screen.BoxEmpty, screen.BoxDraft} {
-			got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+	t.Run("an at-rest override resolves a blocked status to AtPrompt for empty and draft boxes", func(t *testing.T) {
+		for _, box := range []detect.Box{detect.BoxEmpty, detect.BoxDraft} {
+			got := AssessActivity(detect.TuningFor("agy"), ActivityEvidence{
 				External: approvePlan,
-				Surface:  &screen.Surface{Box: box},
+				Verdict:  detect.Verdict{Screen: true, Box: box, Override: detect.OverrideAtRest},
 			})
 			ap, ok := got.(AtPrompt)
 			if !ok || ap.Box != box || ap.RawState != StateIdle {
@@ -74,13 +27,14 @@ func TestAssessActivity(t *testing.T) {
 		}
 	})
 
-	t.Run("agy Approve plan stays AwaitingUser when box missing, trust up, or screen uncaptured", func(t *testing.T) {
-		for name, surf := range map[string]*screen.Surface{
-			"artifact viewer (missing box)": {Box: screen.BoxMissing},
-			"trust dialog":                  {Box: screen.BoxMissing, TrustPhrase: "Trust this folder?"},
-			"no screen captured":            nil,
+	t.Run("a blocked status with no override stays AwaitingUser", func(t *testing.T) {
+		for name, v := range map[string]detect.Verdict{
+			"artifact viewer (missing box)": {Screen: true, Box: detect.BoxMissing},
+			"empty box, no override":        {Screen: true, Box: detect.BoxEmpty},
+			"trust dialog":                  {Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: "Trust this folder?"}},
+			"no screen captured":            {},
 		} {
-			got := AssessActivity(ProfileFor(Agy), ActivityEvidence{External: approvePlan, Surface: surf})
+			got := AssessActivity(detect.TuningFor("agy"), ActivityEvidence{External: approvePlan, Verdict: v})
 			au, ok := got.(AwaitingUser)
 			if !ok || au.Kind != "permission" {
 				t.Errorf("%s: got %#v, want AwaitingUser(permission)", name, got)
@@ -88,16 +42,11 @@ func TestAssessActivity(t *testing.T) {
 		}
 	})
 
-	t.Run("self-denying countdown honored only for Claude", func(t *testing.T) {
+	t.Run("a self-denying countdown is AwaitingUser{SelfDenying}", func(t *testing.T) {
 		sig := ExternalSignal{Source: SignalRexStatus, State: StateBlocked, Kind: "permission"}
-		surf := &screen.Surface{Box: screen.BoxMissing, SelfDenyingCountdown: true}
-		cl := AssessActivity(ProfileFor(Claude), ActivityEvidence{External: sig, Surface: surf})
-		if au, ok := cl.(AwaitingUser); !ok || !au.SelfDenying {
-			t.Fatalf("claude: got %#v, want AwaitingUser{SelfDenying:true}", cl)
-		}
-		cx := AssessActivity(ProfileFor(Codex), ActivityEvidence{External: sig, Surface: surf})
-		if au, ok := cx.(AwaitingUser); !ok || au.SelfDenying {
-			t.Fatalf("codex: got %#v, want AwaitingUser{SelfDenying:false}", cx)
+		got := AssessActivity(detect.TuningFor("claude"), ActivityEvidence{External: sig, Verdict: countdown(detect.BoxMissing)})
+		if au, ok := got.(AwaitingUser); !ok || !au.SelfDenying {
+			t.Fatalf("got %#v, want AwaitingUser{SelfDenying:true}", got)
 		}
 	})
 
@@ -108,25 +57,25 @@ func TestAssessActivity(t *testing.T) {
 		}{
 			{
 				name: "OSC absent with BoxMissing",
-				ev:   ActivityEvidence{Surface: &screen.Surface{Box: screen.BoxMissing, SelfDenyingCountdown: true}},
+				ev:   ActivityEvidence{Verdict: countdown(detect.BoxMissing)},
 			},
 			{
 				name: "OSC absent with defensive BoxEmpty",
-				ev:   ActivityEvidence{Surface: &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true}},
+				ev:   ActivityEvidence{Verdict: countdown(detect.BoxEmpty)},
 			},
 			{
 				name: "OSC idle with TurnIdle",
 				ev: ActivityEvidence{
 					External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t0},
 					Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t0},
-					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+					Verdict:  countdown(detect.BoxEmpty),
 				},
 			},
 			{
 				name: "OSC done",
 				ev: ActivityEvidence{
 					External: ExternalSignal{Source: SignalRexStatus, State: StateDone, UpdatedAt: t0},
-					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+					Verdict:  countdown(detect.BoxEmpty),
 				},
 			},
 			{
@@ -134,20 +83,20 @@ func TestAssessActivity(t *testing.T) {
 				ev: ActivityEvidence{
 					External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 					Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t0},
-					Surface:  &screen.Surface{Box: screen.BoxMissing, SelfDenyingCountdown: true},
+					Verdict:  countdown(detect.BoxMissing),
 				},
 			},
 			{
 				name: "supervisor at-rest",
 				ev: ActivityEvidence{
 					External: ExternalSignal{Source: SignalSupervisor, State: StateIdle, UpdatedAt: t0},
-					Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
+					Verdict:  countdown(detect.BoxEmpty),
 				},
 			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				got := AssessActivity(ProfileFor(Claude), tc.ev)
+				got := AssessActivity(detect.TuningFor(string(Claude)), tc.ev)
 				au, ok := got.(AwaitingUser)
 				if !ok || !au.SelfDenying {
 					t.Fatalf("AssessActivity = %#v, want AwaitingUser{SelfDenying:true}", got)
@@ -157,30 +106,20 @@ func TestAssessActivity(t *testing.T) {
 				}
 			})
 		}
-		// Non-Claude harnesses keep HasSelfDenyingCountdown=false and stay AtPrompt when idle with BoxEmpty.
-		for _, k := range []Kind{Codex, Agy} {
-			got := AssessActivity(ProfileFor(k), ActivityEvidence{
-				External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t0},
-				Surface:  &screen.Surface{Box: screen.BoxEmpty, SelfDenyingCountdown: true},
-			})
-			if _, ok := got.(AtPrompt); !ok {
-				t.Errorf("%s: got %#v, want AtPrompt", k, got)
-			}
-		}
 	})
 
 	t.Run("supervisor signal is backed and authoritative", func(t *testing.T) {
-		working := AssessActivity(ProfileFor(Claude), ActivityEvidence{
+		working := AssessActivity(detect.TuningFor(string(Claude)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalSupervisor, State: StateWorking, UpdatedAt: t0},
 		})
 		if it, ok := working.(InTurn); !ok || !it.Backed || it.Source != SignalSupervisor {
 			t.Fatalf("supervisor working: got %#v", working)
 		}
-		idle := AssessActivity(ProfileFor(Claude), ActivityEvidence{
+		idle := AssessActivity(detect.TuningFor(string(Claude)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalSupervisor, State: StateIdle},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 		})
-		if ap, ok := idle.(AtPrompt); !ok || ap.Box != screen.BoxEmpty || ap.Source != SignalSupervisor {
+		if ap, ok := idle.(AtPrompt); !ok || ap.Box != detect.BoxEmpty || ap.Source != SignalSupervisor {
 			t.Fatalf("supervisor idle: got %#v", idle)
 		}
 	})
@@ -191,9 +130,9 @@ func TestAssessActivity(t *testing.T) {
 			if st != StateAbsent {
 				sig.Source = SignalRexStatus
 			}
-			got := AssessActivity(ProfileFor(Codex), ActivityEvidence{
+			got := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
 				External: sig,
-				Surface:  &screen.Surface{Box: screen.BoxMissing, TrustPhrase: HooksReviewPhrase},
+				Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: HooksReviewPhrase}},
 			})
 			au, ok := got.(AwaitingUser)
 			if !ok || au.TrustPhrase != HooksReviewPhrase || au.Kind != "trust_screen" {
@@ -203,13 +142,13 @@ func TestAssessActivity(t *testing.T) {
 	})
 
 	t.Run("absent and unrecognized states yield Unknown", func(t *testing.T) {
-		absent := AssessActivity(ProfileFor(Codex), ActivityEvidence{
-			Surface: &screen.Surface{Box: screen.BoxEmpty},
+		absent := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
+			Verdict: detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 		})
-		if u, ok := absent.(Unknown); !ok || u.Why != "no_signal" || u.Box != screen.BoxEmpty {
+		if u, ok := absent.(Unknown); !ok || u.Why != "no_signal" || u.Box != detect.BoxEmpty {
 			t.Fatalf("absent: got %#v", absent)
 		}
-		weird := AssessActivity(ProfileFor(Codex), ActivityEvidence{
+		weird := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: "thinking"},
 		})
 		if u, ok := weird.(Unknown); !ok || u.Unrecognized != "thinking" {
@@ -246,73 +185,73 @@ func TestAssessActivity(t *testing.T) {
 		t2 := t0.Add(20 * time.Second)
 
 		// Rule 1: supervisor and modal blocked / trust outrank TurnWorking and TurnIdle.
-		if got := AssessActivity(ProfileFor(Claude), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Claude)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalSupervisor, State: StateWorking, UpdatedAt: t1},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t2},
 		}); func() bool { it, ok := got.(InTurn); return !ok || !it.Backed || it.Source != SignalSupervisor }() {
 			t.Errorf("supervisor must outrank TurnIdle: got %#v", got)
 		}
-		if got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateBlocked, Kind: "permission", Msg: "Approve bash"},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 		}); func() bool { _, ok := got.(AwaitingUser); return !ok }() {
 			t.Errorf("modal blocked must outrank TurnWorking: got %#v", got)
 		}
-		if got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxMissing, TrustPhrase: "Trust this folder?"},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: "Trust this folder?"}},
 		}); func() bool { _, ok := got.(AwaitingUser); return !ok }() {
 			t.Errorf("trust screen must outrank TurnWorking: got %#v", got)
 		}
 
 		// Rule 2: TurnWorking -> InTurn{Backed:true}, healed to AtPrompt only by newer at-rest OSC.
-		if got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 		}); func() bool { it, ok := got.(InTurn); return !ok || !it.Backed || it.Source != SignalTurnLedger }() {
 			t.Errorf("older OSC idle must not heal TurnWorking: got %#v", got)
 		}
-		if got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateIdle, UpdatedAt: t2},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
-		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != screen.BoxEmpty }() {
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
+		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != detect.BoxEmpty }() {
 			t.Errorf("newer OSC idle must heal TurnWorking to AtPrompt: got %#v", got)
 		}
 
 		// Rule 3: TurnIdle -> AtPrompt for agy even with newer OSC working; for Codex/Claude newer OSC working yields unbacked InTurn.
-		if got := AssessActivity(ProfileFor(Agy), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t2},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
-		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != screen.BoxEmpty }() {
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
+		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != detect.BoxEmpty }() {
 			t.Errorf("agy TurnIdle must ignore OSC working (OSCWorkingIsTurn=false): got %#v", got)
 		}
-		if got := AssessActivity(ProfileFor(Codex), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t2},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 		}); func() bool { it, ok := got.(InTurn); return !ok || it.Backed || it.Source != SignalRexStatus }() {
 			t.Errorf("codex TurnIdle with newer OSC working must return unbacked InTurn: got %#v", got)
 		}
-		if got := AssessActivity(ProfileFor(Codex), ActivityEvidence{
+		if got := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnIdle, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
-		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != screen.BoxEmpty }() {
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
+		}); func() bool { ap, ok := got.(AtPrompt); return !ok || ap.Box != detect.BoxEmpty }() {
 			t.Errorf("codex TurnIdle with older OSC working must remain AtPrompt: got %#v", got)
 		}
 
-		// Rule 2b (MaxQuiet): TurnWorking quiet past Profile.MaxQuiet degrades
+		// Rule 2b (MaxQuiet): TurnWorking quiet past the tuning's MaxQuiet degrades
 		// to Unknown{Why:"stale_quiet"} and projects to backwards-compatible absent.
-		agyProf := ProfileFor(Agy)
+		agyProf := detect.TuningFor(string(Agy))
 		if got := AssessActivity(agyProf, ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 			Now:      t1.Add(agyProf.MaxQuiet - time.Second),
 		}); func() bool { it, ok := got.(InTurn); return !ok || !it.Backed }() {
 			t.Errorf("TurnWorking before MaxQuiet must stay backed InTurn: got %#v", got)
@@ -320,7 +259,7 @@ func TestAssessActivity(t *testing.T) {
 		stale := AssessActivity(agyProf, ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Surface:  &screen.Surface{Box: screen.BoxEmpty},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxEmpty},
 			Now:      t1.Add(agyProf.MaxQuiet),
 		})
 		if u, ok := stale.(Unknown); !ok || u.Why != "stale_quiet" || u.Source != SignalTurnLedger {
@@ -330,4 +269,9 @@ func TestAssessActivity(t *testing.T) {
 			t.Errorf("stale_quiet wire state=%q, want StateAbsent", obs.State)
 		}
 	})
+}
+
+// countdown is a verdict holding a self-denying permission countdown.
+func countdown(box detect.Box) detect.Verdict {
+	return detect.Verdict{Screen: true, Box: box, Dialog: detect.Dialog{Kind: detect.DialogPermissionCountdown, SelfDenying: true}}
 }

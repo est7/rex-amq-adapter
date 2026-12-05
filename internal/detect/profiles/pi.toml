@@ -1,0 +1,27 @@
+# Pi. It receives mail in its own process (core.Kind.InProcess), so nothing is
+# ever typed into its pane, and it is trust-approved per session by --approve.
+# Its dialogs reach the adapter only through OSC.
+
+[harness]
+kind = "pi"
+osc_apps = ["pi"]
+osc_working_is_turn = true
+max_quiet = "15m"
+
+# The editor between the last two rules.
+[prompt_box]
+id = "pi.box"
+recognizer = "between_rules"
+ignore_dim = true
+
+[[states]]
+name = "box_empty"
+[[states]]
+name = "box_draft"
+[[states]]
+name = "working"
+[[states]]
+name = "idle"
+[[states]]
+name = "trust_folder"
+unsupported = "pi is trust-approved per session by --approve (internal/trust) and draws no trust screen the adapter must read"

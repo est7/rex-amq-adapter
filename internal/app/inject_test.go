@@ -20,7 +20,7 @@ import (
 // Env.Inject must defer with agent_blocked and write zero bytes even when
 // OSC 7501 is absent or stale idle/done.
 func TestInjectBlocksClaudeCountdownShadowedByScrollbackBox(t *testing.T) {
-	emptyFixture, err := os.ReadFile(filepath.Join("..", "screen", "testdata", "claude-empty.ansi"))
+	emptyFixture, err := os.ReadFile(filepath.Join("..", "detect", "testdata", "claude-empty.ansi"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestConfirmEraseAbortsWhenUserTypesBeforePreEraseCapture(t *testing.T) {
 		windows: map[string]string{block: "window:1"},
 	}
 	// Call 1: assessActivity(FullScreen) -> empty box.
-	// Call 2: confirm timeout inspectSurface -> sees our doorbell (DecideConfirm -> ClearOurText).
+	// Call 2: confirm timeout inspectBox -> sees our doorbell (DecideConfirm -> ClearOurText).
 	// Call 3: eraseIfOurs fresh pre-erase CaptureVT -> user replaced doorbell with draft!
 	rt := &eraseRaceTerm{
 		fakeTerm:      ft,

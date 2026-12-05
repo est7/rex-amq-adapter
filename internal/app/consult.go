@@ -12,9 +12,9 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -406,7 +406,7 @@ func (e Env) consultStatus(ctx context.Context, rcpt store.ConsultReceipt) strin
 // AwaitConsult waits for the consult's adoption: adopted only when this
 // launch's receipt names its consultant, live in its block.
 func (e Env) AwaitConsult(ctx context.Context, res ConsultResult) (ConsultResult, core.Startup, error) {
-	s, err := e.AwaitStartup(ctx, res.Block)
+	s, err := e.AwaitStartup(ctx, res.Block, res.Harness)
 	if err != nil {
 		return res, s, err
 	}
@@ -791,8 +791,8 @@ func (e Env) consultUnrest(ctx context.Context, rcpt store.ConsultReceipt, rec *
 	}
 	switch a := snap.Activity.(type) {
 	case core.AtPrompt:
-		if snap.Surface == nil || a.Box != screen.BoxEmpty || snap.Surface.Box != screen.BoxEmpty {
-			if a.Box == screen.BoxDraft || snap.Surface != nil && snap.Surface.Box == screen.BoxDraft {
+		if !snap.Verdict.Screen || a.Box != detect.BoxEmpty || snap.Verdict.Box != detect.BoxEmpty {
+			if a.Box == detect.BoxDraft || snap.Verdict.Box == detect.BoxDraft {
 				return fmt.Sprintf("%s: draft in input box", name), nil
 			}
 			return fmt.Sprintf("%s: its input box cannot be read as empty (a dialog?)", name), nil

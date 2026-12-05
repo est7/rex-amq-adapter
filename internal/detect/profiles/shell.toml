@@ -1,0 +1,19 @@
+# A login shell, for revive: a pane is typed into only at the empty prompt of
+# a freshly started shell.
+
+[harness]
+kind = "shell"
+osc_working_is_turn = false
+
+# Box empty means exactly one known prompt, empty, ends the screen; anything
+# else (a draft, output, a continuation prompt) is missing.
+[prompt_box]
+id = "shell.prompt"
+recognizer = "shell_prompt"
+
+[[states]]
+name = "prompt_empty"
+[[states]]
+name = "prompt_draft"
+[[states]]
+name = "output"

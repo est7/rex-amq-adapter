@@ -1,0 +1,2 @@
+# VT captures are byte-exact: a CR is cursor movement, not a line ending.
+*.ansi -text

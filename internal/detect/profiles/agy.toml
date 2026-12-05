@@ -1,0 +1,59 @@
+# Antigravity (agy). Its OSC working stays frozen after a turn while a
+# background command or timer lives (antigravity-cli#1915), so the hook turn
+# ledger owns its turns.
+
+[harness]
+kind = "agy"
+osc_apps = ["antigravity"]
+osc_working_is_turn = false
+max_quiet = "15m"
+
+# The same ruled box as Claude's with `>`, untitled. agy draws the empty box's
+# hint (the current mode, cut to the width) in grey 256-colour 8 and typed text
+# in the default colour: matching the colour survives agy rewording its hints.
+[prompt_box]
+id = "agy.box"
+recognizer = "ruled"
+glyph = ">"
+ignore_dim = true
+ignore_fg = ["5;8"]
+below_guard = true
+
+[dialog_chrome]
+interactive_prefixes = ["❯", "›", "│", "╭", "╰", "☐", "⚠", "Esc"]
+option_regex = '^(❯ ?)?\d+\. '
+first_option_regex = '^(❯ ?)?1\. '
+footer = "Esc to cancel"
+
+# agy reports "Approve plan" as a blocked permission at every turn end after
+# writing an artifact under brain/<conversation>/, while its keys only go to
+# the review when the full-screen /artifact viewer is open (no ruled box on
+# screen). Over its own box it is a passive banner: the agent is at rest.
+[[status_overrides]]
+id = "agy.approve_plan_passive"
+state = "blocked"
+kind = "permission"
+msg = "Approve plan"
+box = ["empty", "draft"]
+without_dialog = true
+effect = "at_rest"
+
+[[states]]
+name = "box_empty"
+[[states]]
+name = "box_hint"
+[[states]]
+name = "box_draft"
+[[states]]
+name = "box_hyperlink"
+[[states]]
+name = "approve_plan_passive_empty"
+[[states]]
+name = "approve_plan_passive_draft"
+[[states]]
+name = "plan_review"
+[[states]]
+name = "permission"
+[[states]]
+name = "trust_folder"
+unsupported = "no rex capture of an agy folder-trust dialog exists; the adapter starts agy with --settings carrying the folder's trust (internal/trust), and the only earlier test borrowed Codex's phrase"

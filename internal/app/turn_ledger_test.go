@@ -13,8 +13,8 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -344,7 +344,7 @@ func TestAgyTurnLedgerFixesFrozenOSCDeadlock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ap, ok := snap.Activity.(core.AtPrompt); !ok || ap.Box != screen.BoxEmpty {
+		if ap, ok := snap.Activity.(core.AtPrompt); !ok || ap.Box != detect.BoxEmpty {
 			t.Fatalf("newer OSC idle must heal TurnWorking to AtPrompt(empty): got %#v", snap.Activity)
 		}
 	})

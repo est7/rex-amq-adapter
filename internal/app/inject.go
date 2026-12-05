@@ -8,8 +8,8 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -265,22 +265,22 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 // I/O, locks, or sleeps) that the input box still holds exactly expected, then
 // sends ctrl+u and confirms the box emptied. If the box no longer holds
 // expected (submitted or replaced by a user draft), it sends no keystrokes and
-// returns erased=false with the fresh Surface snapshot.
+// returns erased=false with the fresh verdict.
 //
 // External Rex boundary: Rex exposes CaptureVT (com.superlogical.terminal.format)
 // and SendKeys (block.event) as separate stateless RPCs with no atomic
 // compare-and-erase or screen-generation precondition, so a user keystroke
 // arriving in the residual IPC gap between CaptureVT returning and ctrl+u
 // landing cannot be fenced inside rex-amq-adapter alone.
-func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erased bool, surf screen.Surface, o core.Outcome, ok bool) {
+func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erased bool, surf detect.Verdict, o core.Outcome, ok bool) {
 	if expected == "" {
-		return false, screen.Surface{}, core.Outcome{}, true
+		return false, detect.Verdict{}, core.Outcome{}, true
 	}
-	s, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, expected)
+	s, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, expected)
 	if err != nil {
-		return false, screen.Surface{}, rexOutcome(err), false
+		return false, detect.Verdict{}, rexOutcome(err), false
 	}
-	if s.Box != screen.BoxDraft || !s.OursInBox {
+	if s.Box != detect.BoxDraft || !s.OursInBox {
 		return false, s, core.Outcome{}, true
 	}
 	if err := e.Rex.SendKeys(ctx, rec.BlockID, "ctrl+u"); err != nil {
@@ -289,11 +289,11 @@ func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erase
 	if !sleep(ctx, pollEvery) {
 		return false, s, deferredErr("cleanup_unverified", ctx.Err()), false
 	}
-	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
+	after, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, "")
 	if err != nil {
 		return false, s, rexOutcome(err), false
 	}
-	if screen.Check(string(rec.Kind), vt) != screen.Empty {
+	if after.Box != detect.BoxEmpty {
 		return false, s, core.Outcome{Progress: core.Deferred, Code: "cleanup_unverified", Note: "the input box did not empty after erasing the doorbell"}, false
 	}
 	return true, s, core.Outcome{}, true
@@ -320,13 +320,13 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// longer sitting unsubmitted in the input box. A capture error leaves
 		// the edge unpromoted so Pending stays intact if the box stays unreadable.
 		if tr := e.readTurn(rec); tr != nil && tr.Seq > c.PreTurnSeq {
-			if surf, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
-				if surf.Box == screen.BoxDraft && surf.OursInBox {
+			if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
+				if surf.Box == detect.BoxDraft && surf.OursInBox {
 					c.Box = surf.Box
 					c.OursInBox = true
 				} else {
 					c.PostTurnSeq = tr.Seq
-					c.Box = screen.BoxMissing
+					c.Box = detect.BoxMissing
 					c.OursInBox = false
 					break
 				}
@@ -336,13 +336,13 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// fence so a competing rise or capture error cannot drop Pending.
 		if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
 			if snap.External.Present() && snap.External.State == core.StateWorking && !c.PreOSCWorking {
-				if surf, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
-					if surf.Box == screen.BoxDraft && surf.OursInBox {
+				if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
+					if surf.Box == detect.BoxDraft && surf.OursInBox {
 						c.Box = surf.Box
 						c.OursInBox = true
 					} else {
 						c.PostOSCWorking = true
-						c.Box = screen.BoxMissing
+						c.Box = detect.BoxMissing
 						c.OursInBox = false
 						break
 					}
@@ -352,7 +352,7 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// 3. Two-empty-box fallback when external status is absent or was
 		// already stuck working before the write.
 		if needScreen {
-			if surf, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, ""); err == nil && surf.Box == screen.BoxEmpty {
+			if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, ""); err == nil && surf.Box == detect.BoxEmpty {
 				empties++
 			} else {
 				empties = 0
@@ -361,7 +361,7 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		}
 	}
 	if !c.Confirmed() {
-		surf, _, err := e.inspectSurface(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell)
+		surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell)
 		if err != nil {
 			return rexOutcome(err) // pending stays: the next attempt clears it
 		}

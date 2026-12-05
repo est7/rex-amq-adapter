@@ -253,6 +253,21 @@ func TestClaudesSelfDenyingCountdownIsNotBlockedOnTheHuman(t *testing.T) {
 	}
 }
 
+// A trust phrase the transcript quotes above the countdown does not turn it
+// into a trust screen: the countdown still denies itself.
+func TestAQuotedTrustPhraseDoesNotHideASelfDenyingCountdown(t *testing.T) {
+	e, term, orch, s, now, desktop := healthWorld(t)
+	term.states = map[string]rex.Status{"block:g": {State: "blocked", Kind: "permission"}}
+	term.box = "Earlier transcript quoted: Do you trust the files in this folder?\n" + claudeAutoBlockDialog
+	for range 3 {
+		e.watchdog(context.Background(), orch, s)
+		*now = now.Add(core.StuckFor + time.Second)
+	}
+	if a := attentionOf(t, e, orch); len(a) != 0 || len(*desktop) != 0 || len(blockedLines(t, e)) != 0 {
+		t.Fatalf("a countdown under a quoted trust phrase: attention %v desktop %v blocked.log %v", a, *desktop, blockedLines(t, e))
+	}
+}
+
 // The countdown quoted in the transcript (a diff or a log of it) does not hide
 // a genuine prompt drawn below it.
 func TestAQuotedCountdownDoesNotHideABlockedPrompt(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/screen"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 // The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
@@ -81,7 +81,7 @@ type look struct {
 	code     string // the injector's deferral reason
 	since    time.Time
 	activity core.AgentActivity
-	box      screen.BoxState
+	box      detect.Box
 	columns  int
 	rows     int
 	owner    string
@@ -100,9 +100,7 @@ func (e Env) observe(ctx context.Context, rec agent, unread int, history []core.
 		return l, false, err
 	}
 	l.activity = snap.Activity
-	if snap.Surface != nil {
-		l.box = snap.Surface.Box
-	}
+	l.box = snap.Verdict.Box
 	l.lines = lastLines(snap.VT, core.ReportLines)
 	size, err := e.Rex.Size(ctx, rec.BlockID)
 	if err != nil {
@@ -182,7 +180,7 @@ func (e Env) stepPeer(ctx context.Context, orch agent, s Session, rec agent) err
 	// prompt is the blocked look's to report (blocked.go), mail or not.
 	case awaiting:
 		return nil
-	case l.box == screen.BoxDraft:
+	case l.box == detect.BoxDraft:
 		return e.report(ctx, orch, s, rec, &ep, core.ReportDraft, "Its input box holds a draft, so no doorbell can be typed.", l.lines)
 	case ep.Moved() && l.code == core.CodeBoxNotFound:
 		return e.continueRecovery(ctx, orch, s, rec, &ep, l)
@@ -316,7 +314,7 @@ func (e Env) recover(ctx context.Context, orch agent, rec agent, ep *core.Episod
 	}
 	// At this size the box cannot be seen, so a draft cannot be ruled out
 	// here; the capture after the resize is the gate that matters (verify).
-	if snap.Surface != nil && snap.Surface.Box == screen.BoxDraft {
+	if snap.Verdict.Box == detect.BoxDraft {
 		e.wdLog(orch, rec, "abort", ep.ID, "a dialog or draft appeared")
 		return notReady, nil
 	}
@@ -396,23 +394,23 @@ const (
 // it may run under the injector's lock, before the block is placed.
 func (e Env) verify(ctx context.Context, orch agent, rec agent, epID string) (verdict, error) {
 	var size rexSize
-	var box screen.Draft
+	var box detect.Box
 	// Bounded by polls, not the clock: tests freeze Env.Now.
 	for left := int(settleFor / pollEvery); ; left-- {
 		sz, err := e.Rex.Size(ctx, rec.BlockID)
 		if err != nil {
 			return notReady, err
 		}
-		vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
+		v, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, "")
 		if err != nil {
 			return notReady, err
 		}
-		size, box = rexSize{sz.Columns, sz.Rows}, screen.Check(string(rec.Kind), vt)
-		if box == screen.Typed {
+		size, box = rexSize{sz.Columns, sz.Rows}, v.Box
+		if box == detect.BoxDraft {
 			e.wdLog(orch, rec, "verify", epID, fmt.Sprintf("%dx%d, a draft in the box", sz.Columns, sz.Rows))
 			return draftShown, nil
 		}
-		if !core.TinyPane(size.columns, size.rows) && box == screen.Empty {
+		if !core.TinyPane(size.columns, size.rows) && box == detect.BoxEmpty {
 			break
 		}
 		if left <= 0 || !sleep(ctx, pollEvery) {
@@ -585,7 +583,7 @@ func notifyDesktop(title, text string) {
 // lastLines are the last n non-empty plain lines of a screen.
 func lastLines(vt string, n int) []string {
 	var out []string
-	for _, l := range strings.Split(screen.PlainText(vt), "\n") {
+	for _, l := range strings.Split(detect.PlainText(vt), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			out = append(out, l)
 		}
@@ -695,7 +693,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	}
 	// Do not spam a human desktop alert while Claude Code's unattended
 	// permission countdown is actively counting down to self-deny.
-	if code == "agent_blocked" && core.ProfileFor(rec.Kind).HasSelfDenyingCountdown {
+	if code == "agent_blocked" && detect.SelfDenies(string(rec.Kind)) {
 		on := e
 		if e.RexOn != nil && rec.Server != "" {
 			on.Rex = e.RexOn(rec.Server)

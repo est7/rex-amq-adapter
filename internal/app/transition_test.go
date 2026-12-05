@@ -353,7 +353,7 @@ func TestAwaitWaitsForTheAdoptionToFinish(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	s, err := e.AwaitStartup(ctx, block)
+	s, err := e.AwaitStartup(ctx, block, core.Codex)
 	if err != nil || s.Status != core.StartupTimeout {
 		t.Fatalf("got %+v %v", s, err)
 	}

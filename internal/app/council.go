@@ -293,7 +293,7 @@ func (e Env) AwaitCouncil(ctx context.Context, loc Location, r SummonRequest, re
 			defer wg.Done()
 			wctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			up, e2 := e.AwaitStartup(wctx, st.Block)
+			up, e2 := e.AwaitStartup(wctx, st.Block, st.Harness)
 			if e2 != nil {
 				*err = e2
 				return

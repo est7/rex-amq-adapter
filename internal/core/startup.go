@@ -34,7 +34,7 @@ type StartupObservation struct {
 }
 
 // HooksReviewPhrase is the line Codex draws while hooks wait for the user's
-// approval (screen.TrustScreen reports it).
+// approval (the codex profile's trust_hooks dialog matches it).
 const HooksReviewPhrase = "Hooks need review"
 
 // DecideStartup says whether the startup has an outcome yet. A dialog ends the
