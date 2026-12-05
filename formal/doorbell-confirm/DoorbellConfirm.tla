@@ -24,7 +24,9 @@
  *   - where the model fences (confirm's turn-ledger and OSC edges, the
  *     timeout outcome, keeping Pending), Go reads MayHoldDoorbell, which
  *     holds for every box whose rows are the doorbell's text with only line
- *     breaks added: whenever the model's box is "ours", the fence holds;
+ *     breaks added, each break swallowing any part of the run of spaces it
+ *     falls in: whatever the renderer's geometry, whenever the model's box
+ *     is "ours" the fence holds;
  *   - where the model erases (eraseIfOurs before ctrl+u), Go reads
  *     OursInBox, which holds only when every plausible layout of the
  *     doorbell draws the rows: never for "user_draft" (short of an
