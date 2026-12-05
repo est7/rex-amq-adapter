@@ -142,9 +142,8 @@ func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
 // LockEpicLifecycle. One is the Epic's when it recorded the session; when
 // its open died before recording it, when the handle it reserved for the
 // lead was first adopted in the session with that launch (launchReceipt),
-// or when it is the acquisition of the open op the session's policy (or
-// its bound op record) names, from the same Rex server and request. Such a
-// one is stamped with the session.
+// or when the session's policy was stamped with its open's op id (openedIn).
+// Such a one is stamped with the session.
 func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotAcquisition, error) {
 	lctx, cancel := context.WithTimeout(ctx, releaseFor)
 	defer cancel()
@@ -173,9 +172,11 @@ func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotA
 }
 
 // openedIn reports whether acquisition a, which recorded no session, is
-// the one of the open that created session: its lead's launch was adopted
-// there, or its open op is the one session's policy or bound op names,
-// from the same server and request.
+// the one of the open that created session, on evidence that open wrote
+// itself: its lead's launch was adopted there, or session's policy was
+// stamped with a's op id (newEpicSession) from the same server. An open op
+// record bound to session is not such evidence: a close binds a creating
+// one by its label (creatingOpenForClose).
 func (e Env) openedIn(a store.SlotAcquisition, session string) bool {
 	if in, ok, err := e.launchReceipt(store.EpicOpRecord{LeadHandle: a.LeadHandle, LeadLaunch: a.LeadLaunch}); err == nil && ok && in.SessionID == session {
 		return true
@@ -183,20 +184,8 @@ func (e Env) openedIn(a store.SlotAcquisition, session string) bool {
 	if a.OpID == "" {
 		return false
 	}
-	opID, err := e.openOpIDForSession(session)
-	if err != nil || opID != a.OpID {
-		return false
-	}
-	if p, ok, err := e.Store.SessionPolicy(session); err != nil || ok && p.Server != "" && a.Server != "" && p.Server != a.Server {
-		return false
-	}
-	op, ok, err := e.Store.EpicOp(store.EpicOpOpen, a.OpID)
-	if err != nil {
-		return false
-	}
-	return !ok || (op.SessionID == "" || op.SessionID == session) &&
-		(op.Server == "" || a.Server == "" || op.Server == a.Server) &&
-		(op.RequestHash == "" || a.RequestHash == "" || op.RequestHash == a.RequestHash)
+	p, ok, err := e.Store.SessionPolicy(session)
+	return err == nil && ok && p.OpenOpID == a.OpID && (p.Server == "" || a.Server == "" || p.Server == a.Server)
 }
 
 // settleRelease parks a's slot under its lease with no lock held, then

@@ -189,7 +189,10 @@ func TestALateParkAnswerNeverUndoesARelease(t *testing.T) {
 		res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Asked: "close it"})
 		first <- answer{res, err}
 	}()
-	for deadline := time.Now().Add(20 * time.Second); len(parksOf(stub)) == 0; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(stub.dir, "held")); err == nil {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the first close never parked")
 		}
@@ -251,5 +254,49 @@ func TestASlotsCloseActionAsksForTheUsersWords(t *testing.T) {
 	stub.set(func(s *stubState) { s.Park = "refuse:dirty" })
 	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || !strings.Contains(slot["next_action"].(string), "epic close "+session+" --asked ") {
 		t.Fatalf("the close: %v %v", slot, err)
+	}
+}
+
+// An open op record bound to the closed session proves nothing of a slot
+// with no session: a close binds a creating op by its label alone. With no
+// stamped policy and no adopted lead, the close leaves the slot attached
+// and listed, never parked.
+func TestACloseNeverTakesASlotByItsBoundOpAlone(t *testing.T) {
+	e, stub, session, held := openedWithSlot(t)
+	records, _ := filepath.Glob(filepath.Join(e.Paths.Extensions(), "epic-slots", "*.json"))
+	if len(records) != 1 {
+		t.Fatalf("the slot's records: %q", records)
+	}
+	b, err := os.ReadFile(records[0])
+	var rec map[string]any
+	if err != nil || json.Unmarshal(b, &rec) != nil {
+		t.Fatalf("the slot's record: %s %v", b, err)
+	}
+	delete(rec, "session_id")
+	b, _ = json.Marshal(rec)
+	if err := os.WriteFile(records[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(e.Paths.SessionDir(session), "policy.json")
+	if b, err = os.ReadFile(policy); err != nil {
+		t.Fatalf("the policy of %s: %v", session, err)
+	}
+	var p map[string]any
+	if json.Unmarshal(b, &p) != nil || p["open_op_id"] != "op-open" {
+		t.Fatalf("the policy: %s", b)
+	}
+	delete(p, "open_op_id")
+	b, _ = json.Marshal(p)
+	if err := os.WriteFile(policy, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := closeOf(t, e, session, ""); err != nil {
+		t.Fatalf("the close: %v", err)
+	}
+	if len(parksOf(stub)) != 0 || len(stub.attached()) != 1 || stub.attached()[0].Lease != held.Lease {
+		t.Fatalf("git-slot was asked %q; attached %+v", parksOf(stub), stub.attached())
+	}
+	if listed := listedSlots(t, e); len(listed) != 1 {
+		t.Fatalf("listed %+v", listed)
 	}
 }
