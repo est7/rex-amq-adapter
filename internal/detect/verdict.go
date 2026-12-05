@@ -170,17 +170,24 @@ func lookup(kind string) (*profile, error) {
 func Check() error { return loadErr }
 
 // Identify names the harness whose profile claims st's app or effective
-// app, "" when none does. It is the fallback for a pane nothing launched.
+// app, "" when none does or when the two name different harnesses. It is
+// the fallback for a pane nothing launched.
 func Identify(st Status) string {
 	if loadErr != nil {
 		return ""
 	}
+	kind := ""
 	for _, app := range []string{st.App, st.EffectiveApp} {
-		if k, ok := loaded.byApp[app]; ok && app != "" {
-			return k
+		k, ok := loaded.byApp[app]
+		if !ok || app == "" {
+			continue
 		}
+		if kind != "" && k != kind {
+			return ""
+		}
+		kind = k
 	}
-	return ""
+	return kind
 }
 
 // TuningFor is kind's observation tuning; an unidentified harness gets the

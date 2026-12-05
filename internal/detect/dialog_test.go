@@ -220,6 +220,17 @@ func TestOSCAppsIdentifyAnUnlaunchedHarness(t *testing.T) {
 			t.Errorf("effective app %q: %q, want %q", app, got, want)
 		}
 	}
+	// Two supported harnesses named at once are ambiguous evidence.
+	for st, want := range map[Status]string{
+		{App: "claude-code", EffectiveApp: "codex"}:       "",
+		{App: "claude-code", EffectiveApp: "claude-code"}: "claude",
+		{App: "node", EffectiveApp: "codex"}:              "codex",
+		{App: "pi", EffectiveApp: "fish"}:                 "pi",
+	} {
+		if got := Identify(st); got != want {
+			t.Errorf("%+v: %q, want %q", st, got, want)
+		}
+	}
 	if !TuningFor("claude").OSCWorkingIsTurn || TuningFor("agy").OSCWorkingIsTurn || TuningFor("agy").MaxQuiet == 0 {
 		t.Error("tuning: claude's OSC working is a turn, agy's is not, and both have a max quiet")
 	}
