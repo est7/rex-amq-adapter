@@ -70,6 +70,17 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEn
 	// resume, it is not told about it.
 	e.seedSentCursor(rec.Handle)
 	if left.Lead {
+		// A closed Epic is not revived, so its lead's departure, settled
+		// after the close, is no news for the Hub, and the revive the entry
+		// offers would be refused. A lifecycle that cannot be read is not a
+		// closed one: the departure stays unfinished and is tried again.
+		lc, ok, err := e.Store.EpicLifecycle(rec.SessionID)
+		if err != nil {
+			return nil, errors.Join(append(errs, err)...)
+		}
+		if ok && lc.State == store.EpicClosed {
+			return nil, errors.Join(errs...)
+		}
 		// Nobody in the Epic runs its goal now: the user hears it through
 		// the Hub, once per departure.
 		at := e.Now().UTC()
