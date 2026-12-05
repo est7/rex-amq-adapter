@@ -256,3 +256,41 @@ func TestHubNewcomerBesideWorkerGetsNoMoveAdvice(t *testing.T) {
 		t.Errorf("the refusal beside a worker: %q", r.Notice)
 	}
 }
+
+// A move counts only while the source session, listed after the block was
+// inspected, no longer holds it: a window moved out and back again while the
+// newcomer's adoption asks Rex leaves the incumbent where it is, recorded
+// there with its fence unchanged, and the newcomer refused.
+func TestHubNewcomerRefusedWhenTheWindowMovesBack(t *testing.T) {
+	e, term, _ := hubWorld(t)
+	incumbent := plainIncumbent(t, e, term)
+	hookAs(t, e, term, "block:b", "newcomer", "", HookInput{})
+	term.mu.Lock()
+	term.sessions["window:1"] = "session:u"
+	term.listing = func(session string) {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		if session == "session:s" {
+			term.sessions["window:1"] = "session:s" // moved back before the layout is read
+		}
+	}
+	term.mu.Unlock()
+	before := stateOf(t, e)
+	fence := recordOf(t, e, incumbent.Handle).Fence
+	r, err := e.Hook(context.Background(), EventPrompt, core.Pi, Location{Block: "block:b"}, HookInput{SessionID: "newcomer", AgentPID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, _ := e.agentAt("block:b"); ok {
+		t.Errorf("the newcomer was admitted as %q beside an incumbent back in its session", rec.Role)
+	}
+	if after := stateOf(t, e); !after.equal(before) {
+		t.Errorf("a refused admission changed the world:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if now := recordOf(t, e, incumbent.Handle); now.SessionID != "session:s" || now.Fence != fence {
+		t.Errorf("the incumbent's placement moved: %+v (fence %+v, was %+v)", now.Place, now.Fence, fence)
+	}
+	if !strings.Contains(r.Notice, "window:1") {
+		t.Errorf("the refusal: %q", r.Notice)
+	}
+}

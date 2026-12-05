@@ -29,6 +29,7 @@ type fakeTerm struct {
 	inspectErr     error                     // InspectBlock fails
 	launchThenFail error                     // NewWindow opens the tab, then fails, as a reply lost after Rex acted
 	renaming       func(block, label string) // runs as RenameBlock starts, before the label changes
+	listing        func(session string)      // runs as ListBlocks starts, before it reads the layout
 	fgPID          int
 	state          string // "" means no program status record
 	box            string
@@ -192,6 +193,12 @@ func (f *fakeTerm) sessionOf(w string) string {
 }
 
 func (f *fakeTerm) ListBlocks(_ context.Context, session string) ([]rex.Block, error) {
+	f.mu.Lock()
+	listing := f.listing
+	f.mu.Unlock()
+	if listing != nil {
+		listing(session)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.listErr != nil {
