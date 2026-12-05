@@ -880,7 +880,13 @@ gateway.
   (`retired`, `epic_closed`), the Epic's Hub inbox also keeps it once as an
   `attention` entry, `lead_departed`, and rings the Hub's personal agent
   (`wakeForDeparture`; `finishDeparture` rings after it releases the
-  handle's lock).
+  handle's lock). A lead departure settled after its Epic's lifecycle was
+  closed (a force-close while it was still unfinished) keeps nothing: a
+  closed Epic is not revived. The check and the entry are made under the
+  lifecycle lock, which a close holds while it records the Epic closed, so
+  an entry kept before the close stays history and none is kept after. An
+  unreadable lifecycle is not a closed one; the departure stays unfinished
+  and is tried again.
 - A hook-less departure (a crash, and possibly a closed pane) has nothing to
   react to, so a session with a live lead has a watcher: a detached
   `__internal watch <server> <session>` (`watcher.go`) whose every look
@@ -2156,7 +2162,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
   (its attention marks `waiting_on_the_human`, the blocked look's told
   episode; subject `waiting_on_the_human`, kept by the session's watcher,
   `watchAttention`) and each departure of the Epic's lead other than a quiet
-  one (subject `lead_departed`, kept by `finishDeparture`), with a body that
+  one settled before the Epic closed (subject `lead_departed`, kept by
+  `finishDeparture`), with a body that
   names the agent and the command to read or revive the Epic. The
   `dedupe_key` names the event, the Epic, the agent, and the occurrence (the
   wait's start, the departure's time), so one wait or one departure is kept

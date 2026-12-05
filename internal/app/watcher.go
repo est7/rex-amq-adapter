@@ -77,13 +77,38 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEn
 			at = t.UTC()
 		}
 		body := fmt.Sprintf("%s (%s), the lead of Epic %s, left its Rex session: it quit, crashed, or its pane closed. `rex-amq-adapter epic show %s --fields lifecycle,hand_back` says what it handed back; `rex-amq-adapter epic revive %s` brings it back.", rec.Handle, rec.Role, rec.SessionID, rec.SessionID, rec.SessionID)
-		x, err := e.keepAttentionInHub(ctx, rec, attentionLeadLeft, at.Format(time.RFC3339Nano), body)
+		x, err := e.keepLeadDeparted(ctx, rec, at.Format(time.RFC3339Nano), body)
 		if err != nil {
 			errs = append(errs, err)
 		}
 		return x, errors.Join(errs...)
 	}
 	return nil, errors.Join(errs...)
+}
+
+// keepLeadDeparted keeps the departure of rec, its Epic's lead, in the
+// Epic's Hub inbox (keepAttentionInHub), unless the Epic is closed: a closed
+// Epic is not revived, so the departure is no news for the Hub, and the
+// revive the entry offers would be refused. It decides under the lifecycle
+// lock, which a close holds while it records the Epic closed (finishClose),
+// so the close commits either before the check, and nothing is kept, or
+// after the entry, which stays history. The entry is a local file; it is
+// rung once the caller holds no lock. A lifecycle that cannot be read is not
+// a closed one: the error leaves the departure unfinished, to be retried.
+func (e Env) keepLeadDeparted(ctx context.Context, rec agent, key, body string) (*store.HubInboxEntry, error) {
+	unlock, err := e.Store.LockLifecycle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	lc, ok, err := e.Store.EpicLifecycle(rec.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if ok && lc.State == store.EpicClosed {
+		return nil, nil
+	}
+	return e.keepAttentionInHub(ctx, rec, attentionLeadLeft, key, body)
 }
 
 // watches reports whether r keeps its session's watcher running under its
