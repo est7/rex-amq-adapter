@@ -77,7 +77,8 @@ type Queue interface {
 type Env struct {
 	Paths store.Paths
 	Store store.Store
-	// Rex talks to the caller's server; RexOn to the server a record names.
+	// Rex talks to the caller's server; RexOn to the server a record names,
+	// reached only through rexOf (server_scope.go).
 	Rex   Terminal
 	RexOn func(server string) Terminal
 	// Crews finds crew and role prompts for an agent working in a

@@ -110,7 +110,7 @@ func (e Env) Retire(ctx context.Context, loc Location, r RetireRequest) (RetireR
 	// A tab it shared may now hold one agent, whose label it then follows.
 	tabs := e
 	tabs.Rex = on
-	tabs.followTab(ctx, target.SessionID, target.WindowID)
+	tabs.followTab(ctx, target.Server, target.SessionID, target.WindowID)
 	return res, nil
 }
 
@@ -145,9 +145,8 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 		res.Action, res.DepartReason = RetireAlreadyDeparted, target.departReason()
 		return target, nil, left, nil
 	}
-	on = e.Rex
-	if e.RexOn != nil && target.Server != "" {
-		on = e.RexOn(target.Server)
+	if on, err = e.rexOf(target.Server); err != nil {
+		return target, nil, left, err
 	}
 	if !r.Force {
 		rctx, cancel := context.WithTimeout(ctx, retireRexFor)

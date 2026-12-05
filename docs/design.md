@@ -733,6 +733,22 @@ started into one tab and a Claude control in another, each on this
 implementation; every agent named exactly the mates and joins it was due, the
 control none, and the queue ended empty.
 
+#### Server scope
+
+A session is one session id on one Rex server (`core.SessionKey`). Rex mints
+ids per server, so every membership decision compares both: `together`,
+admission's session facts and blockers, whether an adoption stays in its
+session, the crew claim, revive's link check, an undelivered notice's mates
+and occupant, a follower tab's agents, and the personal agents a Hub entry
+rings (only those on the Hub's server). Every Rex operation on a recorded
+agent or Epic goes through one selection, `rexOf`/`envOn`
+(`internal/app/server_scope.go`), to the client of the server the record
+names. With no client for that server it refuses, and never falls back to the
+caller's server. A record that names no server is the caller's. A block id
+handed to an `Env` already bound to its server needs no second selection.
+Disk paths stay keyed by session id, and `epic show|close|revive
+<session_id>` reads the Epic's server from disk.
+
 ### Crews and roles
 
 The Rex session is the team, and its task the Epic; two facts say what kind

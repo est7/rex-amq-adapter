@@ -185,7 +185,7 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	if err := e.Rex.RenameBlock(ctx, loc.Block, core.PaneLabel(rec.Handle, rec.Role, rec.Task)); err != nil {
 		return rec, fmt.Errorf("the role is recorded, but the pane label could not be set: %w", err)
 	}
-	e.followBlockTab(ctx, loc.Block)
+	e.followBlockTab(ctx, rec.Server, loc.Block)
 	return rec, nil
 }
 

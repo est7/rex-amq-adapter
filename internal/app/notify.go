@@ -282,11 +282,17 @@ func (e Env) livePersonals(ctx context.Context, n Notify) ([]agent, error) {
 			if hub != "" && hub.Dir() != n.hub || hub == "" && !sameOrWithin(r.Cwd, n.hub) {
 				continue
 			}
-			if n.hubKey != "" && (hub != "" && hub != n.hubKey || hub == "" && r.Server != n.hubKey.Server()) {
+			// The entry's Hub is on one server: its personal agents run
+			// there, whatever the policy kept under their session id says.
+			if n.hubKey != "" && (r.Server != n.hubKey.Server() || hub != "" && hub != n.hubKey) {
 				continue
 			}
 		}
-		if _, err := e.RexOn(r.Server).InspectBlock(ctx, r.BlockID); err != nil {
+		on, err := e.rexOf(r.Server)
+		if err == nil {
+			_, err = on.InspectBlock(ctx, r.BlockID)
+		}
+		if err != nil {
 			fmt.Fprintf(Diagnostics, "notify: %s is not reachable: %v\n", r.Handle, err)
 			continue
 		}

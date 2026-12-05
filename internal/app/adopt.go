@@ -608,7 +608,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	}
 	// The tab follows even when the pane label was right already: Rex names
 	// a new tab "Window <8-hex>", and a summoned agent's tab its launch label.
-	e.followTab(ctx, blk.SessionID, blk.WindowID)
+	e.followTab(ctx, rec.Server, blk.SessionID, blk.WindowID)
 	// The arrival gate, then the lease marked adopted, both only while the
 	// record is still the one this adoption committed, placement included:
 	// a gate that fails leaves the adoption unfinished for the next hook, a
@@ -908,14 +908,8 @@ func (e Env) ghostReason(ctx context.Context, server string, r agent) (string, b
 	if reason, gone := incarnationGone(r.Server, r.lease.Incarnation); gone {
 		return reason, true
 	}
-	on := e
-	if r.Server != "" && r.Server != server {
-		if e.RexOn == nil {
-			return "", false
-		}
-		on.Rex = e.RexOn(r.Server)
-	}
-	if on.Rex == nil {
+	on, err := e.envOn(r.Server)
+	if err != nil {
 		return "", false
 	}
 	return on.wouldPark(ctx, r)
@@ -1001,17 +995,11 @@ func blockers(recs []agent, session core.SessionKey, h core.Handle, layout map[s
 // (rex window move --to keeps the block, its process, and its agent). An
 // unreachable server, or a block Rex no longer places, proves no move.
 func (e Env) movedOut(ctx context.Context, server string, r agent) (rex.Block, bool) {
-	on := e
-	if r.Server != "" && r.Server != server {
-		if e.RexOn == nil {
-			return rex.Block{}, false
-		}
-		on.Rex = e.RexOn(r.Server)
-	}
-	if on.Rex == nil {
+	on, err := e.rexOf(r.Server)
+	if err != nil {
 		return rex.Block{}, false
 	}
-	b, err := on.Rex.InspectBlock(ctx, r.BlockID)
+	b, err := on.InspectBlock(ctx, r.BlockID)
 	if err != nil || b.SessionID == "" || b.WindowID == "" || b.SessionID == r.SessionID {
 		return rex.Block{}, false
 	}
@@ -1199,7 +1187,7 @@ func (e Env) SetTask(ctx context.Context, loc Location, task string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("the task is recorded, but the pane label could not be set: %w", err)
 	}
-	e.followBlockTab(ctx, loc.Block)
+	e.followBlockTab(ctx, rec.Server, loc.Block)
 	return label, nil
 }
 

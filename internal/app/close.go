@@ -323,9 +323,9 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
-	on := e.Rex
-	if e.RexOn != nil && epic.Server != "" {
-		on = e.RexOn(epic.Server)
+	on, err := e.rexOf(epic.Server)
+	if err != nil {
+		return res, err
 	}
 	if !r.Force {
 		if busy, err := e.unsettled(ctx, on, epic); err != nil {
@@ -613,9 +613,9 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 		}
 		return CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, LifecycleState: store.EpicClosed, Replayed: true}, true, nil
 	}
-	on := e.Rex
-	if e.RexOn != nil && op.Server != "" {
-		on = e.RexOn(op.Server)
+	on, err := e.rexOf(op.Server)
+	if err != nil {
+		return res, true, err
 	}
 	res, err = e.finishClose(ctx, on, core.SessionKey{Server: op.Server, SessionID: op.SessionID}, c, &op)
 	res.Replayed = true

@@ -277,9 +277,9 @@ func (e Env) linkEpic(ctx context.Context, o opener, session string) (linked boo
 		return false, err
 	}
 	defer unlock()
-	on := e.Rex
-	if e.RexOn != nil && o.server != "" {
-		on = e.RexOn(o.server)
+	on, err := e.rexOf(o.server)
+	if err != nil {
+		return false, err
 	}
 	if err := e.checkLinkableEpic(ctx, on, session); err != nil {
 		return false, err

@@ -172,9 +172,9 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 		}
 		res.Replayed = found
 	}
-	on := e
-	if e.RexOn != nil && lc.Server != "" {
-		on.Rex = e.RexOn(lc.Server)
+	on, err := e.envOn(lc.Server)
+	if err != nil {
+		return res, err
 	}
 	on.preview = r.DryRun
 	if _, err := on.Rex.InspectSession(ctx, r.Session); errors.Is(err, rex.ErrNotFound) {
@@ -776,7 +776,7 @@ func (e Env) respawn(ctx context.Context, key core.SessionKey, p revivePlan, rec
 		_ = os.Remove(script)
 		return "", err
 	}
-	block, err := e.openTab(ctx, key.SessionID, label, p.Cwd, []string{"/bin/sh", script})
+	block, err := e.openTab(ctx, key, label, p.Cwd, []string{"/bin/sh", script})
 	if err != nil {
 		return "", fmt.Errorf("open a tab for %s (a retry tells whether Rex opened it): %w", p.rec.Handle, err)
 	}

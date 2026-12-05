@@ -127,9 +127,9 @@ func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome,
 	if now.Server != rec.Server || now.BlockID != rec.BlockID {
 		return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
 	}
-	on := e
-	if e.RexOn != nil && now.Server != "" {
-		on.Rex = e.RexOn(now.Server)
+	on, err := e.envOn(now.Server)
+	if err != nil {
+		return deferredErr("no_rex_client", err), &now
 	}
 	return on.inject(ctx, r, now), &now
 }
