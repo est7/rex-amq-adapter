@@ -173,3 +173,59 @@ func TestASlotsNextActionQuotesItsPaths(t *testing.T) {
 		t.Fatalf("%q: %q %v", cmd, out, err)
 	}
 }
+
+// A dry run of a keyed retry whose first run created its session but died
+// before recording it decides as the open does (adoptCreated, read-only):
+// it previews the replay, whatever git-slot can do now, and the open then
+// replays that session.
+func TestADryRunPreviewsTheRecoveryOfACreatingOp(t *testing.T) {
+	e, term, loc, goal, stub := worktreeWorld(t)
+	req := EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-recover"}
+	repair := breakOpRecord(t, e, term, req.OpID)
+	first, err := openWithin(e, loc, req, slotOpenBudget)
+	if err == nil || first.SessionID != "session:epic-1" {
+		t.Fatalf("the first run: %+v %v", first, err)
+	}
+	repair()
+	if op, ok, err := e.Store.EpicOp(store.EpicOpOpen, req.OpID); err != nil || !ok || op.SessionID != "" || op.State != store.EpicCreating {
+		t.Fatalf("the op record: %+v %v %v", op, ok, err)
+	}
+	stub.set(func(s *stubState) { s.Capabilities = s.Capabilities[1:] })
+	req.DryRun = true
+	if res, err := openWithin(e, loc, req, slotOpenBudget); err != nil || !res.Replayed || !res.DryRun {
+		t.Fatalf("the dry run: %+v %v", res, err)
+	}
+	req.DryRun = false
+	if res, err := openWithin(e, loc, req, slotOpenBudget); !res.Replayed || res.SessionID != "session:epic-1" || hasReason(err, "worktree_git_slot_outdated") {
+		t.Fatalf("the open: %+v %v", res, err)
+	}
+	if got := stub.verbs("assign"); len(got) != 1 {
+		t.Fatalf("git-slot was asked %q", got)
+	}
+}
+
+// With no Hub, an agent (personal or standalone) lists the Epic worktrees
+// opened from its own session, and only the user every one.
+func TestANoHubSlotIsListedToItsOpenerAndTheUser(t *testing.T) {
+	e, _ := managedWorld(t)
+	now := time.Now().UTC()
+	for _, from := range []string{"session:me", "session:alone", ""} {
+		id, _ := store.AcquisitionID("op-" + strings.TrimPrefix(from, "session:"))
+		if err := e.Store.PutSlotAcquisition(store.SlotAcquisition{ID: id, OpID: "op-" + from, Name: "x", State: store.AcqDispatched, OpenerSessionID: from,
+			Repo: "/r", Branch: "epic/x-" + strings.TrimPrefix(from, "session:"), Base: "abc", CreatedAt: now, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		who  string
+		want int
+	}{{"session:me", 1}, {"session:alone", 1}, {"", 3}} {
+		got, err := e.scopeSlots(cockpitScope{agentSession: c.who})
+		if err != nil || len(got) != c.want {
+			t.Fatalf("%q lists %+v %v", c.who, got, err)
+		}
+		if c.who != "" && !strings.HasSuffix(got[0].Branch, strings.TrimPrefix(c.who, "session:")) {
+			t.Fatalf("%q lists another's %+v", c.who, got)
+		}
+	}
+}

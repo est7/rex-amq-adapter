@@ -298,10 +298,10 @@ func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePl
 	return worktreePlan{top: top, base: base}, nil
 }
 
-// acquirer is who an acquisition is recorded for: the open's Hub (or its
-// personal agent's session with none) and Rex server, and with an op id
-// the op's request hash, which a retry must match to use it.
-type acquirer struct{ hub, personalSession, server, hash string }
+// acquirer is who an acquisition is recorded for: the open's Hub (or, with
+// none, the session of the agent that opened it) and Rex server, and with
+// an op id the op's request hash, which a retry must match to use it.
+type acquirer struct{ hub, session, server, hash string }
 
 // acquireWorktree takes the slot the lead of an Epic named name starts in,
 // on plan, for dir (physical), and returns it with its acquisition. The
@@ -357,7 +357,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 	a := store.SlotAcquisition{ID: id, OpID: opID, RequestHash: by.hash, Name: name, State: store.AcqDispatched, Hub: by.hub, Server: by.server,
 		Repo: plan.top, Branch: branch, Base: plan.base, CreatedAt: now, UpdatedAt: now}
 	if by.hub == "" {
-		a.PersonalSessionID = by.personalSession
+		a.OpenerSessionID = by.session
 	}
 	// The dispatch boundary: from here on an assign may have run.
 	if err := e.Store.PutSlotAcquisition(a); err != nil {

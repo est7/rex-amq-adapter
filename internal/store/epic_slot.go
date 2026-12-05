@@ -66,12 +66,13 @@ type SlotAcquisition struct {
 	Name        string `json:"name"`
 	State       string `json:"state"`
 	// Hub is the Hub directory the Epic was opened for, "" for none; with
-	// none, PersonalSessionID is the personal agent's session that opened
-	// it, if a personal agent did. epic list shows an acquisition only to
-	// its own Hub (or, with none configured, its own caller).
-	Hub               string `json:"hub,omitempty"`
-	PersonalSessionID string `json:"personal_session_id,omitempty"`
-	Server            string `json:"server,omitempty"`
+	// none, OpenerSessionID is the session of the agent that opened it
+	// (personal or standalone), "" for the user with no agent. epic list
+	// shows an acquisition only to its own Hub, or with none to that agent,
+	// and to the user every one.
+	Hub             string `json:"hub,omitempty"`
+	OpenerSessionID string `json:"opener_session_id,omitempty"`
+	Server          string `json:"server,omitempty"`
 	// Repo is the repository's top level; Branch the branch asked for,
 	// starting at Base.
 	Repo   string `json:"repo"`
