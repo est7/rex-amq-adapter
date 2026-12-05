@@ -2194,6 +2194,22 @@ crew role, a custom one) is an ordinary crew member.
 | `personal` | personal | no | no | no | no | no | no | named by its prompt |
 | `consultant` | consultant | yes | no | no | no | no | no | its Hub's personal agents |
 
+The rows are one per role class (`core.RoleClass`: member, personal,
+consultant), and the classes and the gateway's operation kinds are
+enumerable (`core.RoleClasses`, `core.OpKinds`). Two coverage gates keep the
+tests from drifting behind them: `TestRoleCapsRows` holds an expected row,
+written apart from `RoleCaps`, and witness roles for every class (the
+unlabelled agent and a custom label among the members'), and
+`TestCanExchangeExhaustive` records, for each obligation it checks, the
+allowed and refused exchanges that witness it, and fails when a role class,
+an operation kind, an obligation of its own list, or the custom-role witness
+goes unwitnessed. A new class or operation kind therefore fails both until a
+test covers it.
+
+An unlabelled agent (`core.RoleNone`) is a member in every row; only
+admission tells it apart (`SessionFacts.Plain`): it makes its session no
+Epic's, and it keeps a personal agent out of it (OWL-36).
+
 ### Hub consults (L2)
 
 A consult is one launch of a consultant in a new tab of a live Hub session

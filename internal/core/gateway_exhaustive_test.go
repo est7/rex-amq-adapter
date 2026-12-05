@@ -1,9 +1,47 @@
 package core
 
 import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
+
+// The fixed placements and Hubs the exhaustive domain is built from.
+const (
+	srv1 = "unix:///rex-1.sock"
+	srv2 = "unix:///rex-2.sock"
+
+	sessA = "session:a"
+	sessB = "session:b"
+
+	hub1 = HubKey("unix:///rex-1.sock|/hub-1")
+	hub2 = HubKey("unix:///rex-1.sock|/hub-2")
+)
+
+// linkSets are the link sets the exhaustive domain decides under.
+var linkSets = [][]Link{
+	nil,
+	// Single Hub-keyed link: hub1 <-> (srv1, sessA).
+	{{Hub: hub1, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
+	// Single session-keyed link: personal@(srv1, sessB) <-> epic@(srv1, sessA).
+	{{Personal: SessionKey{Server: srv1, SessionID: sessB}, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
+	// Multiple links mixing Hub-keyed, session-keyed, and cross-server Epics.
+	{
+		{Hub: hub1, Epic: SessionKey{Server: srv1, SessionID: sessA}},
+		{Personal: SessionKey{Server: srv1, SessionID: sessA}, Epic: SessionKey{Server: srv1, SessionID: sessB}},
+		{Hub: hub2, Epic: SessionKey{Server: srv2, SessionID: sessA}},
+	},
+	// Degenerate link whose Personal session is unplaced and Hub is empty: must never match.
+	{{Personal: SessionKey{}, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
+}
 
 // TestCanExchangeExhaustive exhaustively verifies core.CanExchange across a
 // finite equivalence-class domain of endpoints, operations, Addressed fences
@@ -11,382 +49,11 @@ import (
 // independent declarative policy obligations (negative safety invariants and
 // positive permission obligations) plus focused precedence tables for boundary
 // reason codes.
+// The role-coverage gate (gatewayCoverageGaps) then requires that run to
+// witness every role class, operation kind, and obligation.
 func TestCanExchangeExhaustive(t *testing.T) {
-	const (
-		srv1 = "unix:///rex-1.sock"
-		srv2 = "unix:///rex-2.sock"
-
-		sessA = "session:a"
-		sessB = "session:b"
-
-		hub1 = HubKey("unix:///rex-1.sock|/hub-1")
-		hub2 = HubKey("unix:///rex-1.sock|/hub-2")
-	)
-
-	type placement struct {
-		server  string
-		session string
-	}
-	placements := []placement{
-		{"", ""},      // completely unplaced
-		{srv1, ""},    // server only (still unplaced)
-		{"", sessA},   // session only (still unplaced)
-		{srv1, sessA}, // placed on srv1 / sessA
-		{srv1, sessB}, // placed on srv1 / sessB
-		{srv2, sessA}, // placed on srv2 / sessA (same session id, different server)
-	}
-
-	roles := []string{
-		"",
-		"implementer",
-		"reviewer",
-		PersonalRole,
-		ConsultantRole,
-	}
-
-	hubs := []HubKey{"", hub1, hub2}
-
-	opKinds := []OpKind{
-		OpSend,
-		OpReply,
-		OpNotify,
-		OpOperatorRelay,
-	}
-
-	linkSets := [][]Link{
-		nil,
-		// Single Hub-keyed link: hub1 <-> (srv1, sessA).
-		{{Hub: hub1, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
-		// Single session-keyed link: personal@(srv1, sessB) <-> epic@(srv1, sessA).
-		{{Personal: SessionKey{Server: srv1, SessionID: sessB}, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
-		// Multiple links mixing Hub-keyed, session-keyed, and cross-server Epics.
-		{
-			{Hub: hub1, Epic: SessionKey{Server: srv1, SessionID: sessA}},
-			{Personal: SessionKey{Server: srv1, SessionID: sessA}, Epic: SessionKey{Server: srv1, SessionID: sessB}},
-			{Hub: hub2, Epic: SessionKey{Server: srv2, SessionID: sessA}},
-		},
-		// Degenerate link whose Personal session is unplaced and Hub is empty: must never match.
-		{{Personal: SessionKey{}, Epic: SessionKey{Server: srv1, SessionID: sessA}}},
-	}
-
-	// Build finite representative sender and recipient universes.
-	// CanExchange inspects sender.Handle only via equality with recipient.Handle,
-	// so fixing sender.Handle="h1" and varying recipient.Handle over {"h1","h2"}
-	// covers both self and distinct-handle equivalence classes without loss.
-	var senders []Endpoint
-	for _, role := range roles {
-		for _, p := range placements {
-			for _, h := range hubs {
-				if role != PersonalRole && role != ConsultantRole && h == hub2 {
-					continue
-				}
-				senders = append(senders, Endpoint{
-					Handle:     "h1",
-					Role:       role,
-					Server:     p.server,
-					SessionID:  p.session,
-					Generation: 1,
-					Hub:        h,
-				})
-			}
-		}
-	}
-
-	var recipients []Endpoint
-	for _, handle := range []Handle{"h1", "h2"} {
-		for _, role := range roles {
-			for _, p := range placements {
-				for _, lead := range []bool{false, true} {
-					for _, h := range hubs {
-						if role != PersonalRole && role != ConsultantRole && h == hub2 {
-							continue
-						}
-						recipients = append(recipients, Endpoint{
-							Handle:     handle,
-							Role:       role,
-							Server:     p.server,
-							SessionID:  p.session,
-							Generation: 1,
-							Lead:       lead,
-							Hub:        h,
-						})
-					}
-				}
-			}
-		}
-	}
-
-	type baseOpSpec struct {
-		kind             OpKind
-		controlRequestID string
-		system           bool
-		hub              HubKey
-		unverified       bool
-	}
-	var baseOps []baseOpSpec
-	for _, kind := range opKinds {
-		reqIDs := []string{"", "req-1"}
-		opHubs := []HubKey{""}
-		if kind == OpOperatorRelay {
-			opHubs = []HubKey{"", hub1, hub2}
-		}
-		for _, reqID := range reqIDs {
-			for _, sys := range []bool{false, true} {
-				for _, oh := range opHubs {
-					for _, unv := range []bool{false, true} {
-						baseOps = append(baseOps, baseOpSpec{
-							kind:             kind,
-							controlRequestID: reqID,
-							system:           sys,
-							hub:              oh,
-							unverified:       unv,
-						})
-					}
-				}
-			}
-		}
-	}
-
-	// Build Addressed snapshots whose placement fence matches recipient while
-	// non-fence historical metadata (Handle, Role, Lead, Hub) differs, reflecting
-	// real provenance records stored before an in-place role/lead/Hub change.
-	driftedAddressed := func(r Endpoint) Endpoint {
-		otherRole := "implementer"
-		if r.Role == "implementer" {
-			otherRole = "implementer"
-		}
-		otherHub := hub1
-		if r.Hub == hub1 {
-			otherHub = hub2
-		}
-		otherHandle := Handle("stale-handle")
-		if r.Handle == otherHandle {
-			otherHandle = "other-handle"
-		}
-		return Endpoint{
-			Handle:     otherHandle,
-			Role:       otherRole,
-			Server:     r.Server,
-			SessionID:  r.SessionID,
-			Generation: r.Generation,
-			Lead:       !r.Lead,
-			Hub:        otherHub,
-		}
-	}
-
-	mismatchAddressed := func(r Endpoint) [3]Endpoint {
-		badSrv := r
-		if badSrv.Server == srv1 {
-			badSrv.Server = srv2
-		} else {
-			badSrv.Server = srv1
-		}
-		badSess := r
-		if badSess.SessionID == sessA {
-			badSess.SessionID = sessB
-		} else {
-			badSess.SessionID = sessA
-		}
-		badGen := r
-		badGen.Generation = r.Generation + 1
-		return [3]Endpoint{badSrv, badSess, badGen}
-	}
-
-	hasHubEpicLink := func(links []Link, epic SessionKey, hub HubKey) bool {
-		return hub != "" && slices.ContainsFunc(links, func(l Link) bool {
-			return l.Epic == epic && l.Hub == hub
-		})
-	}
-
-	var checked int64
-
-	for _, links := range linkSets {
-		for _, s := range senders {
-			sPlaced := s.Server != "" && s.SessionID != ""
-			for _, r := range recipients {
-				rPlaced := r.Server != "" && r.SessionID != ""
-				exactAddr := r
-				driftedAddr := driftedAddressed(r)
-				mismatches := mismatchAddressed(r)
-
-				for _, spec := range baseOps {
-					baseOp := Operation{
-						Kind:             spec.kind,
-						ControlRequestID: spec.controlRequestID,
-						System:           spec.system,
-						Hub:              spec.hub,
-						Unverified:       spec.unverified,
-					}
-					got := CanExchange(s, r, baseOp, links)
-					checked++
-
-					// Obligation 1: Addressed fence dominance and placement-only sensitivity.
-					// Any Server, SessionID, or Generation mismatch must deny with ReasonFenced
-					// regardless of Unverified, System, OpKind, Self, or Links.
-					for _, bad := range mismatches {
-						opFenced := baseOp
-						b := bad
-						opFenced.Addressed = &b
-						d := CanExchange(s, r, opFenced, links)
-						checked++
-						if d.Allow || d.Reason != ReasonFenced {
-							t.Fatalf("Addressed fence dominance violated: got=%+v for s=%+v r=%+v op=%+v addr=%+v", d, s, r, opFenced, b)
-						}
-					}
-					// Matching (Server, SessionID, Generation) must preserve the live policy
-					// decision both when exact and when historical Handle/Role/Lead/Hub drifted.
-					for _, okAddr := range []Endpoint{exactAddr, driftedAddr} {
-						opMatched := baseOp
-						a := okAddr
-						opMatched.Addressed = &a
-						d := CanExchange(s, r, opMatched, links)
-						checked++
-						if d != got {
-							t.Fatalf("Addressed non-fence metadata changed decision: base=%+v matched=%+v for s=%+v r=%+v addr=%+v op=%+v",
-								got, d, s, r, a, baseOp)
-						}
-					}
-
-					// Obligation 2: Unverified fail-closed for Stealth (Personal and
-					// Consultant) recipients; Unverified must not alter decisions for
-					// non-Stealth recipients.
-					if baseOp.Unverified {
-						if r.Role == PersonalRole || r.Role == ConsultantRole {
-							if got.Allow || got.Reason != ReasonUnverified {
-								t.Fatalf("Unverified fail-closed violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-							}
-							continue
-						}
-						verifiedOp := baseOp
-						verifiedOp.Unverified = false
-						if v := CanExchange(s, r, verifiedOp, links); got != v {
-							t.Fatalf("Unverified altered non-Stealth decision: unverified=%+v verified=%+v for s=%+v r=%+v op=%+v",
-								got, v, s, r, baseOp)
-						}
-					}
-
-					// Obligation 3: Consultant isolation and Personal <-> Consultant channel.
-					// Checked before OpNotify, OpOperatorRelay, self, and all generic rules:
-					// a consultant exchanges only verified, non-system OpSend/OpReply with a
-					// placed Personal agent in the same session or same nonempty Hub, never
-					// with itself, another consultant, an Epic member, or via links.
-					if s.Role == ConsultantRole || r.Role == ConsultantRole {
-						otherIsPersonal := (s.Role == ConsultantRole && r.Role == PersonalRole) ||
-							(r.Role == ConsultantRole && s.Role == PersonalRole)
-						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
-						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
-						wantAllow := otherIsPersonal && ordinary && sPlaced && rPlaced && sameScope
-						wantReason := ReasonConsultIsolated
-						if wantAllow {
-							wantReason = ReasonPersonalConsult
-						} else if otherIsPersonal && ordinary && (!sPlaced || !rPlaced) {
-							wantReason = ReasonUnplaced
-						}
-						if got.Allow != wantAllow || got.Reason != wantReason {
-							t.Fatalf("Consultant policy violated: got=%+v wantAllow=%v wantReason=%s for s=%+v r=%+v op=%+v links=%+v",
-								got, wantAllow, wantReason, s, r, baseOp, links)
-						}
-						continue
-					}
-
-					// Obligation 4: OpOperatorRelay is dedicated to system self-mail to the
-					// placed lead of a Hub-linked Epic and never falls through to self or
-					// generic rules.
-					if baseOp.Kind == OpOperatorRelay {
-						wantAllow := baseOp.System && s.Handle == r.Handle && r.Lead &&
-							rPlaced && hasHubEpicLink(links, r.Session(), baseOp.Hub)
-						if got.Allow != wantAllow {
-							t.Fatalf("OpOperatorRelay policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
-								got, wantAllow, s, r, baseOp, links)
-						}
-						if wantAllow && got.Reason != ReasonOperatorRelay {
-							t.Fatalf("OpOperatorRelay allowed with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && got.Reason != ReasonRelayNotLinked {
-							t.Fatalf("OpOperatorRelay denied with wrong reason: got=%+v", got)
-						}
-						continue
-					}
-
-					// Obligation 5: System OpNotify to a Personal agent in its own name, and
-					// positive self-delivery obligation for all other non-relay self ops
-					// (Consultant self-mail was already denied in Obligation 3).
-					if s.Handle == r.Handle {
-						if baseOp.Kind == OpNotify && baseOp.System && r.Role == PersonalRole {
-							if got.Allow != rPlaced {
-								t.Fatalf("OpNotify placement rule violated: got=%+v rPlaced=%v for r=%+v", got, rPlaced, r)
-							}
-							if rPlaced && got.Reason != ReasonNotify {
-								t.Fatalf("OpNotify allowed with wrong reason: got=%+v", got)
-							}
-							if !rPlaced && got.Reason != ReasonUnplaced {
-								t.Fatalf("OpNotify unplaced denied with wrong reason: got=%+v", got)
-							}
-						} else if !got.Allow || got.Reason != ReasonSelf {
-							t.Fatalf("Self-delivery positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-						}
-						continue
-					}
-
-					// Obligation 6: Personal <-> Personal peers (both positive and negative).
-					if s.Role == PersonalRole && r.Role == PersonalRole {
-						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
-						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
-						wantAllow := ordinary && sPlaced && rPlaced && sameScope
-						if got.Allow != wantAllow {
-							t.Fatalf("Personal peer policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
-								got, wantAllow, s, r, baseOp)
-						}
-						if wantAllow && got.Reason != ReasonPersonalPeer {
-							t.Fatalf("Personal peer allowed with wrong reason: got=%+v", got)
-						}
-						continue
-					}
-
-					// Obligation 7: a Personal agent mails no Epic member, linked or not
-					// (Consultant was handled in Obligation 3): what an Epic tells the
-					// user goes through the Hub's inbox.
-					if s.Role == PersonalRole || r.Role == PersonalRole {
-						if got.Allow || got.Reason != ReasonPersonalOnly {
-							t.Fatalf("Personal/member isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
-								got, s, r, baseOp, links)
-						}
-						continue
-					}
-
-					// Obligation 8: Non-Personal, non-Consultant recipient must be placed.
-					if !rPlaced {
-						if got.Allow || got.Reason != ReasonUnplaced {
-							t.Fatalf("Unplaced recipient rule violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-						}
-						continue
-					}
-
-					// Obligation 9: Outside (unplaced) sender reaches placed members
-					// (Personal and Consultant were handled in Obligations 3, 6, and 7).
-					if !sPlaced {
-						if !got.Allow || got.Reason != ReasonOutside {
-							t.Fatalf("Outside sender rule violated: got=%+v for s=%+v r=%+v", got, s, r)
-						}
-						continue
-					}
-
-					// Obligation 10: Cross-Epic isolation for placed non-Personal, non-Consultant peers.
-					if s.Session() != r.Session() {
-						if got.Allow || got.Reason != ReasonCrossEpic {
-							t.Fatalf("Cross-Epic isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
-								got, s, r, baseOp, links)
-						}
-						continue
-					}
-
-					// Obligation 11: Same-Epic ordinary peers positive obligation.
-					if !got.Allow || got.Reason != ReasonSameEpic {
-						t.Fatalf("Same-Epic peer positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-					}
-				}
-			}
-		}
+	if gaps := gatewayCoverageGaps(exerciseGateway(t, gatewayRoles, OpKinds())); len(gaps) != 0 {
+		t.Errorf("role-coverage gate: %q", gaps)
 	}
 
 	// Focused boundary table pinning exact denial/allow reasons where multiple rules overlap.
@@ -650,7 +317,7 @@ func TestCanExchangeExhaustive(t *testing.T) {
 				sLead := s
 				sLead.Lead = true
 				for _, r := range probeRecipients {
-					for _, kind := range opKinds {
+					for _, kind := range OpKinds() {
 						for _, sys := range []bool{false, true} {
 							for _, unv := range []bool{false, true} {
 								base := Operation{Kind: kind, System: sys, Unverified: unv}
@@ -681,5 +348,588 @@ func TestCanExchangeExhaustive(t *testing.T) {
 		}
 	})
 
+}
+
+// exerciseGateway checks CanExchange's obligations over the domain built from
+// roles and opKinds, and returns what it witnessed. drop names obligations
+// whose checks are left out, as if their expect call were deleted: the gate's
+// own test uses it to show a removed check fails the gate.
+func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind, drop ...string) *gatewayWitnesses {
+	t.Helper()
+	type placement struct {
+		server  string
+		session string
+	}
+	placements := []placement{
+		{"", ""},      // completely unplaced
+		{srv1, ""},    // server only (still unplaced)
+		{"", sessA},   // session only (still unplaced)
+		{srv1, sessA}, // placed on srv1 / sessA
+		{srv1, sessB}, // placed on srv1 / sessB
+		{srv2, sessA}, // placed on srv2 / sessA (same session id, different server)
+	}
+
+	hubs := []HubKey{"", hub1, hub2}
+
+	// Build finite representative sender and recipient universes.
+	// CanExchange inspects sender.Handle only via equality with recipient.Handle,
+	// so fixing sender.Handle="h1" and varying recipient.Handle over {"h1","h2"}
+	// covers both self and distinct-handle equivalence classes without loss.
+	var senders []Endpoint
+	for _, role := range roles {
+		for _, p := range placements {
+			for _, h := range hubs {
+				if role != PersonalRole && role != ConsultantRole && h == hub2 {
+					continue
+				}
+				senders = append(senders, Endpoint{
+					Handle:     "h1",
+					Role:       role,
+					Server:     p.server,
+					SessionID:  p.session,
+					Generation: 1,
+					Hub:        h,
+				})
+			}
+		}
+	}
+
+	var recipients []Endpoint
+	for _, handle := range []Handle{"h1", "h2"} {
+		for _, role := range roles {
+			for _, p := range placements {
+				for _, lead := range []bool{false, true} {
+					for _, h := range hubs {
+						if role != PersonalRole && role != ConsultantRole && h == hub2 {
+							continue
+						}
+						recipients = append(recipients, Endpoint{
+							Handle:     handle,
+							Role:       role,
+							Server:     p.server,
+							SessionID:  p.session,
+							Generation: 1,
+							Lead:       lead,
+							Hub:        h,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	type baseOpSpec struct {
+		kind             OpKind
+		controlRequestID string
+		system           bool
+		hub              HubKey
+		unverified       bool
+	}
+	var baseOps []baseOpSpec
+	for _, kind := range opKinds {
+		reqIDs := []string{"", "req-1"}
+		opHubs := []HubKey{""}
+		if kind == OpOperatorRelay {
+			opHubs = []HubKey{"", hub1, hub2}
+		}
+		for _, reqID := range reqIDs {
+			for _, sys := range []bool{false, true} {
+				for _, oh := range opHubs {
+					for _, unv := range []bool{false, true} {
+						baseOps = append(baseOps, baseOpSpec{
+							kind:             kind,
+							controlRequestID: reqID,
+							system:           sys,
+							hub:              oh,
+							unverified:       unv,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	// Build Addressed snapshots whose placement fence matches recipient while
+	// non-fence historical metadata (Handle, Role, Lead, Hub) differs, reflecting
+	// real provenance records stored before an in-place role/lead/Hub change.
+	driftedAddressed := func(r Endpoint) Endpoint {
+		otherRole := "implementer"
+		if r.Role == "implementer" {
+			otherRole = "implementer"
+		}
+		otherHub := hub1
+		if r.Hub == hub1 {
+			otherHub = hub2
+		}
+		otherHandle := Handle("stale-handle")
+		if r.Handle == otherHandle {
+			otherHandle = "other-handle"
+		}
+		return Endpoint{
+			Handle:     otherHandle,
+			Role:       otherRole,
+			Server:     r.Server,
+			SessionID:  r.SessionID,
+			Generation: r.Generation,
+			Lead:       !r.Lead,
+			Hub:        otherHub,
+		}
+	}
+
+	mismatchAddressed := func(r Endpoint) [3]Endpoint {
+		badSrv := r
+		if badSrv.Server == srv1 {
+			badSrv.Server = srv2
+		} else {
+			badSrv.Server = srv1
+		}
+		badSess := r
+		if badSess.SessionID == sessA {
+			badSess.SessionID = sessB
+		} else {
+			badSess.SessionID = sessA
+		}
+		badGen := r
+		badGen.Generation = r.Generation + 1
+		return [3]Endpoint{badSrv, badSess, badGen}
+	}
+
+	hasHubEpicLink := func(links []Link, epic SessionKey, hub HubKey) bool {
+		return hub != "" && slices.ContainsFunc(links, func(l Link) bool {
+			return l.Epic == epic && l.Hub == hub
+		})
+	}
+
+	var checked int64
+	w := newGatewayWitnesses(drop)
+
+	for _, links := range linkSets {
+		for _, s := range senders {
+			sPlaced := s.Server != "" && s.SessionID != ""
+			for _, r := range recipients {
+				rPlaced := r.Server != "" && r.SessionID != ""
+				exactAddr := r
+				driftedAddr := driftedAddressed(r)
+				mismatches := mismatchAddressed(r)
+
+				for _, spec := range baseOps {
+					baseOp := Operation{
+						Kind:             spec.kind,
+						ControlRequestID: spec.controlRequestID,
+						System:           spec.system,
+						Hub:              spec.hub,
+						Unverified:       spec.unverified,
+					}
+					got := CanExchange(s, r, baseOp, links)
+					checked++
+					w.decided(s, r, baseOp, got)
+
+					// Obligation 1: Addressed fence dominance and placement-only sensitivity.
+					// Any Server, SessionID, or Generation mismatch must deny with ReasonFenced
+					// regardless of Unverified, System, OpKind, Self, or Links.
+					for _, bad := range mismatches {
+						opFenced := baseOp
+						b := bad
+						opFenced.Addressed = &b
+						d := CanExchange(s, r, opFenced, links)
+						checked++
+						w.expect(t, "fence", d, false, ReasonFenced, s, r, opFenced)
+					}
+					// Matching (Server, SessionID, Generation) must preserve the live policy
+					// decision both when exact and when historical Handle/Role/Lead/Hub drifted.
+					for _, okAddr := range []Endpoint{exactAddr, driftedAddr} {
+						opMatched := baseOp
+						a := okAddr
+						opMatched.Addressed = &a
+						d := CanExchange(s, r, opMatched, links)
+						checked++
+						w.expect(t, "addressed_metadata", d, got.Allow, got.Reason, s, r, opMatched)
+					}
+
+					// Obligation 2: Unverified fail-closed for Stealth (Personal and
+					// Consultant) recipients; Unverified must not alter decisions for
+					// non-Stealth recipients.
+					if baseOp.Unverified {
+						if r.Role == PersonalRole || r.Role == ConsultantRole {
+							w.expect(t, "unverified_stealth", got, false, ReasonUnverified, s, r, baseOp)
+							continue
+						}
+						verifiedOp := baseOp
+						verifiedOp.Unverified = false
+						v := CanExchange(s, r, verifiedOp, links)
+						w.expect(t, "unverified_neutral", got, v.Allow, v.Reason, s, r, baseOp)
+					}
+
+					// Obligation 3: Consultant isolation and Personal <-> Consultant channel.
+					// Checked before OpNotify, OpOperatorRelay, self, and all generic rules:
+					// a consultant exchanges only verified, non-system OpSend/OpReply with a
+					// placed Personal agent in the same session or same nonempty Hub, never
+					// with itself, another consultant, an Epic member, or via links.
+					if s.Role == ConsultantRole || r.Role == ConsultantRole {
+						otherIsPersonal := (s.Role == ConsultantRole && r.Role == PersonalRole) ||
+							(r.Role == ConsultantRole && s.Role == PersonalRole)
+						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
+						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
+						wantAllow := otherIsPersonal && ordinary && sPlaced && rPlaced && sameScope
+						wantReason := ReasonConsultIsolated
+						if wantAllow {
+							wantReason = ReasonPersonalConsult
+						} else if otherIsPersonal && ordinary && (!sPlaced || !rPlaced) {
+							wantReason = ReasonUnplaced
+						}
+						w.expect(t, "consultant", got, wantAllow, wantReason, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 4: OpOperatorRelay is dedicated to system self-mail to the
+					// placed lead of a Hub-linked Epic and never falls through to self or
+					// generic rules.
+					if baseOp.Kind == OpOperatorRelay {
+						wantAllow := baseOp.System && s.Handle == r.Handle && r.Lead &&
+							rPlaced && hasHubEpicLink(links, r.Session(), baseOp.Hub)
+						wantReason := ReasonRelayNotLinked
+						if wantAllow {
+							wantReason = ReasonOperatorRelay
+						}
+						w.expect(t, "operator_relay", got, wantAllow, wantReason, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 5: System OpNotify to a Personal agent in its own name, and
+					// positive self-delivery obligation for all other non-relay self ops
+					// (Consultant self-mail was already denied in Obligation 3).
+					if s.Handle == r.Handle {
+						if baseOp.Kind == OpNotify && baseOp.System && r.Role == PersonalRole {
+							wantReason := ReasonUnplaced
+							if rPlaced {
+								wantReason = ReasonNotify
+							}
+							w.expect(t, "notify", got, rPlaced, wantReason, s, r, baseOp)
+						} else {
+							w.expect(t, "self", got, true, ReasonSelf, s, r, baseOp)
+						}
+						continue
+					}
+
+					// Obligation 6: Personal <-> Personal peers (both positive and negative).
+					if s.Role == PersonalRole && r.Role == PersonalRole {
+						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
+						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
+						wantAllow := ordinary && sPlaced && rPlaced && sameScope
+						wantReason := ReasonPersonalOnly
+						switch {
+						case wantAllow:
+							wantReason = ReasonPersonalPeer
+						case ordinary && (!sPlaced || !rPlaced):
+							wantReason = ReasonUnplaced
+						}
+						w.expect(t, "personal_peer", got, wantAllow, wantReason, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 7: a Personal agent mails no Epic member, linked or not
+					// (Consultant was handled in Obligation 3): what an Epic tells the
+					// user goes through the Hub's inbox.
+					if s.Role == PersonalRole || r.Role == PersonalRole {
+						w.expect(t, "personal_isolation", got, false, ReasonPersonalOnly, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 8: Non-Personal, non-Consultant recipient must be placed.
+					if !rPlaced {
+						w.expect(t, "unplaced_recipient", got, false, ReasonUnplaced, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 9: Outside (unplaced) sender reaches placed members
+					// (Personal and Consultant were handled in Obligations 3, 6, and 7).
+					if !sPlaced {
+						w.expect(t, "outside_sender", got, true, ReasonOutside, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 10: Cross-Epic isolation for placed non-Personal, non-Consultant peers.
+					if s.Session() != r.Session() {
+						w.expect(t, "cross_epic", got, false, ReasonCrossEpic, s, r, baseOp)
+						continue
+					}
+
+					// Obligation 11: Same-Epic ordinary peers positive obligation.
+					w.expect(t, "same_epic", got, true, ReasonSameEpic, s, r, baseOp)
+				}
+			}
+		}
+	}
 	t.Logf("exhaustively verified %d CanExchange evaluations across %d link sets (including drifted Addressed metadata)", checked, len(linkSets))
+	return w
+}
+
+// gatewayRoles is the role domain TestCanExchangeExhaustive exercises: one
+// role of each class (RoleClasses), the unlabelled agent (RoleNone), built-in
+// crew roles, and a custom label.
+var gatewayRoles = []string{RoleNone, "implementer", "reviewer", "translator", PersonalRole, ConsultantRole}
+
+// builtinMemberRoles are the crew roles the adapter ships; a role of the
+// member class outside them (and not RoleNone) is a custom label.
+var builtinMemberRoles = []string{"architect", "implementer", "reviewer"}
+
+// gatewayObligation is one of CanExchange's obligations: the rule an expect
+// call of TestCanExchangeExhaustive asserts, and whether the domain must
+// witness it allowing an exchange, refusing one, or both.
+type gatewayObligation struct {
+	id            string
+	allow, refuse bool
+}
+
+// gatewayObligations are written down apart from CanExchange; the coverage
+// gate fails when one is not witnessed as it requires.
+var gatewayObligations = []gatewayObligation{
+	{"fence", false, true},
+	{"addressed_metadata", true, true},
+	{"unverified_stealth", false, true},
+	{"unverified_neutral", true, true},
+	{"consultant", true, true},
+	{"operator_relay", true, true},
+	{"notify", true, true},
+	{"self", true, false},
+	{"personal_peer", true, true},
+	{"personal_isolation", false, true},
+	{"unplaced_recipient", false, true},
+	{"outside_sender", true, false},
+	{"cross_epic", false, true},
+	{"same_epic", true, false},
+}
+
+// gatewayWitnesses is what one exhaustive run exercised: the decisions each
+// obligation's expect call asserted, counted [refused, allowed]; each role
+// class and operation kind decided on; and the roles that actually stood as
+// sender and as recipient.
+type gatewayWitnesses struct {
+	obligations         map[string][2]int
+	classes             map[RoleClass][2]int
+	ops                 map[OpKind]int
+	senders, recipients map[string]bool
+	drop                []string
+}
+
+func newGatewayWitnesses(drop []string) *gatewayWitnesses {
+	return &gatewayWitnesses{obligations: map[string][2]int{}, classes: map[RoleClass][2]int{}, ops: map[OpKind]int{},
+		senders: map[string]bool{}, recipients: map[string]bool{}, drop: drop}
+}
+
+// expect is an obligation's assertion and its witness in one call: it fails
+// t unless d allows or refuses as wanted, for reason, and counts d as the
+// obligation's witness only then. Leaving the call out leaves out both; drop
+// (exerciseGateway) leaves it out for the gate's own test.
+func (w *gatewayWitnesses) expect(t testing.TB, obligation string, d Decision, allow bool, reason string, s, r Endpoint, op Operation) {
+	if len(w.drop) > 0 && slices.Contains(w.drop, obligation) {
+		return
+	}
+	if d.Allow != allow || d.Reason != reason {
+		t.Fatalf("obligation %s violated: got=%+v want allow=%v reason=%s for s=%+v r=%+v op=%+v", obligation, d, allow, reason, s, r, op)
+	}
+	c := w.obligations[obligation]
+	c[b2i(d.Allow)]++
+	w.obligations[obligation] = c
+}
+
+// decided records a base decision: the classes and roles of both ends, and
+// the operation kind.
+func (w *gatewayWitnesses) decided(s, r Endpoint, op Operation, d Decision) {
+	for _, class := range []RoleClass{ClassOf(s.Role), ClassOf(r.Role)} {
+		c := w.classes[class]
+		c[b2i(d.Allow)]++
+		w.classes[class] = c
+	}
+	w.senders[s.Role], w.recipients[r.Role] = true, true
+	w.ops[op.Kind]++
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// isCustom reports whether role is a custom label: a member's role that is
+// neither RoleNone nor a built-in crew role.
+func isCustom(role string) bool {
+	return role != RoleNone && ClassOf(role) == ClassMember && !slices.Contains(builtinMemberRoles, role)
+}
+
+// gatewayCoverageGaps is the role-coverage gate: what the exercised domain
+// fails to witness. Every role class (RoleClasses) must be seen allowed and
+// refused, every operation kind (OpKinds) exercised, every obligation of
+// gatewayObligations asserted and witnessed both ways it applies (and no
+// undeclared one asserted), and an unlabelled agent and a custom-labelled
+// one must each have stood as sender and as recipient. It compares the domain
+// to these independent lists, never to decisions derived from CanExchange.
+func gatewayCoverageGaps(w *gatewayWitnesses) []string {
+	var gaps []string
+	for _, c := range RoleClasses() {
+		if n := w.classes[c]; n[0] == 0 || n[1] == 0 {
+			gaps = append(gaps, fmt.Sprintf("role class %s: %d refused, %d allowed exchanges witnessed", c, n[0], n[1]))
+		}
+	}
+	for _, k := range OpKinds() {
+		if w.ops[k] == 0 {
+			gaps = append(gaps, fmt.Sprintf("operation kind %s: never exercised", k))
+		}
+	}
+	for _, o := range gatewayObligations {
+		n := w.obligations[o.id]
+		if o.refuse && n[0] == 0 {
+			gaps = append(gaps, fmt.Sprintf("obligation %s: no refusal witnessed", o.id))
+		}
+		if o.allow && n[1] == 0 {
+			gaps = append(gaps, fmt.Sprintf("obligation %s: no allowed exchange witnessed", o.id))
+		}
+	}
+	for id := range w.obligations {
+		if !slices.ContainsFunc(gatewayObligations, func(o gatewayObligation) bool { return o.id == id }) {
+			gaps = append(gaps, fmt.Sprintf("obligation %s: asserted but not declared", id))
+		}
+	}
+	for side, roles := range map[string]map[string]bool{"sender": w.senders, "recipient": w.recipients} {
+		if !roles[RoleNone] {
+			gaps = append(gaps, "no unlabelled (RoleNone) "+side)
+		}
+		custom := false
+		for r := range roles {
+			custom = custom || isCustom(r)
+		}
+		if !custom {
+			gaps = append(gaps, "no custom-role "+side)
+		}
+	}
+	slices.Sort(gaps)
+	return gaps
+}
+
+// declaredOpKinds are the OpKind constants the package declares, whatever
+// their spelling: its non-test files, plus extra sources, type-checked, with
+// every package-level constant of type OpKind read from the type scope.
+func declaredOpKinds(t testing.TB, extra ...string) []OpKind {
+	t.Helper()
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed []*ast.File
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		pf, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, pf)
+	}
+	for i, src := range extra {
+		pf, err := parser.ParseFile(fset, fmt.Sprintf("extra%d.go", i), src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, pf)
+	}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	pkg, err := conf.Check("github.com/est7/rex-amq-adapter/internal/core", fset, parsed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opKind := pkg.Scope().Lookup("OpKind").Type()
+	var out []OpKind
+	for _, name := range pkg.Scope().Names() {
+		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), opKind) {
+			out = append(out, OpKind(constant.StringVal(c.Val())))
+		}
+	}
+	return out
+}
+
+// opKindDrift is what OpKinds and the OpKind constants file declares disagree
+// on.
+func opKindDrift(declared, listed []OpKind) []string {
+	var gaps []string
+	for _, k := range declared {
+		if !slices.Contains(listed, k) {
+			gaps = append(gaps, fmt.Sprintf("operation kind %s: declared but not in OpKinds", k))
+		}
+	}
+	for _, k := range listed {
+		if !slices.Contains(declared, k) {
+			gaps = append(gaps, fmt.Sprintf("operation kind %s: in OpKinds but not declared", k))
+		}
+	}
+	return gaps
+}
+
+// OpKinds lists exactly the OpKind constants the package declares, read
+// from its source apart from the list, so an operation kind cannot leave the
+// exhaustive domain unseen; the check itself fails on a declared kind the
+// list omits.
+func TestOpKindsListsEveryDeclaredKind(t *testing.T) {
+	declared := declaredOpKinds(t)
+	if len(declared) == 0 {
+		t.Fatal("the package declares no OpKind")
+	}
+	if gaps := opKindDrift(declared, OpKinds()); len(gaps) != 0 {
+		t.Errorf("%q", gaps)
+	}
+	for _, decl := range []string{
+		`const OpForward OpKind = "forward"`,
+		`const OpForward = OpKind("forward")`,
+		`const OpForward OpKind = "for" + "ward"`,
+		`const (OpForward OpKind = "forward"; opQuiet = OpForward)`,
+	} {
+		extra := declaredOpKinds(t, "package core\n\n"+decl+"\n")
+		if gaps := opKindDrift(extra, OpKinds()); !slices.Contains(gaps, "operation kind forward: declared but not in OpKinds") {
+			t.Errorf("%s: a declared kind missing from OpKinds passed: %q", decl, gaps)
+		}
+	}
+}
+
+// The coverage gate passes on the full domain, and fails when the domain
+// loses a class's witnesses (the consultant role, as OWL-31 shipped it) or
+// its custom-role endpoints, when an operation kind goes unexercised, and
+// when any obligation's expect call is left out (its assertion and its
+// witness go together).
+func TestGatewayCoverageGateFailsOnLostWitnesses(t *testing.T) {
+	has := func(gaps []string, want string) bool {
+		return slices.ContainsFunc(gaps, func(g string) bool { return strings.Contains(g, want) })
+	}
+	full := exerciseGateway(t, gatewayRoles, OpKinds())
+	if gaps := gatewayCoverageGaps(full); len(gaps) != 0 {
+		t.Fatalf("the full domain fails the gate: %q", gaps)
+	}
+	// The endpoint domain without the consultant role and the custom one.
+	narrow := slices.DeleteFunc(slices.Clone(gatewayRoles), func(r string) bool { return r == ConsultantRole || isCustom(r) })
+	gaps := gatewayCoverageGaps(exerciseGateway(t, narrow, OpKinds()))
+	for _, want := range []string{"role class consultant", "obligation consultant", "no custom-role sender", "no custom-role recipient"} {
+		if !has(gaps, want) {
+			t.Errorf("%s: missing from the narrowed domain's gaps %q", want, gaps)
+		}
+	}
+	// One operation kind left out of the domain, and every obligation's
+	// check left out, in one run: each is reported.
+	ops := slices.DeleteFunc(OpKinds(), func(k OpKind) bool { return k == OpReply })
+	var ids []string
+	for _, o := range gatewayObligations {
+		ids = append(ids, o.id)
+	}
+	gaps = gatewayCoverageGaps(exerciseGateway(t, gatewayRoles, ops, ids...))
+	if !has(gaps, "operation kind reply") {
+		t.Errorf("an operation kind left out of the domain passed the gate: %q", gaps)
+	}
+	for _, id := range ids {
+		if !has(gaps, "obligation "+id+":") {
+			t.Errorf("obligation %s's check was left out and passed the gate: %q", id, gaps)
+		}
+	}
+	if slices.ContainsFunc(gaps, func(g string) bool { return !strings.HasPrefix(g, "obligation ") && !strings.Contains(g, "reply") }) {
+		t.Errorf("leaving out reply and the checks reported more: %q", gaps)
+	}
 }

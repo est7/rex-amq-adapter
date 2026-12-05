@@ -1,21 +1,98 @@
 package core
 
-import "testing"
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
 
-// Every role keeps the row it had: a personal agent takes no part in crew
-// work, and every other role (none, a crew role, a custom one) is an
-// ordinary member. Whether an agent leads its Epic is the session's fact
-// (the lead rule), not its role's: agent retire refuses a lead by that.
-func TestRoleCapsRows(t *testing.T) {
-	for _, role := range []string{"", "implementer", "architect", "reviewer", "translator"} {
-		c := RoleCaps(role)
-		if !c.Crew() || !c.Listed || !c.Announced || !c.Supervised || !c.Unrest || !c.Summons || !c.Retirable || c.Mail != MailSession || !c.StartsPeers() {
-			t.Errorf("%q: %+v", role, c)
+// capabilityRow is a role class's row of the capability table, written down
+// apart from RoleCaps, and the roles that witness it.
+type capabilityRow struct {
+	row              Capabilities
+	crew, startsPeer bool
+	roles            []string
+}
+
+// capabilityRows are the expected rows: a personal agent and a consultant
+// take no part in crew work, and every other role (none, a crew role, a
+// custom one) is an ordinary member. Whether an agent leads its Epic is the
+// session's fact (the lead rule), not its role's: agent retire refuses a
+// lead by that.
+var capabilityRows = map[RoleClass]capabilityRow{
+	ClassMember: {
+		row:  Capabilities{Standing: StandCrew, Listed: true, Announced: true, Supervised: true, Unrest: true, Summons: true, Retirable: true, Mail: MailSession},
+		crew: true, startsPeer: true,
+		roles: []string{RoleNone, "implementer", "architect", "reviewer", "translator"},
+	},
+	ClassPersonal: {
+		row:   Capabilities{Standing: StandPersonal, Mail: MailNamed},
+		roles: []string{PersonalRole},
+	},
+	ClassConsultant: {
+		row:   Capabilities{Standing: StandConsultant, Listed: true, Mail: MailHubPersonal},
+		roles: []string{ConsultantRole},
+	},
+}
+
+// capabilityGaps is the capability table's coverage gate: every role class
+// (RoleClasses) needs an expected row and a witness role, and the member
+// class an unlabelled witness and a custom-labelled one.
+func capabilityGaps(rows map[RoleClass]capabilityRow) []string {
+	var gaps []string
+	for _, c := range RoleClasses() {
+		r, ok := rows[c]
+		switch {
+		case !ok:
+			gaps = append(gaps, fmt.Sprintf("class %s: no expected row", c))
+		case len(r.roles) == 0:
+			gaps = append(gaps, fmt.Sprintf("class %s: no witness role", c))
 		}
 	}
-	c := RoleCaps(PersonalRole)
-	if c.Standing != StandPersonal || c.Crew() || c.Listed || c.Announced || c.Supervised || c.Unrest || c.Retirable || c.Summons || c.Mail != MailNamed || c.StartsPeers() {
-		t.Errorf("personal: %+v", c)
+	member := rows[ClassMember].roles
+	if !slices.Contains(member, RoleNone) {
+		gaps = append(gaps, "class member: no unlabelled witness")
+	}
+	if !slices.ContainsFunc(member, func(r string) bool { return r != RoleNone && !slices.Contains(builtinMemberRoles, r) }) {
+		gaps = append(gaps, "class member: no custom-role witness")
+	}
+	return gaps
+}
+
+// Every role keeps its class's row, the consultant's included, and every
+// class of the table is covered.
+func TestRoleCapsRows(t *testing.T) {
+	if gaps := capabilityGaps(capabilityRows); len(gaps) != 0 {
+		t.Errorf("capability coverage gate: %q", gaps)
+	}
+	for class, want := range capabilityRows {
+		for _, role := range want.roles {
+			c := RoleCaps(role)
+			if ClassOf(role) != class || c != want.row || c.Crew() != want.crew || c.StartsPeers() != want.startsPeer {
+				t.Errorf("%q (class %s, want %s): %+v crew %v starts peers %v", role, ClassOf(role), class, c, c.Crew(), c.StartsPeers())
+			}
+		}
+	}
+}
+
+// The capability gate fails when a class loses its expected row (the
+// consultant's, as OWL-31 left it) or its witnesses.
+func TestRoleCapsCoverageGateFailsOnLostWitnesses(t *testing.T) {
+	for _, c := range RoleClasses() {
+		lost := maps.Clone(capabilityRows)
+		delete(lost, c)
+		if gaps := capabilityGaps(lost); !slices.ContainsFunc(gaps, func(g string) bool { return strings.Contains(g, "class "+c.String()+":") }) {
+			t.Errorf("class %s lost its row and passed the gate: %q", c, gaps)
+		}
+	}
+	lost := maps.Clone(capabilityRows)
+	m := lost[ClassMember]
+	m.roles = []string{RoleNone, "implementer"}
+	lost[ClassMember] = m
+	if gaps := capabilityGaps(lost); !slices.ContainsFunc(gaps, func(g string) bool { return strings.Contains(g, "custom-role") }) {
+		t.Errorf("the custom-role witness removed passed the gate: %q", gaps)
 	}
 }
 
