@@ -147,7 +147,7 @@ func TestAGitSlotRefusalStopsTheOpen(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
 	stub.set(func(s *stubState) { s.Assign = "fail:hook_unapproved" })
 	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, time.Second)
-	if !hasReason(err, "worktree_hook_unapproved") || len(term.sessions_) != 0 || len(stub.verbs("park")) != 0 {
+	if !hasReason(err, "worktree_hook_unapproved") || !strings.Contains(err.Error(), "git-slot hook approve") || len(term.sessions_) != 0 || len(stub.verbs("park")) != 0 {
 		t.Fatalf("open on a refusal: %v; sessions %d; git-slot calls %q", err, len(term.sessions_), stub.calls())
 	}
 	if slots := listedSlots(t, e); len(slots) != 0 {

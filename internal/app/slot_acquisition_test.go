@@ -102,7 +102,7 @@ func TestAFailedOpenListsTheSlotGitSlotKept(t *testing.T) {
 				t.Fatalf("the open: %v; attached %+v; parks %q", err, stub.attached(), parkedWith(stub))
 			}
 			slots := listedSlots(t, e)
-			if len(slots) != 1 || slots[0]["state"] != "kept" || slots[0]["reason"] != code || slots[0]["slot"] != "slot-01" || slots[0]["path"] != stub.attached()[0].Path || !strings.Contains(slots[0]["next_action"].(string), "--lease "+stub.attached()[0].Lease) {
+			if len(slots) != 1 || slots[0]["state"] != "kept" || slots[0]["reason"] != code || slots[0]["slot"] != "slot-01" || slots[0]["path"] != stub.attached()[0].Path || !strings.Contains(slots[0]["next_action"].(string), "--lease '"+stub.attached()[0].Lease+"'") {
 				t.Fatalf("the kept slot is listed as %+v", slots)
 			}
 		})

@@ -231,6 +231,20 @@ func (o opener) hash(id openIdentity) string {
 	return requestHash(id)
 }
 
+// sameOpenOp refuses a retry of the open op prev that is another request
+// (its request hash differs) or reaches another Rex server than the one
+// prev opened its Epic on: it reconciles it there, or nowhere, never by
+// starting another.
+func sameOpenOp(prev store.EpicOpRecord, hash, server string) error {
+	if !opHashMatches(prev, hash) {
+		return errOpConflict(store.EpicOpOpen, prev.OpID)
+	}
+	if prev.Server != "" && prev.Server != server {
+		return refusal(fault.Conflict, "op_id_other_server", "--op-id %q opened its Epic on the Rex server %s, and this run reaches %s: retry it with REX_SERVER=%s", prev.OpID, prev.Server, server, prev.Server)
+	}
+	return nil
+}
+
 // checkLinkableEpic refuses attaching a live link to a session whose Epic
 // lifecycle is already closed or that Rex no longer has. Writers hold
 // LockEpicLifecycle so this check and Store.PutLink execute atomically against
@@ -358,44 +372,34 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	if err != nil {
 		return EpicResult{}, err
 	}
-	// Every check whose evidence exists before anything is allocated runs
-	// here, for a dry run as for the open: the Epic's directory passes the
-	// trust gate, Rex lists the sessions it has (before any is created, so
-	// a failed open can tell whether it started one), and the worktree's
-	// Git lookups and git-slot's capabilities hold. A refused open takes
-	// no slot. A dry run's trust check grants nothing a root would.
-	preflight := func() error { return e.trustGate().Preflight(ctx, dir, kind) }
-	if r.DryRun {
-		preflight = func() error { return e.trustGate().PreviewPreflight(dir, kind) }
-	}
-	if err := preflight(); err != nil {
-		if trust.Refusal(err) {
-			return EpicResult{OpID: r.OpID}, fmt.Errorf("%w: %v", ErrRefused, err)
+	// Every check whose evidence exists before anything is allocated, for
+	// a dry run as for the open: the Epic's directory passes the trust gate
+	// (a dry run's grants nothing a root would), Rex answers, and the
+	// worktree's Git lookups and git-slot's capabilities hold. A refused
+	// open takes no slot. An open runs them after its op id's look-up, so
+	// a retry of an op that opened its Epic replays it whatever they say
+	// now.
+	precheck := func() (worktreePlan, error) {
+		preflight := func() error { return e.trustGate().Preflight(ctx, dir, kind) }
+		if r.DryRun {
+			preflight = func() error { return e.trustGate().PreviewPreflight(dir, kind) }
 		}
-		return EpicResult{OpID: r.OpID}, fmt.Errorf("trust preflight: %w", err)
-	}
-	prior, err := e.Rex.ListSessions(ctx)
-	if err != nil {
-		return EpicResult{OpID: r.OpID}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
-	}
-	plan, err := e.planWorktree(ctx, crewName, physical)
-	if err != nil {
-		return EpicResult{OpID: r.OpID}, err
-	}
-	if r.DryRun {
-		return EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
-			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind, NoWorktree: plan.none}}, nil
+		if err := preflight(); err != nil {
+			if trust.Refusal(err) {
+				return worktreePlan{}, fmt.Errorf("%w: %v", ErrRefused, err)
+			}
+			return worktreePlan{}, fmt.Errorf("trust preflight: %w", err)
+		}
+		if _, err := e.Rex.ListSessions(ctx); err != nil {
+			return worktreePlan{}, fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err)
+		}
+		return e.planWorktree(ctx, crewName, physical)
 	}
 	o, err := e.newOpener(ctx, op, hubDir)
 	if err != nil {
 		return EpicResult{}, err
 	}
-	seed := store.EpicLifecycle{Name: name, Dir: physical, Hub: o.hub, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), Server: o.server, Crew: crewName, OpenOpID: r.OpID}
-	var rec *store.EpicOpRecord
-	// release frees LockEpicLifecycle when an op id took it: once the new
-	// session is recorded, or on any return before.
-	release := func() {}
-	defer func() { release() }()
+	var hash string
 	if r.OpID != "" {
 		id := openIdentity{Name: name, Dir: physical, Asked: r.Asked, Crew: crewName, Goal: grant.goal}
 		if grant.piped {
@@ -404,7 +408,47 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		if r.Harness != "" {
 			id.Harness = string(kind)
 		}
-		hash := o.hash(id)
+		hash = o.hash(id)
+	}
+	by := acquirer{hub: o.hub.Dir(), personalSession: o.personalSession(), server: o.server, hash: hash}
+	if r.DryRun {
+		// The open's checks in its order, writing nothing: the op id's
+		// record first, then what an allocation needs.
+		preview := EpicResult{OpID: r.OpID, Lead: EpicLead{Role: lead}, DryRun: true,
+			Plan: &EpicPlan{Name: name, Dir: physical, Crew: crewName, Hub: hubDir, LeadHarness: kind}}
+		if r.OpID != "" {
+			prev, found, err := e.Store.EpicOp(store.EpicOpOpen, r.OpID)
+			if err != nil {
+				return EpicResult{OpID: r.OpID}, err
+			}
+			if found {
+				if err := sameOpenOp(prev, hash, o.server); err != nil {
+					return EpicResult{OpID: r.OpID}, err
+				}
+				if prev.SessionID != "" {
+					// The retry reconciles the Epic its first run opened.
+					preview.Replayed = true
+					return preview, nil
+				}
+			}
+		}
+		plan, err := precheck()
+		if err != nil {
+			return EpicResult{OpID: r.OpID}, err
+		}
+		if _, _, err := e.acquireWorktree(ctx, by, plan, name, physical, r.OpID, true); err != nil {
+			return EpicResult{OpID: r.OpID}, err
+		}
+		preview.Plan.NoWorktree = plan.none
+		return preview, nil
+	}
+	seed := store.EpicLifecycle{Name: name, Dir: physical, Hub: o.hub, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), Server: o.server, Crew: crewName, OpenOpID: r.OpID}
+	var rec *store.EpicOpRecord
+	// release frees LockEpicLifecycle when an op id took it: once the new
+	// session is recorded, or on any return before.
+	release := func() {}
+	defer func() { release() }()
+	if r.OpID != "" {
 		// Held from the look-up until the new session is recorded, so two
 		// runs of one op id create one session between them.
 		unlock, err := e.Store.LockEpicLifecycle(ctx)
@@ -417,15 +461,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{}, err
 		}
 		if found {
-			if !opHashMatches(prev, hash) {
+			if err := sameOpenOp(prev, hash, o.server); err != nil {
 				unlock()
-				return EpicResult{OpID: r.OpID}, errOpConflict(store.EpicOpOpen, r.OpID)
-			}
-			// Its Epic is on the Rex server the first run asked: a retry
-			// reconciles it there, or nowhere, never by starting another.
-			if prev.Server != "" && prev.Server != o.server {
-				unlock()
-				return EpicResult{OpID: r.OpID}, refusal(fault.Conflict, "op_id_other_server", "--op-id %q opened its Epic on the Rex server %s, and this run reaches %s: retry it with REX_SERVER=%s", r.OpID, prev.Server, o.server, prev.Server)
+				return EpicResult{OpID: r.OpID}, err
 			}
 		}
 		switch {
@@ -445,12 +483,18 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		release = unlock
 		rec = &store.EpicOpRecord{Kind: store.EpicOpOpen, OpID: r.OpID, RequestHash: hash, Name: name, Server: o.server, PersonalHandle: o.personalHandle(), PersonalSessionID: o.personalSession(), CreatedAt: e.Now().UTC()}
 	}
+	plan, err := precheck()
+	if err != nil {
+		return EpicResult{OpID: r.OpID}, err
+	}
 	// The lead's worktree, before its trust and its pane: a retry of the op
 	// gets the slot its first run took, while git-slot holds its lease.
 	var wt *EpicWorktree
 	var acq *store.SlotAcquisition
-	if plan.none == "" {
-		wt, acq, err = e.acquireWorktree(ctx, acquirer{hub: o.hub.Dir(), personalSession: o.personalSession(), server: o.server}, plan, name, physical, r.OpID)
+	if plan.none == "" || r.OpID != "" {
+		// With no worktree planned, a keyed retry still refuses while its
+		// first run's slot is not released.
+		wt, acq, err = e.acquireWorktree(ctx, by, plan, name, physical, r.OpID, false)
 		if err != nil {
 			return EpicResult{OpID: r.OpID}, err
 		}
@@ -499,6 +543,14 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			e.dropReservation(leadRes)
 			return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("record the lead's launch in the Epic's worktree: %w", err))
 		}
+	}
+	// The sessions Rex has, just before it is asked for the Epic's (under
+	// the op id's lock when there is one), so a failure tells whether this
+	// run started one, and a retry which it was.
+	prior, err := e.Rex.ListSessions(ctx)
+	if err != nil {
+		e.dropReservation(leadRes)
+		return EpicResult{OpID: r.OpID}, abandon(fmt.Errorf("list Rex's sessions before creating the Epic's: %w", err))
 	}
 	if rec != nil {
 		// Recorded before Rex is asked, with the sessions it had, so a retry

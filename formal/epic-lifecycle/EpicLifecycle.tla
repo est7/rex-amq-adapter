@@ -1484,9 +1484,13 @@ GitSlotAttach ==
     /\ UNCHANGED <<acqState, acqLease, acqSess, slotViol>>
     /\ UNCHANGED coreVars
 
-\* GitSlotRefuse: git-slot refuses the assign with nothing attached
+\* GitSlotRefuse: git-slot refuses the assign, saying it changed nothing
 \* (branch_exists, pool_full, a hook): the record is removed and the open
-\* fails. With no run waiting, the assign simply never happens.
+\* fails. With no run waiting, the assign simply never happens. A refusal
+\* that changed a slot with no lease (a checkout switched, its lease mark
+\* never written) is GitSlotAttach followed by SlotNoAnswer: the run keeps
+\* the record, uncertain. The op's request identity (its hash) is not
+\* modelled: OpenOps are one request each.
 GitSlotRefuse ==
     /\ ModelSlots
     /\ gsPending
@@ -1572,7 +1576,7 @@ OperatorPark ==
 \* awaiting operator intervention).
 Done ==
     /\ epicLock = "free"
-    /\ (ModelSlots \/ AvailableSessions = {} \/ \A s \in everAllocated : (s \notin rexSessions /\ (~lcExists[s] \/ lcState[s] = "closed")))
+    /\ (AvailableSessions = {} \/ \A s \in everAllocated : (s \notin rexSessions /\ (~lcExists[s] \/ lcState[s] = "closed")))
     /\ UNCHANGED vars
 
 \* =========================================================================
