@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -125,6 +126,10 @@ func TestAPartialForgetIsResumed(t *testing.T) {
 	if !hasIdentity(e, "codex-05") {
 		t.Fatal("a failed forget removed the identity, so nothing will remove what it left")
 	}
+	// Everything but the ledger in the way went; the identity stays.
+	if left := occupantFiles(t, e, "codex-05"); len(left) != 1 || left[0] != filepath.Join("identities", "codex-05.json") {
+		t.Fatalf("a failed removal stopped the rest of the forget: left %v", left)
+	}
 	if err := os.RemoveAll(ledger); err != nil {
 		t.Fatal(err)
 	}
@@ -157,5 +162,67 @@ func TestARosterSweepForgetsEveryTraceOfTheOccupant(t *testing.T) {
 	}
 	if left := occupantFiles(t, e, "codex-02"); len(left) != 0 {
 		t.Fatalf("the roster's forget left the occupant's state: %v", left)
+	}
+}
+
+// closeAfterList runs after once its Terminal has listed session's blocks,
+// before the lister uses them.
+type closeAfterList struct {
+	Terminal
+	session string
+	after   func()
+}
+
+func (r *closeAfterList) ListBlocks(ctx context.Context, session string) ([]rex.Block, error) {
+	blocks, err := r.Terminal.ListBlocks(ctx, session)
+	if session == r.session && r.after != nil {
+		after := r.after
+		r.after = nil
+		after()
+	}
+	return blocks, err
+}
+
+// A join note composed from a roster read before its recipient left and
+// was forgotten is not left for the next agent given the handle: the note
+// is written only while the recipient still holds the lease it was read
+// with, under the lock its forget takes.
+func TestAStaleJoinNoteIsNotLeftForTheNextHolder(t *testing.T) {
+	ctx := context.Background()
+	e, term, operator := closeWorld(t)
+	target := recordOf(t, e, handleIn(t, e, "block:w"))
+	joining := recordOf(t, e, handleIn(t, e, "block:n"))
+	roster := mustAgents(t, e)
+	lister := &closeAfterList{Terminal: term, session: "session:epic", after: func() {
+		// The recipient moves to another Epic, which is force-closed:
+		// its handle is forgotten with everything its occupant left.
+		other := core.SessionKey{Server: fakeServer, SessionID: "session:other"}
+		if err := e.Store.PutLink(core.Link{Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, Epic: other}); err != nil {
+			t.Fatal(err)
+		}
+		if err := term.MoveBlock(ctx, other.SessionID, target.BlockID, "block:x"); err != nil {
+			t.Fatal(err)
+		}
+		layout, err := e.loadSession(ctx, fakeServer, "session:epic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.CollectSession(ctx, layout); err != nil {
+			t.Fatal(err)
+		}
+		res, err := closeEpic(e, operator, CloseRequest{Session: other.SessionID, Force: true, Asked: "close the test epic"})
+		if err != nil || !res.Changed || hasIdentity(e, target.Handle) {
+			t.Fatalf("setup: close the other Epic: %+v %v", res, err)
+		}
+	}}
+	joiner := e
+	joiner.Rex = lister
+	joiner.joinSession(ctx, joining, rex.Block{ID: joining.BlockID, WindowID: joining.WindowID, SessionID: joining.SessionID}, roster, true)
+	if left := occupantFiles(t, e, target.Handle); len(left) != 0 {
+		t.Fatalf("a stale join note outlived the forget: %v", left)
+	}
+	add(t, e, seed{Handle: target.Handle, Kind: core.Pi, Server: fakeServer, BlockID: "block:new", SessionID: "session:replacement", WindowID: "window:new", AdoptedAt: e.Now()})
+	if notes, err := e.Store.TakeWindowNotes(target.Handle); err != nil || len(notes) != 0 {
+		t.Fatalf("the next holder of %s got the old occupant's notes: %q (%v)", target.Handle, notes, err)
 	}
 }

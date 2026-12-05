@@ -567,9 +567,13 @@ CommitDepart ==
                          movesDone, badRelease, stoleLiveInc, staleEvict, reapedLiveGhost,
                          supersededLabelStart, supersededFinish, staleFinish, occupant>>
 
-\* An occupant leaves state named for its handle while it runs: window notes
-\* (leaveSession/noteWindow note live agents only), activity recency (a
-\* personal agent's prompt), its ledger, inject log, titles, and turn.
+\* An occupant leaves state named for its handle while it runs: window notes,
+\* activity recency (a personal agent's prompt), its ledger, inject log,
+\* titles, and turn. The live guard is atomic with the write because a
+\* writer of another agent's window notes (noteWindow, adopt.go) rechecks,
+\* under h's ledger lock, that h still holds the lease it was read with, and
+\* forgetting takes that lock (forgetIdentity, lifecycle.go): a note read for
+\* an occupant since forgotten is never written.
 OccupantWrites(h) ==
     /\ leases[h].live
     /\ ~occupant[h]

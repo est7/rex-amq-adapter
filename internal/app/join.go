@@ -48,14 +48,15 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 		return Joined{}, err
 	}
 	var mates []core.Peer
-	if recs, err := e.agents(); err != nil {
+	recs, err := e.agents()
+	if err != nil {
 		fmt.Fprintf(Diagnostics, "read the records: %v\n", err)
 	} else {
 		mates = e.joinSession(ctx, rec, blk, recs, false)
 	}
 	lead := e.leadPeer(rec)
 	if lead.Lead && was != rec.Role {
-		e.tellMates(ctx, lead, mates, "")
+		e.tellMates(ctx, lead, mates, recs, "")
 	}
 	if err := e.ensureSessionWatcher(rec); err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
