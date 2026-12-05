@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/rex"
 )
 
 // Session is a Rex session as its layout stands now, the boundary of
@@ -137,9 +138,29 @@ func (e Env) CollectSession(ctx context.Context, s Session) error {
 
 // followMoves records the session and window each agent's block is in now. A
 // departure is told to the recorded session, so a record must not lag a move
-// for longer than it takes someone to look. A block outside s keeps its
-// record.
+// for longer than it takes someone to look. A block that left s's layout was
+// closed or moved to another session (rex window move --to keeps its blocks
+// and their agents running): Rex is asked where it is, before the lock, and
+// a move is recorded unless the record changed meanwhile. A closed block is
+// collect's to find; any other block outside s keeps its record.
 func (e Env) followMoves(ctx context.Context, s Session) error {
+	before, err := e.agents()
+	if err != nil {
+		return err
+	}
+	type away struct {
+		rec agent
+		to  rex.Block
+	}
+	left := map[core.Handle]away{}
+	for _, r := range before {
+		if _, placed := s.windowOf[r.BlockID]; !r.Live() || !s.recorded(r) || placed {
+			continue
+		}
+		if to, moved := e.movedOut(ctx, s.server, r); moved {
+			left[r.Handle] = away{rec: r, to: to}
+		}
+	}
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
 		return err
@@ -154,11 +175,23 @@ func (e Env) followMoves(ctx context.Context, s Session) error {
 		if r.Server != s.server {
 			continue
 		}
-		placed, ok := s.windowOf[r.BlockID]
-		if !ok || (r.WindowID == placed && r.SessionID == s.id) {
+		session, window := s.id, ""
+		if a, ok := left[r.Handle]; ok {
+			if !r.Live() || !samePlacement(r, a.rec) {
+				continue
+			}
+			session, window = a.to.SessionID, a.to.WindowID
+		} else {
+			placed, ok := s.windowOf[r.BlockID]
+			if !ok {
+				continue
+			}
+			window = placed
+		}
+		if r.WindowID == window && r.SessionID == session {
 			continue
 		}
-		if err := e.Store.Moved(r.Handle, s.id, placed, e.Now()); err != nil {
+		if err := e.Store.Moved(r.Handle, session, window, e.Now()); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Handle, err))
 		}
 	}

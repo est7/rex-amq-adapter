@@ -10,7 +10,7 @@ func TestConsultAdmission(t *testing.T) {
 	with := func(p HostMode, roles ...string) SessionFacts {
 		f := SessionFacts{Policy: p}
 		for _, r := range roles {
-			f.Live.Add(RoleCaps(r).Standing)
+			f.Count(r)
 		}
 		return f
 	}
@@ -37,11 +37,11 @@ func TestConsultAdmission(t *testing.T) {
 		}
 	}
 	// An ordinary unlabelled start beside consultants: personal.
-	if !AutoPersonal(beside, false, false, false, true) || beside.Epic() || beside.Conflict() {
+	if IntendedRole(beside, RoleNone, false, false, true) != PersonalRole || beside.Epic() || beside.Conflict() {
 		t.Errorf("consultants made the Hub an Epic's or mixed: epic %v conflict %v", beside.Epic(), beside.Conflict())
 	}
 	// A managed launch (summoned or labelled) never becomes personal.
-	if AutoPersonal(beside, true, false, false, true) || AutoPersonal(beside, false, true, false, true) || AutoPersonal(beside, false, false, true, true) {
+	if IntendedRole(beside, "implementer", false, false, true) != "implementer" || IntendedRole(beside, RoleNone, true, false, true) != RoleNone || IntendedRole(beside, RoleNone, false, true, true) != RoleNone {
 		t.Error("a labelled, summoned, or unattended start became personal beside consultants")
 	}
 	// Outside a Hub session, or in a mixed one: never.

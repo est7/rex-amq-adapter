@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
@@ -124,12 +125,19 @@ type adoptionProbe struct {
 	// holder judges the lease the conversation's handle had when probed, held
 	// by another process; nil when it was not.
 	holder *holderVerdict
-	// ghosts are other live leases in blk.SessionID that Probe proved dead
-	// because their standing contested admission, to be released under
-	// LockLifecycle only if clearing them lets admission succeed.
+	// ghosts are other live leases in blk.SessionID, contesting admission by
+	// their standing, that Probe proved dead or found moved to another
+	// session (a window the operator moved out): under LockLifecycle each is
+	// released, or its move recorded, only if that lets admission succeed or
+	// changes its outcome.
 	ghosts          []holderVerdict
 	probedSession   string
 	probedStandings core.Standings
+	// layout places every block of blk.SessionID in its window, as Rex
+	// listed the session when admission was contested; nil when it was not,
+	// or Rex could not list it. A refusal reads it to tell whether a blocker
+	// is alone in its window.
+	layout map[string]string
 	// jobShown is, for a background job, whether loc's block shows it, as
 	// judged with the record of jobOf ("" for none).
 	jobShown bool
@@ -141,6 +149,10 @@ type holderVerdict struct {
 	holder agent // the record judged, its lease and placement as probed
 	reason string
 	gone   bool
+	// to is where Rex shows the holder's block now, a window of another
+	// session than its record's; nil when it was not moved. A moved agent
+	// keeps its lease, handle, and mail: it is not departing.
+	to *rex.Block
 }
 
 // probeAdoption asks Rex where the agent of loc runs and what holds its
@@ -252,6 +264,14 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 						}
 						if reason, gone := e.ghostReason(ctx, p.server, r); gone {
 							p.ghosts = append(p.ghosts, holderVerdict{holder: r, reason: reason, gone: true})
+						} else if to, moved := e.movedOut(ctx, p.server, r); moved {
+							p.ghosts = append(p.ghosts, holderVerdict{holder: r, to: &to})
+						}
+					}
+					if blocks, err := e.Rex.ListBlocks(ctx, p.blk.SessionID); err == nil {
+						p.layout = make(map[string]string, len(blocks))
+						for _, b := range blocks {
+							p.layout[b.ID] = b.WindowID
 						}
 					}
 				}
@@ -734,12 +754,15 @@ func needsAdmission(own agent, hasOwn bool, blk rex.Block, isConsult bool) bool 
 // unrelated peers (which collection and undelivered-mail checks own).
 func contestedStandings(f core.SessionFacts, role string, summoned, unattended, inHub, isConsult bool) core.Standings {
 	var need core.Standings
+	// A plain agent (RoleNone) holds the crew row's standing
+	// (core.RoleCaps), so probing StandCrew probes it too.
+	worker := f.Live.Has(core.StandCrew) || f.Plain
 	if f.Policy != core.HostEpic && !f.Crew {
 		switch {
-		case role == core.PersonalRole && f.Live.Has(core.StandCrew):
+		case role == core.PersonalRole && worker:
 			need.Add(core.StandCrew)
-		case isConsult && f.Hub() && f.Conflict(), role == "" && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
-			if f.Live.Has(core.StandCrew) {
+		case isConsult && f.Hub() && f.Conflict(), role == core.RoleNone && !isConsult && !summoned && !unattended && (inHub || f.Hub()):
+			if worker {
 				need.Add(core.StandCrew)
 			}
 		}
@@ -778,7 +801,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 	}
 	need := contestedStandings(f, role, summoned, unattended, inHub, isConsult)
 	if need == 0 {
-		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, nil)
 		return r, key, nil, err
 	}
 	if p.probedSession != session || (need&^p.probedStandings) != 0 {
@@ -787,6 +810,7 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 	type ghostTarget struct {
 		idx    int
 		reason string
+		to     *rex.Block
 	}
 	var targets []ghostTarget
 	for _, g := range p.ghosts {
@@ -803,21 +827,25 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 		if !need.Has(core.RoleCaps(recs[idx].Role).Standing) {
 			continue
 		}
-		targets = append(targets, ghostTarget{idx: idx, reason: g.reason})
+		targets = append(targets, ghostTarget{idx: idx, reason: g.reason, to: g.to})
 	}
 	if len(targets) == 0 {
-		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+		r, key, err := e.admitAdoption(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
 		return r, key, nil, err
 	}
-	orig, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+	orig, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
 	if err != nil {
 		return "", "", nil, err
 	}
 	trialRecs := slices.Clone(recs)
 	for _, t := range targets {
+		if t.to != nil {
+			trialRecs[t.idx].SessionID, trialRecs[t.idx].WindowID = t.to.SessionID, t.to.WindowID
+			continue
+		}
 		trialRecs[t.idx].lease = nil
 	}
-	trial, err := e.evaluateAdmission(trialRecs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult)
+	trial, err := e.evaluateAdmission(trialRecs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, isConsult, p.layout)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -834,6 +862,16 @@ func (e Env) admitWithGhostReap(recs []agent, p adoptionProbe, server, session s
 	var reaped []agent
 	for _, t := range targets {
 		r := recs[t.idx]
+		if t.to != nil {
+			// A live transfer: the agent keeps its handle, lease, and mail in
+			// the session its window moved to.
+			if err := e.Store.Moved(r.Handle, t.to.SessionID, t.to.WindowID, at); err != nil {
+				return "", "", reaped, fmt.Errorf("record the move of %s: %w", r.Handle, err)
+			}
+			recs[t.idx].SessionID, recs[t.idx].WindowID = t.to.SessionID, t.to.WindowID
+			fmt.Fprintf(Diagnostics, "recorded %s moved from %s to %s (%s)\n", r.Handle, r.SessionID, t.to.SessionID, t.to.WindowID)
+			continue
+		}
 		left, err := e.releaseLease(r, store.Departure{Reason: t.reason, At: at, Unfinished: true})
 		if err != nil {
 			return "", "", reaped, fmt.Errorf("release stale lease %s: %w", r.Handle, err)
@@ -880,7 +918,7 @@ type admissionOutcome struct {
 
 // evaluateAdmission computes the admission decision without mutating records
 // or emitting diagnostics.
-func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (admissionOutcome, error) {
+func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool, layout map[string]string) (admissionOutcome, error) {
 	f, p, err := e.sessionFacts(session, recs, h)
 	if err != nil {
 		return admissionOutcome{}, err
@@ -889,8 +927,8 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 	if err != nil {
 		return admissionOutcome{}, fmt.Errorf("resolve the Hub directories: %w", err)
 	}
-	if role == "" && !consult && core.AutoPersonal(f, false, summoned, unattended, inHub) {
-		role = core.PersonalRole
+	if !consult {
+		role = core.IntendedRole(f, role, summoned, unattended, inHub)
 	}
 	from := ""
 	if hasOwn {
@@ -905,7 +943,12 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 	}
 	if reason != "" {
 		notice := core.HubRefusalNotice
-		if reason == core.ReasonNoPersonal {
+		switch {
+		case reason == core.ReasonPlainSession, reason == core.ReasonNoPersonal && f.Policy != core.HostEpic && !f.Crew:
+			// Refused for the agents that run here, not for what the session
+			// is: name them, and the move that frees the session (OWL-36).
+			notice = core.PersonalRefusalNotice(server, session, blockers(recs, session, h, layout))
+		case reason == core.ReasonNoPersonal:
 			notice = "AMQ: this Rex session is an Epic's, and a personal agent lives only in a Hub session, so this agent got no AMQ identity, mailbox, or lease. Start the personal agent in a Rex session of its own, in the Hub directory."
 		}
 		return admissionOutcome{facts: f, refusal: &HubRefusal{Reason: reason, Notice: notice}}, nil
@@ -916,14 +959,61 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 	return admissionOutcome{role: role, hubKey: key, facts: f}, nil
 }
 
+// blockers are the live agents of session, other than h, that keep a
+// newcomer from the personal role there (core.Blocker): plain agents and
+// workers. layout (block -> window, nil when unknown) tells whether each is
+// alone in its window.
+func blockers(recs []agent, session string, h core.Handle, layout map[string]string) []core.Blocker {
+	var out []core.Blocker
+	for _, r := range recs {
+		if !r.Live() || r.Handle == h || r.SessionID != session || !core.RoleCaps(r.Role).Crew() {
+			continue
+		}
+		b := core.Blocker{Handle: r.Handle, Role: r.Role, Window: r.WindowID}
+		if w, ok := layout[r.BlockID]; ok && w != "" {
+			b.Window, b.Alone = w, true
+			for id, other := range layout {
+				if id != r.BlockID && other == w {
+					b.Alone = false
+				}
+			}
+		}
+		out = append(out, b)
+	}
+	slices.SortFunc(out, func(a, b core.Blocker) int { return strings.Compare(string(a.Handle), string(b.Handle)) })
+	return out
+}
+
+// movedOut reports where Rex shows r's block now when that is a window of
+// another session than r's record names: the operator moved its window out
+// (rex window move --to keeps the block, its process, and its agent). An
+// unreachable server, or a block Rex no longer places, proves no move.
+func (e Env) movedOut(ctx context.Context, server string, r agent) (rex.Block, bool) {
+	on := e
+	if r.Server != "" && r.Server != server {
+		if e.RexOn == nil {
+			return rex.Block{}, false
+		}
+		on.Rex = e.RexOn(r.Server)
+	}
+	if on.Rex == nil {
+		return rex.Block{}, false
+	}
+	b, err := on.Rex.InspectBlock(ctx, r.BlockID)
+	if err != nil || b.SessionID == "" || b.WindowID == "" || b.SessionID == r.SessionID {
+		return rex.Block{}, false
+	}
+	return b, true
+}
+
 // admitAdoption decides, under the lifecycle lock, the role of an agent
 // arriving in session (a new one, or one resumed or moved there): role is
 // what its record or its pane label says, which an unlabelled launch in a
-// Hub directory (or a Hub session) turns into personal (core.AutoPersonal).
+// Hub directory (or a Hub session) turns into personal (core.IntendedRole).
 // A summoned agent never enters a Hub session. A refusal is a *HubRefusal;
 // hubKey is the Hub a personal agent joins.
-func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool) (string, core.HubKey, error) {
-	out, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, consult)
+func (e Env) admitAdoption(recs []agent, server, session string, h core.Handle, own agent, hasOwn bool, role, cwd string, summoned, unattended, consult bool, layout map[string]string) (string, core.HubKey, error) {
+	out, err := e.evaluateAdmission(recs, server, session, h, own, hasOwn, role, cwd, summoned, unattended, consult, layout)
 	if err != nil {
 		return "", "", err
 	}
