@@ -15,8 +15,10 @@ id = "codex.box"
 recognizer = "glyph_bg_continuation"
 glyph = "›"
 ignore_dim = true
-# rex-codex-wrapped-draft wraps after "/Users/dev1/" and "--include-".
+# rex-codex-wrapped-draft wraps after "/Users/dev1/" and "--include-", and
+# fills a row to column 79 of 80.
 break_after = "/-"
+wrap_margin = [0, 1]
 
 # Codex's trust menu uses the same `›` for its selection, so the box reads as a
 # draft there and the phrase decides.

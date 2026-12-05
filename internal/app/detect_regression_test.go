@@ -116,7 +116,8 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 
 // The doorbell is ours only as the renderer wraps it. A doorbell whose
 // spacing the user edited (a doubled space, a line broken early where the
-// next word fits, a trailing space or newline, a short word split) is their
+// next word fits, a trailing space or newline, a short word split, a newline
+// where a narrower box would wrap) is their
 // draft: nothing erases it, whether it is a dead attempt's leftover or the
 // doorbell just pasted. A doorbell left soft-wrapped in the box, by either
 // path and at either width, is ours and erased.
@@ -131,6 +132,11 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		"a trailing space":   {60, func(s string) string { return s + " " }},
 		"a trailing newline": {60, func(s string) string { return s + "\n" }},
 		"a short word split": {40, func(s string) string { return strings.Replace(s, "for codex", "for c\nodex", 1) }},
+		// The genuine row ends exactly at the box's edge; the edit breaks it
+		// where a box two cells narrower would.
+		"a newline where a narrower box wraps": {60, func(s string) string {
+			return strings.Replace(s, "mail drain --include-body,", "mail drain\n--include-body,", 1)
+		}},
 	}
 	for name, tc := range edits {
 		edit := tc.edit

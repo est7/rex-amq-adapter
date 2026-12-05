@@ -49,7 +49,7 @@ func (p *profile) evaluate(in Input) Verdict {
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
-			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell, p.box.BreakAfter)
+			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell, p.wrap())
 		}
 	}
 	for _, o := range p.override {
@@ -168,77 +168,149 @@ func (p *profile) presentation(c cell) bool {
 	return c.bg != "" || c.reverse || (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg]
 }
 
-// wrapSlack is how many columns short of the box's edge a renderer may stop
-// a row (its right margin) and still have wrapped it.
-const wrapSlack = 2
+// wrapModel is what a profile knows about how its renderer wraps typed
+// text: where it may break besides a space, and how far short of the box's
+// right edge it may stop a row.
+type wrapModel struct {
+	breakAfter string
+	margin     [2]int
+	// fills lists whether a word too long for a row starts on the row it
+	// reaches (true) or on a fresh one (false); nil is both, since no
+	// profile has measured it yet.
+	fills []bool
+}
 
-// softWrapped reports whether rows are exactly text as the renderer wraps it
-// at width: each row a verbatim run of text, and each break one the renderer
-// makes there. It breaks at a space (which the wrap swallows) or after one of
-// breakAfter's characters (which stays on the row) only because the next
-// segment, up to the next such opportunity, would not fit on the row. Inside
-// a segment it breaks only one too long for a row of its own, and only once
-// the row is full. A break anywhere else, a space left visible at a break,
-// spacing the user changed, or a blank row, is someone's edit.
-func softWrapped(rows []textRow, width int, text, breakAfter string) bool {
-	// segment is s up to its first opportunity: a space (excluded) or one of
-	// breakAfter's characters (included).
-	segment := func(s string) string {
-		for i, r := range s {
-			if r == ' ' {
-				return s[:i]
-			}
-			if strings.ContainsRune(breakAfter, r) {
-				return s[:i+utf8.RuneLen(r)]
-			}
-		}
-		return s
+func (p *profile) wrap() wrapModel {
+	w := wrapModel{breakAfter: p.box.BreakAfter, margin: [2]int{0, 2}}
+	if m := p.box.WrapMargin; m != nil {
+		w.margin = [2]int{m[0], m[1]}
 	}
-	// lastSegment is the end of s after its last opportunity.
-	lastSegment := func(s string) string {
-		for i := len(s); i > 0; {
-			r, n := utf8.DecodeLastRuneInString(s[:i])
-			if r == ' ' || strings.ContainsRune(breakAfter, r) {
-				return s[i:]
-			}
-			i -= n
-		}
-		return s
+	return w
+}
+
+// softWrapped reports whether rows are exactly text as the renderer lays it
+// out in a box width cells wide. It lays text out under every geometry the
+// model leaves open and the capture does not rule out (a right edge left of
+// a drawn row cannot be the renderer's; a word too long for a row may start
+// on the row it reaches or on a fresh one), and holds only when every such
+// layout is rows. When two plausible layouts differ, rows that match one of
+// them could be the user's edit of the doorbell laid out under the other,
+// so nothing is ours. A single row needs no geometry: it is ours when it is
+// text verbatim, since a typed newline adds a row and a typed space changes
+// the text. Rows with no drawn width show no geometry, so are never ours.
+func softWrapped(rows []textRow, width int, text string, w wrapModel) bool {
+	if len(rows) == 1 {
+		return rows[0].text == text
 	}
-	if len(rows) == 0 || (len(rows) > 1 && width == 0) {
+	if len(rows) == 0 || width == 0 {
 		return false
 	}
-	rest := text
-	for i, row := range rows {
-		if row.text == "" || !strings.HasPrefix(rest, row.text) {
+	got := make([]string, len(rows))
+	widest := 0
+	for i, r := range rows {
+		if i > 0 && r.start != rows[0].start {
 			return false
 		}
-		rest = rest[len(row.text):]
-		if i == len(rows)-1 {
-			break
-		}
-		if strings.HasSuffix(row.text, " ") {
-			return false // a wrap swallows the space it breaks at
-		}
-		need := 0
-		if strings.HasPrefix(rest, " ") {
-			rest, need = rest[1:], 1
-		}
-		last, _ := utf8.DecodeLastRuneInString(row.text)
-		if need == 1 || strings.ContainsRune(breakAfter, last) {
-			if row.end+need+utf8.RuneCountInString(segment(rest)) <= width-wrapSlack {
-				return false // the next segment fits where the break is
-			}
+		got[i] = r.text
+		widest = max(widest, r.end)
+	}
+	units := wrapUnits(text, w.breakAfter)
+	fills := w.fills
+	if fills == nil {
+		fills = []bool{false, true}
+	}
+	plausible := 0
+	for m := w.margin[0]; m <= w.margin[1]; m++ {
+		edge := width - m
+		if edge < widest || edge <= rows[0].start {
 			continue
 		}
-		// A hard split inside one segment: the row must be full, and the
-		// segment must not fit on a fresh row either.
-		seg := utf8.RuneCountInString(lastSegment(row.text)) + utf8.RuneCountInString(segment(rest))
-		if row.end < width-wrapSlack || seg <= width-rows[i+1].start {
-			return false
+		for _, fill := range fills {
+			if !slices.Equal(layout(units, rows[0].start, edge, fill), got) {
+				return false
+			}
+			plausible++
 		}
 	}
-	return rest == ""
+	return plausible > 0
+}
+
+// wrapUnit is a run of spaces and the segment after it, up to the next
+// break opportunity: a space (excluded) or a break-after character
+// (included).
+type wrapUnit struct {
+	spaces int
+	seg    []rune
+}
+
+func wrapUnits(text, breakAfter string) []wrapUnit {
+	var out []wrapUnit
+	cur := wrapUnit{}
+	for _, r := range text {
+		switch {
+		case r == ' ':
+			if len(cur.seg) > 0 {
+				out = append(out, cur)
+				cur = wrapUnit{}
+			}
+			cur.spaces++
+		case strings.ContainsRune(breakAfter, r):
+			cur.seg = append(cur.seg, r)
+			out = append(out, cur)
+			cur = wrapUnit{}
+		default:
+			cur.seg = append(cur.seg, r)
+		}
+	}
+	if cur.spaces > 0 || len(cur.seg) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// layout greedily wraps units into rows that start at column start and end
+// at or before edge, swallowing the spaces at a break. A segment too long
+// for a row of its own is split at the edge: with fill it starts on the row
+// it reaches, else on a fresh row.
+func layout(units []wrapUnit, start, edge int, fill bool) []string {
+	var rows []string
+	var cur []rune
+	col := start
+	next := func() {
+		rows = append(rows, string(cur))
+		cur, col = nil, start
+	}
+	for i, u := range units {
+		seg := u.seg
+		atStart := i == 0
+		if !atStart {
+			switch n := len(seg); {
+			case col+u.spaces+n <= edge:
+				cur = append(append(cur, []rune(strings.Repeat(" ", u.spaces))...), seg...)
+				col += u.spaces + n
+				continue
+			case fill && n > edge-start && col+u.spaces < edge:
+				cur = append(cur, []rune(strings.Repeat(" ", u.spaces))...)
+				col += u.spaces
+			default:
+				next()
+			}
+		} else {
+			seg = append([]rune(strings.Repeat(" ", u.spaces)), seg...) // leading spaces are typed
+		}
+		for len(seg) > edge-col {
+			if col >= edge {
+				next()
+				continue
+			}
+			cur = append(cur, seg[:edge-col]...)
+			seg = seg[edge-col:]
+			next()
+		}
+		cur = append(cur, seg...)
+		col += len(seg)
+	}
+	return append(rows, string(cur))
 }
 
 // typed is the text in a box's cells: not blank, not in ink the harness
