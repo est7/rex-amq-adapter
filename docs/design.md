@@ -1895,7 +1895,8 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/goal.md     a goal contract piped in with epic open --goal - (0444, written once)
 │       ├── sessions/<session_id>/grant.json  the Epic's notarized grant: asked, relayed_by, relayed_at, contract, contract_sha256 (0444, written once)
 │       ├── sessions/<session_id>/grant.md    the same grant for agents to read, the user's words quoted verbatim (0444)
-│       └── epic-ops/<open|close|revive>-<sha256(op_id)>.json  one epic open, close, or revive --op-id request and how far it got
+│       ├── epic-ops/<open|close|revive>-<sha256(op_id)>.json  one epic open, close, or revive --op-id request and how far it got
+│       └── epic-slots/<op-…|anon-…>.json  one Epic worktree: git-slot's slot, path, and lease, and how far its release got
 ├── bin/inject                the wrapper amq wake runs as --inject-via
 ├── identities/<handle>.json  who each handle is: kind, role, sessions, cwd, fence, last placement
 ├── activity/<handle>         touched at each prompt a personal agent submits: when the user last spoke to it
@@ -2365,6 +2366,50 @@ the Hub's inbox alike, the gateway marks it `Lead` (`gatewayEndpoint`), so
 the Operator's relay reaches it and no other agent, and the session watcher
 runs its watchdog for it.
 
+**The Epic's worktree.** A delivery Epic whose `--cwd` is in a git
+repository leads from a git-slot worktree (`internal/app/worktree.go`).
+`planWorktree` runs before any allocation, and in `--dry-run` too: the
+repository's toplevel (`git rev-parse --show-toplevel` with `LC_ALL=C`; only
+exit 128 saying "not a git repository" or "must be run in a work tree" means
+outside git, and a lookup that is cancelled, times out, or fails otherwise is
+an error), whether `git-slot` is installed (`Env.Slots`; none keeps
+`no_worktree`), `git-slot version --json` publishing every capability of
+`slotCapabilities` (`lease_fence`, `exclusive_assign`, `committed_phase`,
+`exact_delivery`, `local_release`; one missing, or no answer, is
+`failed_precondition` with reason `worktree_git_slot_outdated`, naming the
+binary, its version, and what it lacks), and `HEAD`'s commit. Then, after
+the `--op-id` lookup, `acquireWorktree` owns the slot through one record,
+`epic-slots/<id>.json` (`store.SlotAcquisition`; the id is `op-` and the
+hash of the op id, or `anon-` and random bytes): it is written `dispatched`
+with the branch and base before `git-slot assign <branch> --new-branch
+--from <base> --no-cd` runs, and `held` with git-slot's `slot`, `path`, and
+`lease` once its answer is read. No envelope (killed, timed out) records it
+`uncertain` and refuses `worktree_uncertain`; a refusal with nothing attached
+removes the record and refuses `worktree_<code>`; an exit-7 answer that
+attached the slot (a post-assign hook failed) is recorded held and released
+at once. A keyed retry reads the record first: `held` resumes the slot when
+`git-slot ls` still shows its lease attached (`worktree_lease_lost` or
+`worktree_slot_broken` otherwise), `dispatched` becomes `uncertain`, an
+`uncertain` or `kept` one refuses, and only a `released` or `ended` one asks
+for a new slot. So once an assign may have run without a receipt, nothing
+assigns for that op again. The keyed open holds `LockEpicLifecycle` across
+all of it, as before; git-slot runs under no other lock of the adapter's.
+
+Ownership is git-slot's lease alone. `releaseSlot` runs `git-slot park
+<slot> --lease <lease>` (detached from the caller's context, 40 s) and
+records the outcome: `released` (git-slot's `data.released`, exit 7
+included), `ended` (`lease_mismatch` or `not_found`: the slot is no longer
+this occupancy, so nothing of a successor's is touched), `kept` (any other
+refusal that changed nothing, e.g. `dirty`, `unpushed_commits`), or
+`uncertain` (no envelope, a refusal that says it changed something, or
+`internal`, `cancelled`, `git_failed`, `precondition_failed`,
+`rollback_incomplete`). An open that fails after the slot is held releases
+it only when Rex created no session for it: the session was not asked for,
+or `session list` shows none beyond the ones it listed before asking
+(`noNewSession`); the failure then says how the release went. When Rex may
+have created the session, the op record and the held slot both stay. A
+release never makes the open succeed or fail by itself.
+
 ### An Epic runs unattended
 
 Every Epic carries a durable external-write policy (Claim C23): asking for
@@ -2789,7 +2834,9 @@ narrows to the Epics the named personal agent prefers, live or departed, and
 a handle outside the scope reads the empty subset. Anyone else (a pane or
 shell with no agent) reads a Hub: the one `--hub DIR` names (symlinks
 resolved), else the Hub of the live personal agent `--personal` names, else
-the default Hub (`hub list`'s first); with none configured it is usage. The
+the default Hub (`hub list`'s first); with none configured, `epic list`
+reads no Hub's Epics, only the caller's own Epic worktrees, and a session or
+`--personal` asked for is usage. The
 scope takes the Hub's links and the session-keyed links of its live personal
 agents, so it does not depend on how many are live; `--personal` there also
 narrows to that agent's Epics, and one naming no live personal agent of the
@@ -2800,7 +2847,11 @@ written a view yet but whose lifecycle is recorded reads as that lifecycle
 alone, with a `no_view` coverage gap ("the session's watcher has not written
 the view yet"). Without it the summary lists each
 linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `hand_back`,
-`has_view`). A closed Epic is unlinked, so it leaves the summary.
+`has_view`). A closed Epic is unlinked, so it leaves the summary. `slots`
+(`EpicSlot`, `scopeSlots`) lists every Epic worktree of the scope's Hub not
+yet released (`held`, `dispatched`, `kept`, `uncertain`), with its reason and
+`next_action`; with no Hub, those an open made with no Hub, by the caller's
+personal agent, or with none, by a caller with no personal agent.
 
 `epic show [S]` inside Rex reads `ReadSessionView` instead (`viewReader`), and
 ignores `--hub` and `--personal`: the session's lead reads its

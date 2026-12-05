@@ -52,6 +52,9 @@ type CockpitView struct {
 	Personal  core.Handle   `json:"personal"`
 	SessionID string        `json:"session_id"`
 	Epics     []CockpitEpic `json:"epics"`
+	// Slots are the Epic worktrees of the scope not yet released: held by
+	// an Epic, or a release git-slot kept or that is uncertain (EpicSlot).
+	Slots []EpicSlot `json:"slots,omitempty"`
 }
 
 // CockpitEpic is one linked (or recently closed, under --include-closed) Epic
@@ -224,8 +227,84 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 			out.Epics = append(out.Epics, m.epic)
 		}
 	}
+	if out.Slots, err = e.scopeSlots(scope); err != nil {
+		return nil, err
+	}
 	b, err := json.MarshalIndent(out, "", "  ")
 	return append(b, '\n'), err
+}
+
+// EpicSlot is an Epic worktree not yet released (store.SlotAcquisition):
+// held, dispatched with no answer recorded, or a release git-slot kept or
+// that is uncertain, with what the operator does next.
+type EpicSlot struct {
+	Acquisition    string `json:"acquisition"`
+	State          string `json:"state"`
+	Repo           string `json:"repo"`
+	Slot           string `json:"slot,omitempty"`
+	Path           string `json:"path,omitempty"`
+	Branch         string `json:"branch"`
+	ObservedBranch string `json:"observed_branch,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	OpID           string `json:"op_id,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	Next           string `json:"next_action"`
+	// Record is the acquisition's file.
+	Record string `json:"record"`
+}
+
+// scopeSlots are the Epic worktrees not yet released of scope's Hub; with
+// no Hub, those opened unlinked by the caller itself (its personal
+// session's, or with none an Operator's of no personal agent).
+func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
+	all, err := e.Store.SlotAcquisitions()
+	if err != nil {
+		return nil, err
+	}
+	var out []EpicSlot
+	for _, a := range all {
+		if !a.Open() {
+			continue
+		}
+		switch {
+		case scope.hubDir != "":
+			if a.Hub != scope.hubDir {
+				continue
+			}
+		case a.Hub != "":
+			continue
+		case scope.self != nil:
+			if a.PersonalSessionID != scope.self.SessionID {
+				continue
+			}
+		case a.PersonalSessionID != "":
+			continue
+		}
+		out = append(out, EpicSlot{Acquisition: a.ID, State: a.State, Repo: a.Repo, Slot: a.Slot, Path: a.Path, Branch: a.Branch,
+			ObservedBranch: a.ObservedBranch, SessionID: a.SessionID, OpID: a.OpID, Reason: a.Reason, Detail: a.Detail,
+			Next: slotNext(a, e.Store.SlotAcquisitionPath(a.ID)), Record: e.Store.SlotAcquisitionPath(a.ID)})
+	}
+	return out, nil
+}
+
+// slotNext is the operator's next action for an Epic worktree not yet
+// released.
+func slotNext(a store.SlotAcquisition, record string) string {
+	park := "git-slot -C " + a.Repo + " park " + a.Slot + " --lease " + a.Lease
+	switch {
+	case a.State == store.AcqHeld && a.SessionID != "":
+		return "the Epic " + a.SessionID + " works in it: once that Epic is closed, `" + park + "` releases it"
+	case a.State == store.AcqHeld:
+		return "its open ended before recording a session: once no Epic works in " + a.Path + ", `" + park + "` releases it"
+	case a.State == store.AcqKept && a.SessionID != "":
+		return "git-slot kept it (" + a.Reason + "): settle " + a.Path + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + "` or run `" + park + "`"
+	case a.State == store.AcqKept:
+		return "git-slot kept it (" + a.Reason + "): settle " + a.Path + " (commit and push, or approve the hook), then `" + park + "`"
+	case a.Lease != "":
+		return "whether it was released is unknown (" + a.Reason + "): `git-slot -C " + a.Repo + " ls` shows it; `" + park + "` releases it only if it is still this occupancy"
+	}
+	return "git-slot may have assigned " + a.Branch + " with no answer recorded, so no lease proves which slot is this Epic's: check `git-slot -C " + a.Repo + " ls`, release that slot yourself if it is, then remove " + record
 }
 
 type archivedClosedEpic struct {
@@ -362,6 +441,11 @@ func (e Env) cockpitScope(op Operator, req CockpitViewRequest) (cockpitScope, er
 		}
 	}
 	if scope.hubDir == "" {
+		if req.Session == "" && req.Personal == "" {
+			// No Hub is configured: the caller reads its own unlinked Epic
+			// worktrees (scopeSlots), and no Hub's Epics.
+			return scope, nil
+		}
 		return cockpitScope{}, fmt.Errorf("%w: name the Hub whose Epics to read (--hub DIR) or one of its personal agents (--personal HANDLE); no Hub directory is configured", ErrUsage)
 	}
 	// The Hub's live personal agents, so the session-keyed links of those

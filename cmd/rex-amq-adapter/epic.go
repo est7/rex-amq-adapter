@@ -178,15 +178,17 @@ func epicList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	return cli.Result{Data: epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID}}, nil
+	return cli.Result{Data: epicPage{List: page, Hub: v.Hub, Personal: string(v.Personal), SessionID: v.SessionID, Slots: v.Slots}}, nil
 }
 
-// epicPage is the list of a Hub's Epics, with whose they are.
+// epicPage is the list of a Hub's Epics, with whose they are, and its Epic
+// worktrees not yet released.
 type epicPage struct {
 	cli.List[app.CockpitEpic]
-	Hub       string `json:"hub,omitempty"`
-	Personal  string `json:"personal"`
-	SessionID string `json:"session_id"`
+	Hub       string         `json:"hub,omitempty"`
+	Personal  string         `json:"personal"`
+	SessionID string         `json:"session_id"`
+	Slots     []app.EpicSlot `json:"slots,omitempty"`
 }
 
 // epicShow is a session's view: for a personal agent a linked Epic's, for

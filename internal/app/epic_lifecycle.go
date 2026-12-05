@@ -230,21 +230,27 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	return res, errors.Join(errs...)
 }
 
-// dropUnstartedOp removes the intent of op, an open whose session.create
-// failed, when Rex lists no session it did not list before: nothing was
-// created, so no retry needs the intent, and no other open's session is
-// taken for its (adoptCreated). With any doubt the intent stays for the retry
-// to settle. The caller holds LockEpicLifecycle.
-func (e Env) dropUnstartedOp(ctx context.Context, op store.EpicOpRecord) {
-	after, err := e.Rex.ListSessions(ctx)
+// noNewSession reports whether Rex lists no session it did not list
+// before (prior): proof that a failed session.create started nothing. Any
+// doubt, a failed listing included, is false.
+func (e Env) noNewSession(ctx context.Context, prior []string) bool {
+	after, err := e.Rex.ListSessions(context.WithoutCancel(ctx))
 	if err != nil {
-		return
+		return false
 	}
 	for _, id := range after {
-		if !slices.Contains(op.PriorSessions, id) {
-			return
+		if !slices.Contains(prior, id) {
+			return false
 		}
 	}
+	return true
+}
+
+// dropUnstartedOp removes the intent of op, an open whose session.create
+// started nothing (noNewSession): no retry needs the intent, and no other
+// open's session is taken for its (adoptCreated). The caller holds
+// LockEpicLifecycle.
+func (e Env) dropUnstartedOp(op store.EpicOpRecord) {
 	// Best effort: an intent left behind only makes a retry more careful.
 	_ = e.Store.DeleteEpicOp(store.EpicOpOpen, op.OpID)
 }
