@@ -241,9 +241,10 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 	return append(b, '\n'), err
 }
 
-// EpicSlot is an Epic worktree not yet released (store.SlotAcquisition):
-// held, dispatched with no answer recorded, or a release git-slot kept or
-// that is uncertain, with what the operator does next.
+// EpicSlot is an Epic worktree (store.SlotAcquisition): on `epic list`,
+// one not yet released (held, dispatched with no answer recorded, or a
+// release git-slot kept or that is uncertain) with what the operator does
+// next; on `epic close`, also one released or ended.
 type EpicSlot struct {
 	Acquisition    string `json:"acquisition"`
 	State          string `json:"state"`
@@ -256,7 +257,7 @@ type EpicSlot struct {
 	OpID           string `json:"op_id,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 	Detail         string `json:"detail,omitempty"`
-	Next           string `json:"next_action"`
+	Next           string `json:"next_action,omitempty"`
 	// Record is the acquisition's file.
 	Record string `json:"record"`
 }
@@ -286,11 +287,20 @@ func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
 				continue
 			}
 		}
-		out = append(out, EpicSlot{Acquisition: a.ID, State: a.State, Repo: a.Repo, Slot: a.Slot, Path: a.Path, Branch: a.Branch,
-			ObservedBranch: a.ObservedBranch, SessionID: a.SessionID, OpID: a.OpID, Reason: a.Reason, Detail: a.Detail,
-			Next: slotNext(a, e.Store.SlotAcquisitionPath(a.ID)), Record: e.Store.SlotAcquisitionPath(a.ID)})
+		out = append(out, e.epicSlot(a))
 	}
 	return out, nil
+}
+
+// epicSlot is a as `epic list` and `epic close` report it.
+func (e Env) epicSlot(a store.SlotAcquisition) EpicSlot {
+	s := EpicSlot{Acquisition: a.ID, State: a.State, Repo: a.Repo, Slot: a.Slot, Path: a.Path, Branch: a.Branch,
+		ObservedBranch: a.ObservedBranch, SessionID: a.SessionID, OpID: a.OpID, Reason: a.Reason, Detail: a.Detail,
+		Record: e.Store.SlotAcquisitionPath(a.ID)}
+	if a.Open() {
+		s.Next = slotNext(a, s.Record)
+	}
+	return s
 }
 
 // slotNext is the operator's next action for an Epic worktree not yet
@@ -300,11 +310,11 @@ func slotNext(a store.SlotAcquisition, record string) string {
 	park := "git-slot -C " + repo + " park " + shellQuote(a.Slot) + " --lease " + shellQuote(a.Lease)
 	switch {
 	case a.State == store.AcqHeld && a.SessionID != "":
-		return "the Epic " + a.SessionID + " works in it: once that Epic is closed, `" + park + "` releases it"
+		return "`rex-amq-adapter epic close " + a.SessionID + " --asked \"<the user's words>\"` releases it with the Epic (again, if the Epic is closed already)"
 	case a.State == store.AcqHeld:
 		return "its open ended before recording a session: once no Epic works in " + shellQuote(a.Path) + ", `" + park + "` releases it"
 	case a.State == store.AcqKept && a.SessionID != "":
-		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + "` or run `" + park + "`"
+		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + " --asked \"<the user's words>\"` or run `" + park + "`"
 	case a.State == store.AcqKept:
 		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then `" + park + "`"
 	case a.Lease != "":

@@ -20,7 +20,8 @@
 (*   - internal/app/revive.go (ReviveEpic, launchRevived)                  *)
 (*   - internal/app/worktree.go, internal/store/epic_slot.go (the Epic's   *)
 (*       git-slot acquisition: acquireWorktree, resumeAcquisition,         *)
-(*       releaseSlot, GitSlot.park; ModelSlots = TRUE)                     *)
+(*       releaseSlot, GitSlot.park), internal/app/close.go (closeSlot);    *)
+(*       ModelSlots = TRUE                                                 *)
 (*                                                                         *)
 (* Indivisibility correspondence:                                          *)
 (*   Each TLA+ action corresponds to one indivisible Go step: acquiring    *)
@@ -1550,6 +1551,29 @@ SlotRetryUncertain ==
     /\ UNCHANGED <<gsLease, gsMinted, gsPending, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
     /\ UNCHANGED coreVars
 
+\* CloseReleaseSlot: once the Epic's closed tombstone is durable, the close
+\* (CloseEpicFor, after closeEpic released its locks; again on any later
+\* close of the closed Epic) releases the slot under its lease (closeSlot).
+\* The code records the session on the acquisition as soon as Rex answers, before its policy, or
+\* finds it by the lead's launch (nothing else); the
+\* model records it at OpenRexCreate. The park and the record of its answer
+\* are one step here; the code parks with no lock held and records the
+\* answer under epic-lifecycle.lock only while the record still holds the
+\* lease and is open (settleRelease), so a concurrent close's late answer
+\* never undoes a release: TestALateParkAnswerNeverUndoesARelease, not this
+\* model, covers that interleaving.
+CloseReleaseSlot ==
+    /\ ModelSlots
+    /\ acqSess # NONE
+    /\ lcExists[acqSess]
+    /\ lcState[acqSess] = "closed"
+    /\ acqState \in {"held", "kept", "uncertain"}
+    /\ acqLease # 0
+    /\ FencedPark
+    /\ slotViol' = slotViol \cup FenceViolation \cup (IF acqSess \in rexSessions THEN {"early"} ELSE {})
+    /\ UNCHANGED <<gsMinted, gsPending, acqLease, acqSess, acqPC, acqAnswer, ourLeases>>
+    /\ UNCHANGED coreVars
+
 \* SuccessorAssign: someone else (another Epic, the user) assigns the free
 \* slot: a new occupancy, never this op's.
 SuccessorAssign ==
@@ -1625,6 +1649,7 @@ Next ==
     \/ SlotReceipt
     \/ OpenCrashInSlot
     \/ SlotRetryUncertain
+    \/ CloseReleaseSlot
     \/ SuccessorAssign
     \/ OperatorPark
     \/ Done

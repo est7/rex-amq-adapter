@@ -156,3 +156,115 @@ func TestTheRealGitSlotsExit7AssignIsReleased(t *testing.T) {
 		t.Fatalf("listed %+v; %v", slots, err)
 	}
 }
+
+// realClose closes session as the user and returns its `slot`.
+func realClose(t *testing.T, e Env, session string) map[string]any {
+	t.Helper()
+	res, slot, err := closeOf(t, e, session, "")
+	if err != nil || res["lifecycle_state"] != "closed" {
+		t.Fatalf("the close: %v %v", res, err)
+	}
+	return slot
+}
+
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// The real git-slot, with and without an origin: a close releases the
+// Epic's slot after its lead switched branches in it; keeps a dirty slot
+// attached with its work, listed, until a close once it is clean; and
+// never parks a successor the slot was given to since.
+func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
+	for _, origin := range []bool{false, true} {
+		name := map[bool]string{false: "no origin", true: "origin"}[origin]
+		open := func(t *testing.T) (Env, string, string, string) {
+			e, _, loc, goal, bin := realWorld(t, origin)
+			repo := physical(t, filepath.Dir(goal))
+			res, err := openWithin(e, loc, EpicRequest{Name: "real", Dir: repo, Goal: goal, Asked: "go"}, slotOpenBudget)
+			if res.SessionID == "" || res.Worktree == nil {
+				t.Fatalf("the open: %+v %v", res, err)
+			}
+			return e, bin, repo, res.SessionID
+		}
+		t.Run(name+"/lead switched branches", func(t *testing.T) {
+			e, bin, repo, session := open(t)
+			gitIn(t, repo+".slots/slot-01", "switch", "-q", "-c", "lead/elsewhere")
+			if slot := realClose(t, e, session); slot == nil || slot["state"] != "released" {
+				t.Fatalf("the close's slot: %v", slot)
+			}
+			if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "free" {
+				t.Fatalf("git-slot holds %+v", rows)
+			}
+		})
+		t.Run(name+"/dirty", func(t *testing.T) {
+			e, bin, repo, session := open(t)
+			work := filepath.Join(repo+".slots/slot-01", "work.txt")
+			if err := os.WriteFile(work, []byte("unsaved\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			slot := realClose(t, e, session)
+			if slot == nil || slot["state"] != "kept" {
+				t.Fatalf("the close's slot: %v", slot)
+			}
+			if b, err := os.ReadFile(work); err != nil || string(b) != "unsaved\n" {
+				t.Fatalf("the work: %q %v", b, err)
+			}
+			if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "attached" {
+				t.Fatalf("git-slot holds %+v", rows)
+			}
+			if listed := listedSlots(t, e); len(listed) != 1 || listed[0]["state"] != "kept" {
+				t.Fatalf("listed %+v", listed)
+			}
+			if err := os.Remove(work); err != nil {
+				t.Fatal(err)
+			}
+			if slot := realClose(t, e, session); slot == nil || slot["state"] != "released" || len(listedSlots(t, e)) != 0 {
+				t.Fatalf("the close once clean: %v", slot)
+			}
+			if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "free" {
+				t.Fatalf("git-slot holds %+v", rows)
+			}
+		})
+		t.Run(name+"/undelivered", func(t *testing.T) {
+			e, bin, repo, session := open(t)
+			slotDir := repo + ".slots/slot-01"
+			if err := os.WriteFile(filepath.Join(slotDir, "done.txt"), []byte("done\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gitIn(t, slotDir, "add", "done.txt")
+			gitIn(t, slotDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "work")
+			slot := realClose(t, e, session)
+			t.Logf("the close's slot: %v", slot)
+			if slot == nil || slot["state"] != "kept" {
+				t.Fatalf("the close's slot: %v", slot)
+			}
+			if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "attached" {
+				t.Fatalf("git-slot holds %+v", rows)
+			}
+			if _, err := os.Stat(filepath.Join(slotDir, "done.txt")); err != nil {
+				t.Fatalf("the work: %v", err)
+			}
+			if listed := listedSlots(t, e); len(listed) != 1 || listed[0]["state"] != "kept" {
+				t.Fatalf("listed %+v", listed)
+			}
+		})
+		t.Run(name+"/successor", func(t *testing.T) {
+			e, bin, repo, session := open(t)
+			for _, args := range [][]string{{"park", "slot-01"}, {"assign", "someone/else", "--new-branch", "--from", "main", "--no-cd"}} {
+				if out, err := exec.Command(bin, append([]string{"-C", repo, "--json", "--no-input"}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git-slot %v: %v\n%s", args, err, out)
+				}
+			}
+			if slot := realClose(t, e, session); slot == nil || slot["state"] != "ended" {
+				t.Fatalf("the close's slot: %v", slot)
+			}
+			if rows := realSlots(t, bin, repo); len(rows) != 1 || rows[0].State != "attached" || rows[0].Branch != "someone/else" {
+				t.Fatalf("the successor's slot: %+v", rows)
+			}
+		})
+	}
+}

@@ -54,6 +54,11 @@ type CloseResult struct {
 	Replayed       bool          `json:"replayed,omitempty"`
 	// DryRun marks a preview of a close every guard allowed.
 	DryRun bool `json:"dry_run,omitempty"`
+	// Slot is the Epic's worktree and how its release went (released,
+	// ended, kept, uncertain), when the Epic has one. A release never fails
+	// or undoes the close: one that did not end the occupancy stays listed
+	// on `epic list`, with its next action.
+	Slot *EpicSlot `json:"slot,omitempty"`
 }
 
 // CloseEpic closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
@@ -93,11 +98,115 @@ func (e Env) CloseEpicFor(ctx context.Context, op Operator, r CloseRequest) (Clo
 	// their identities go. A handle whose mailbox holds mail stays; the
 	// roster sweep tries again.
 	if res.LifecycleState == store.EpicClosed {
+		// Its tombstone is durable and every lock is released: the Epic's
+		// worktree slot goes back to git-slot under its lease, found before
+		// the roster's identities (its lead's launch) go.
+		res.Slot = e.closeSlot(ctx, settle.key.SessionID)
 		if rep, rerr := e.retireEpicRoster(ctx, settle.key); rerr != nil || len(rep.Kept) > 0 {
 			fmt.Fprintf(Diagnostics, "retire the roster of %s: pruned %v, kept %v: %v\n", settle.key.SessionID, rep.Pruned, rep.Kept, rerr)
 		}
 	}
 	return res, err
+}
+
+// closeSlot releases the worktree slot of the closed Epic session with
+// `git-slot park <slot> --lease <lease>`, and reports it (nil when the Epic
+// has none). The slots are found under LockEpicLifecycle (closedEpicSlots),
+// each park runs with no lock held, and its answer is recorded under the
+// lock again (settleRelease), so a late answer never undoes a newer one.
+// Only a held slot, a kept one, or one whose release is uncertain has a
+// lease to try; a release already done is reported as it is, so a repeated
+// close is answered the same way. Nothing here changes the close's result.
+func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
+	ctx = context.WithoutCancel(ctx)
+	mine, err := e.closedEpicSlots(ctx, session)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the Epic's worktree slots: %v\n", err)
+		return nil
+	}
+	var out *EpicSlot
+	for _, a := range mine {
+		if a.Lease != "" && (a.State == store.AcqHeld || a.State == store.AcqKept || a.State == store.AcqUncertain) {
+			a = e.settleRelease(ctx, a)
+		}
+		s := e.epicSlot(a)
+		// The one not released is the one to report, when there is one.
+		if out == nil || a.Open() {
+			out = &s
+		}
+	}
+	return out
+}
+
+// closedEpicSlots are the acquisitions of the closed Epic session, under
+// LockEpicLifecycle. One is the Epic's when it recorded the session (the
+// open writes it as soon as Rex answers, before the session's policy), or,
+// when its open died before that, when the handle it reserved for the lead
+// was first adopted in the session with that launch (launchReceipt); such
+// a one is stamped with the session. Nothing else ties a slot to a
+// session: a policy's or op record's open op id may be written by a replay
+// or a close that bound the op by its label.
+func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotAcquisition, error) {
+	lctx, cancel := context.WithTimeout(ctx, releaseFor)
+	defer cancel()
+	unlock, err := e.Store.LockEpicLifecycle(lctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	all, err := e.Store.SlotAcquisitions()
+	if err != nil {
+		return nil, err
+	}
+	var mine []store.SlotAcquisition
+	for _, a := range all {
+		if a.SessionID == "" && e.launchedIn(a, session) {
+			a.SessionID = session
+			if err := e.Store.PutSlotAcquisition(a); err != nil {
+				fmt.Fprintf(Diagnostics, "record %s's session %s: %v\n", a.ID, session, err)
+			}
+		}
+		if a.SessionID == session {
+			mine = append(mine, a)
+		}
+	}
+	return mine, nil
+}
+
+// launchedIn reports whether the lead of acquisition a's open was first
+// adopted in session with that open's launch.
+func (e Env) launchedIn(a store.SlotAcquisition, session string) bool {
+	in, ok, err := e.launchReceipt(store.EpicOpRecord{LeadHandle: a.LeadHandle, LeadLaunch: a.LeadLaunch})
+	return err == nil && ok && in.SessionID == session
+}
+
+// settleRelease parks a's slot under its lease with no lock held, then
+// records the answer under LockEpicLifecycle on the record as it is now:
+// only while the record still holds that lease, and never over a release
+// already recorded (released or ended), except that a proven release
+// replaces ended. It returns the record as it stands.
+func (e Env) settleRelease(ctx context.Context, a store.SlotAcquisition) store.SlotAcquisition {
+	pctx, cancel := context.WithTimeout(ctx, releaseFor)
+	rel := e.Slots.park(pctx, a.Repo, a.Slot, a.Lease)
+	cancel()
+	lctx, cancel := context.WithTimeout(ctx, releaseFor)
+	defer cancel()
+	unlock, err := e.Store.LockEpicLifecycle(lctx)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "record the release of %s (%s): %v\n", a.Slot, rel.Outcome, err)
+		return a
+	}
+	defer unlock()
+	cur, ok, err := e.Store.SlotAcquisition(a.ID)
+	if err != nil || !ok {
+		fmt.Fprintf(Diagnostics, "record the release of %s (%s): its record is gone (%v)\n", a.Slot, rel.Outcome, err)
+		return a
+	}
+	if cur.Lease != a.Lease || !cur.Open() && !(cur.State == store.AcqEnded && rel.Outcome == store.AcqReleased) {
+		return cur
+	}
+	e.recordRelease(&cur, rel)
+	return cur
 }
 
 // CloseEpic is CloseEpicFor the agent in loc, which must be an Operator's.

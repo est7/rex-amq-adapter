@@ -488,6 +488,12 @@ func (e Env) releaseSlot(ctx context.Context, a *store.SlotAcquisition) slotRele
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseFor)
 	defer cancel()
 	rel := e.Slots.park(ctx, a.Repo, a.Slot, a.Lease)
+	e.recordRelease(a, rel)
+	return rel
+}
+
+// recordRelease writes park's answer rel on a's record.
+func (e Env) recordRelease(a *store.SlotAcquisition, rel slotRelease) {
 	a.State, a.Reason, a.Detail, a.UpdatedAt = rel.Outcome, rel.Reason, rel.Detail, e.Now().UTC()
 	if rel.ObservedBranch != "" {
 		a.ObservedBranch = rel.ObservedBranch
@@ -498,7 +504,6 @@ func (e Env) releaseSlot(ctx context.Context, a *store.SlotAcquisition) slotRele
 	if rel.Outcome != store.AcqReleased && rel.Outcome != store.AcqEnded {
 		fmt.Fprintf(Diagnostics, "the Epic's worktree %s was not released (%s: %s %s); `epic list` lists it\n", a.Path, rel.Outcome, rel.Reason, rel.Detail)
 	}
-	return rel
 }
 
 // withinSlot is the lead's directory in slot: the same subdirectory of it

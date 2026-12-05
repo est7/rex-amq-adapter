@@ -2524,6 +2524,28 @@ task (its pane label) signals nothing. The personal agent reads
    running it again: its guards pass on the same link, and the agents left
    live are parked then.
 5. The Epic's lifecycle is recorded `closed`.
+6. With the tombstone durable and every lock released, `closeSlot` releases
+   the Epic's worktree (above, "The Epic's worktree"). Under
+   `epic-lifecycle.lock` (`closedEpicSlots`) it finds every acquisition
+   whose `session_id` is the Epic's, or, when its open died before recording
+   it, whose lead handle and launch the Epic's lead was first adopted with
+   (`launchReceipt`, read before the roster's identities go); such a one is
+   stamped with the session. The open writes the session on its
+   acquisition as soon as Rex answers, before the session's policy; no
+   policy's or op record's open op id ties a slot to a session, since a
+   replay, or a close that bound a creating op by its label, writes those
+   too. A held,
+   kept, or uncertain one with a lease is parked under that lease with no
+   lock held, so a slot given to a successor since is refused (`ended`) and
+   never parked; the answer is recorded under the lock again
+   (`settleRelease`) only while the record holds that lease and is not
+   released or ended (a proven release replaces `ended`), so a late answer
+   of a concurrent close never undoes a newer one. One already released or
+   ended is reported as it is. `CloseResult.slot` (`EpicSlot`) reports it, the one not released
+   when there are several. This runs on every close that ends with the
+   Epic closed (a new close, an `--op-id` replay, a close of an Epic closed
+   already), so a release kept or left uncertain is retried by closing
+   again; it never changes the close's result or exit.
 
 ### Epic lifecycle and op ids
 
