@@ -208,7 +208,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if a.Unread > 0 {
 		unread, err := amq.Unread(e.Paths.Root(), string(a.Agent.Handle))
 		if err == nil {
-			e.markAnnounced(ctx, e.Paths.Root(), a.Agent.Handle, unread)
+			e.markAnnounced(ctx, e.Paths.Root(), a.Agent, unread)
 		}
 	}
 	return r, nil
@@ -284,7 +284,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		}
 	}
 	if hook == EventPrompt {
-		e.touchActivity(rec)
+		e.touchActivity(ctx, rec)
 	}
 	switch hook {
 	case EventPrompt:
@@ -378,7 +378,7 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 	if e.Now != nil {
 		now = e.Now()
 	}
-	if err := e.Store.UpdateTurn(ctx, rec.Handle, func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
+	next := func(prev store.TurnRecord, ok bool) (store.TurnRecord, bool) {
 		seq := uint64(0)
 		if ok {
 			seq = prev.Seq
@@ -395,7 +395,8 @@ func (e Env) recordTurn(ctx context.Context, rec agent, phase core.TurnPhase, in
 			Incarnation: inc,
 			SessionID:   sid,
 		}, true
-	}); err != nil {
+	}
+	if err := e.writeOccupied(ctx, rec, func() error { return e.Store.UpdateTurn(ctx, rec.Handle, next) }); err != nil {
 		fmt.Fprintf(Diagnostics, "write turn ledger of %s: %v\n", rec.Handle, err)
 	}
 }
@@ -423,6 +424,11 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 		return Reply{}, err
 	}
 	defer unlock()
+	// A hook that outlived its agent's lease (the handle forgotten, or taken
+	// by another) announces nothing and writes nothing for the handle.
+	if held, err := e.stillLeased(rec); err != nil || !held {
+		return Reply{}, err
+	}
 	ledger, err := e.Store.Announced(rec.Handle)
 	if err != nil {
 		return Reply{}, err

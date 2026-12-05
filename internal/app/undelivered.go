@@ -43,7 +43,9 @@ func (e Env) checkableSent(ctx context.Context, rec agent) []string {
 	if !begun {
 		// An agent adopted before this check existed: what it sent earlier was
 		// never meant to be told about.
-		e.seedSentCursor(rec.Handle)
+		if err := e.writeOccupied(ctx, rec, func() error { e.seedSentCursor(rec.Handle); return nil }); err != nil {
+			fmt.Fprintf(Diagnostics, "start checking the mail %s sends: %v\n", rec.Handle, err)
+		}
 		return nil
 	}
 	sent, err := amq.SentAfter(e.Paths.Root(), string(rec.Handle), cursor)

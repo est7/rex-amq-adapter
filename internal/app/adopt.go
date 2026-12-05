@@ -1096,14 +1096,15 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 		// A personal agent or a consultant arrives unannounced.
 		return mates
 	}
-	e.tellMates(ctx, leadPeerOf(rec, rule), mates, core.JoinedNotice(peerOf(rec)))
+	e.tellMates(ctx, leadPeerOf(rec, rule), mates, recs, core.JoinedNotice(peerOf(rec)))
 	return mates
 }
 
 // tellMates queues note for each of mates, saying of joined, which just
-// started or took a role. When joined leads the Epic (Peer.Lead), each mate
-// also hears that the lead now stands in for the human.
-func (e Env) tellMates(ctx context.Context, joined core.Peer, mates []core.Peer, note string) {
+// started or took a role, as each was read in recs. When joined leads the
+// Epic (Peer.Lead), each mate also hears that the lead now stands in for
+// the human.
+func (e Env) tellMates(ctx context.Context, joined core.Peer, mates []core.Peer, recs []agent, note string) {
 	lead := ""
 	if joined.Lead {
 		lead = core.LeadNotice([]core.Peer{joined})
@@ -1116,19 +1117,32 @@ func (e Env) tellMates(ctx context.Context, joined core.Peer, mates []core.Peer,
 		if n == "" {
 			continue
 		}
-		if err := e.noteWindow(ctx, m.Handle, n); err != nil {
+		i := slices.IndexFunc(recs, func(r agent) bool { return r.Handle == m.Handle })
+		if i < 0 {
+			continue
+		}
+		if err := e.noteWindow(ctx, recs[i], n); err != nil {
 			fmt.Fprintf(Diagnostics, "tell %s about %s: %v\n", m.Handle, joined.Handle, err)
 		}
 	}
 }
 
-func (e Env) noteWindow(ctx context.Context, h core.Handle, note string) error {
-	unlock, err := e.Store.LockLedger(ctx, h)
+// noteWindow queues note for to, the live agent as read, under its ledger
+// lock and only while it still holds the lease it was read with: a note
+// meant for one occupant is never left for the next holder of the handle.
+// Forgetting a handle takes the same lock (forgetIdentity), so a note
+// either is written before the forget, which removes it, or finds the
+// handle gone.
+func (e Env) noteWindow(ctx context.Context, to agent, note string) error {
+	unlock, err := e.Store.LockLedger(ctx, to.Handle)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	return e.Store.AddWindowNote(h, note)
+	if held, err := e.stillLeased(to); err != nil || !held {
+		return err
+	}
+	return e.Store.AddWindowNote(to.Handle, note)
 }
 
 // takenHandles are the handles a new name must avoid: every record's (live,

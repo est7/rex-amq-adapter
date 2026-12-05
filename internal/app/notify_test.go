@@ -284,7 +284,7 @@ func TestNotifyPersonalRefusesToBroadcast(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := notifyWorld(t, filepath.Join(hubA, "sub"), hubB)
-	e.touchActivity(recordNamed(t, e, "codex-02"))
+	e.touchActivity(context.Background(), recordNamed(t, e, "codex-02"))
 	if res, err := notify(t, e, NotifyRequest{Ref: "inbox:1", EventID: "ev-both"}); err != nil || res.Status != NotifyNotified || res.To != "codex-02" {
 		t.Fatalf("two live: %+v %v", res, err)
 	}

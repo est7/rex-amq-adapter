@@ -15,11 +15,11 @@ import (
 // TouchActivity records that the user spoke to personal agent rec now (its
 // user-prompt-submit hook): what makes it the Hub's most recent. A failure
 // only leaves the recency older, so it is reported, never returned.
-func (e Env) touchActivity(rec agent) {
+func (e Env) touchActivity(ctx context.Context, rec agent) {
 	if rec.Role != core.PersonalRole {
 		return
 	}
-	if err := e.Store.TouchActivity(rec.Handle, e.Now()); err != nil {
+	if err := e.writeOccupied(ctx, rec, func() error { return e.Store.TouchActivity(rec.Handle, e.Now()) }); err != nil {
 		fmt.Fprintf(Diagnostics, "record the activity of %s: %v\n", rec.Handle, err)
 	}
 }

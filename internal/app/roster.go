@@ -165,7 +165,7 @@ func (e Env) forgetRetired(ctx context.Context, read map[core.Handle]agent, forg
 			errs = append(errs, err)
 			continue
 		}
-		if err := e.Store.ForgetIdentity(h); err != nil {
+		if err := e.forgetIdentity(ctx, h); err != nil {
 			errs = append(errs, err)
 			continue
 		}
