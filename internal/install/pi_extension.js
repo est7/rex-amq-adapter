@@ -67,7 +67,20 @@ export default function (pi) {
 		if (watcher) watcher.close();
 		watcher = undefined;
 		clearInterval(rescan);
+		rescan = undefined;
 		clearTimeout(debounce);
+	};
+	// arm watches inbox for mail, once: the reply that adopted this session
+	// names it, at its start or at a later prompt.
+	const arm = (inbox) => {
+		if (rescan !== undefined) return;
+		try {
+			watcher = fs.watch(inbox, schedule);
+		} catch {
+			// the rescan still delivers
+		}
+		rescan = setInterval(deliver, RESCAN_MS);
+		schedule(); // mail that arrived before the watch began
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -75,20 +88,16 @@ export default function (pi) {
 		sessionId = ctx.sessionManager.getSessionId();
 		const r = await ask("session-start", {});
 		if (r.notice) pi.sendMessage({ customType: "amq", content: r.notice, display: false });
-		if (!r.inbox) return;
-		try {
-			watcher = fs.watch(r.inbox, schedule);
-		} catch {
-			// the rescan still delivers
-		}
-		rescan = setInterval(deliver, RESCAN_MS);
-		schedule(); // mail that arrived before the watch began
+		if (r.inbox) arm(r.inbox);
 	});
 
 	// A run is starting from a prompt: news meant for the next prompt (an agent
 	// started beside this one) rides along instead of starting a turn itself.
+	// A session refused at its start is adopted at the first prompt that
+	// admits it, and that reply names the inbox to watch.
 	pi.on("before_agent_start", async () => {
 		const r = await ask("user-prompt-submit", {});
+		if (r.inbox) arm(r.inbox);
 		if (!r.notice) return;
 		return { message: { customType: "amq", content: r.notice, display: true } };
 	});

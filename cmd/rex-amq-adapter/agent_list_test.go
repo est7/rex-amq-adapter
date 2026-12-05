@@ -929,3 +929,26 @@ func TestAgentCollectDecoupledFromCallerSessionLease(t *testing.T) {
 		}
 	})
 }
+
+// agent env reports the Rex session the caller's block is in now, in its data
+// and in the shell exports: the inherited REX_SESSION goes stale when the
+// operator moves the pane's window to another session (rex window move --to
+// keeps the block), so it is never where the adapter reads placement.
+func TestAgentEnvSessionIsTheBlocks(t *testing.T) {
+	whoFixture(t) // REX_SESSION=session:stale; block:self is in session:1
+	code, env := machine(t, "agent", "env")
+	if code != 0 {
+		t.Fatalf("agent env: exit %d %+v", code, env.Error)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["REX_SESSION"] != "session:1" {
+		t.Errorf("agent env reports REX_SESSION %v, want the block's session:1", data["REX_SESSION"])
+	}
+	r := invoke(t, "", "agent", "env", "--sh")
+	if r.code != 0 || !strings.Contains(r.stdout, "REX_SESSION='session:1'") || strings.Contains(r.stdout, "session:stale") {
+		t.Errorf("agent env --sh: exit %d, stdout %q", r.code, r.stdout)
+	}
+}

@@ -143,14 +143,14 @@ func here(getenv func(string) string) (Location, error) {
 	return l, nil
 }
 
-// RexExports is the shell text that points rex at block and its session, for
-// a caller whose inherited REX_BLOCK names another pane.
-func (e Env) RexExports(ctx context.Context, block string) (string, error) {
-	session, err := e.SessionOfBlock(ctx, block)
-	if err != nil {
-		return "", err
+// RexExports is the shell text that points rex at block and the session Rex
+// places it in now, and that session: an inherited REX_BLOCK can name another
+// pane, and an inherited REX_SESSION goes stale when the pane's window moves.
+func (e Env) RexExports(ctx context.Context, block string) (exports, session string, err error) {
+	if session, err = e.SessionOfBlock(ctx, block); err != nil {
+		return "", "", err
 	}
-	return fmt.Sprintf("export REX_BLOCK=%s REX_SESSION=%s\n", shellQuote(block), shellQuote(session)), nil
+	return fmt.Sprintf("export REX_BLOCK=%s REX_SESSION=%s\n", shellQuote(block), shellQuote(session)), session, nil
 }
 
 // SessionOfBlock is the Rex session block is in now.
