@@ -18,8 +18,18 @@ const awaitEvery = 250 * time.Millisecond
 // when nothing launched it (`agent await`), and then only a status naming
 // its app identifies it: a quoted dialog on an unknown screen is never one.
 func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
+	// The block is one of the bound server's: a record of another server's
+	// block of the same id is not the agent started here.
+	srv, err := e.Rex.Whoami(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return core.StartupTimedOut(), nil
+		}
+		return core.Startup{}, err
+	}
+	at := Location{Server: srv.Endpoint, Block: block}
 	for {
-		o, err := e.observeStartup(ctx, block, kind)
+		o, err := e.observeStartup(ctx, at, kind)
 		if err != nil {
 			if ctx.Err() != nil {
 				return core.StartupTimedOut(), nil
@@ -35,9 +45,10 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 	}
 }
 
-func (e Env) observeStartup(ctx context.Context, block string, kind core.Kind) (core.StartupObservation, error) {
+func (e Env) observeStartup(ctx context.Context, at Location, kind core.Kind) (core.StartupObservation, error) {
 	var o core.StartupObservation
-	rec, ok, err := e.agentAt(block)
+	block := at.Block
+	rec, ok, err := e.agentIn(at)
 	if err != nil {
 		return o, err
 	}

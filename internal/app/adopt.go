@@ -1075,8 +1075,10 @@ func (e Env) joinSession(ctx context.Context, rec agent, blk rex.Block, recs []a
 		fmt.Fprintf(Diagnostics, "tell who leads %s: %v\n", blk.SessionID, err)
 	}
 	var peers []core.Peer
+	// The layout is this server's: a block id of another server's agent
+	// names another pane.
 	for _, r := range recs {
-		if r.Live() && r.Handle != rec.Handle {
+		if r.Live() && r.Handle != rec.Handle && r.Server == rec.Server {
 			peers = append(peers, leadPeerOf(r, rule))
 		}
 	}

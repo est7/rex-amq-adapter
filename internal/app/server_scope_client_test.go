@@ -88,3 +88,82 @@ func TestADoorbellForAnotherServersAgentIsNeverTypedHere(t *testing.T) {
 		t.Fatalf("the doorbell of codex on %s was typed into %s on %s: %q (%+v)", otherServer, block, fakeServer, writes, o)
 	}
 }
+
+// A client RexOn has none for is a missing client too: the doorbell is
+// deferred, never typed, and nothing panics.
+func TestADoorbellWithNoClientForItsServerIsDeferred(t *testing.T) {
+	f := &fakeTerm{state: "idle", submit: true}
+	e := fixture(t, f, "m1")
+	if err := unplant(e.Store, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := putSeed(e.Store, seed{Handle: "codex", Kind: core.Codex, Server: otherServer, BlockID: block, AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	e.RexOn = func(string) Terminal { return nil }
+	var o core.Outcome
+	panicked := func() (p any) {
+		defer func() { p = recover() }()
+		o = inject(e)
+		return nil
+	}()
+	f.mu.Lock()
+	writes := len(f.writes)
+	f.mu.Unlock()
+	if panicked != nil || writes != 0 || o.Progress != core.Deferred {
+		t.Fatalf("with no client for %s: outcome %+v, %d writes, panic %v; want a deferred doorbell", otherServer, o, writes, panicked)
+	}
+}
+
+// agent await of a block reports the agent adopted in that block of the
+// bound server, never another server's agent in a block of the same id.
+func TestAwaitNeverReportsAnotherServersAgent(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle"})
+	if err := unplant(e.Store, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := putSeed(e.Store, seed{Handle: "pi-77", Kind: core.Pi, Server: otherServer, BlockID: "block:a",
+		SessionID: "session:q", AgentPID: os.Getpid(), AdoptedAt: e.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	s, err := e.AwaitStartup(ctx, "block:a", "")
+	if err != nil || s.Handle == "pi-77" {
+		t.Fatalf("awaiting block:a of %s: %+v %v; pi-77 runs on %s", fakeServer, s, err, otherServer)
+	}
+}
+
+// An arriving agent tells the agents of its session's layout on its server;
+// another server's agent whose block id is in that layout hears nothing.
+func TestAnArrivalIsNeverToldToAnotherServersAgent(t *testing.T) {
+	e := realAmqEnv(t, sameWindow("block:a", "block:b"))
+	add(t, e, seed{Handle: "pi-77", Kind: core.Pi, Server: otherServer, BlockID: "block:b",
+		SessionID: "session:s", WindowID: "window:w", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	arrived := adoptIn(t, e, "block:a", "s-a", 0)
+	notes, err := e.Store.TakeWindowNotes("pi-77")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 0 {
+		t.Errorf("pi-77 of %s was told of %s's arrival on %s: %v", otherServer, arrived.Handle, fakeServer, notes)
+	}
+}
+
+// A Claude background job's caller is placed by the pane its record names,
+// asked through that record's server, not the caller's.
+func TestAJobsCallerIsCheckedOnItsRecordsServer(t *testing.T) {
+	w := newJobWorld(t)
+	ctx := context.Background()
+	w.jobHook(t, EventSessionStart)
+	shell := w.e
+	shell.Ancestors = func() ([]proc, error) {
+		return []proc{{os.Getpid(), "rex-amq-adapter"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+	}
+	shell.Rex = &fakeTerm{gone: true} // the caller's client reaches another server
+	shell.RexOn = func(string) Terminal { return w.term }
+	loc, err := shell.Caller(ctx, envOf("REX_BLOCK", tuiBlock, "CLAUDE_CODE_SESSION_ID", jobSess))
+	if err != nil || loc.Block != viewBlock {
+		t.Fatalf("the job's caller: %+v %v; want %s, as its record's server shows", loc, err, viewBlock)
+	}
+}

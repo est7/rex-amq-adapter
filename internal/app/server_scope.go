@@ -13,7 +13,8 @@ var ErrNoRexClient = errors.New("no Rex client reaches the record's server")
 // rexOf is the one selection of the Terminal an operation on a record goes
 // through: the client of server, the Rex server the record names. Rex ids are
 // minted per server, so a block or session id means nothing on another one.
-// With no client for server (an Env without RexOn), it refuses, and never
+// With no client for server (an Env without RexOn, or one whose RexOn has
+// none for it), it refuses, and never
 // falls back to the caller's server. A record that names no server, written
 // before records carried one, is the caller's. A block name handed to an Env
 // already bound to its server (e.Rex after rexOf or envOn) needs no second
@@ -21,7 +22,9 @@ var ErrNoRexClient = errors.New("no Rex client reaches the record's server")
 func (e Env) rexOf(server string) (Terminal, error) {
 	switch {
 	case server != "" && e.RexOn != nil:
-		return e.RexOn(server), nil
+		if t := e.RexOn(server); t != nil {
+			return t, nil
+		}
 	case server == "" && e.Rex != nil:
 		return e.Rex, nil
 	}

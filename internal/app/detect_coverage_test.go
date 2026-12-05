@@ -125,7 +125,7 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 		if err := unplant(e.Store, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		o, err := e.observeStartup(ctx, block, kind)
+		o, err := e.observeStartup(ctx, Location{Server: fakeServer, Block: block}, kind)
 		if err != nil {
 			t.Fatal(err)
 		}
