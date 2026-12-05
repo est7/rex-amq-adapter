@@ -354,8 +354,8 @@ func (e Env) leaveSession(ctx context.Context, rec agent) {
 
 // Collect reconciles records with Rex: an agent whose block is gone or whose
 // process exited departed without a SessionEnd (it crashed, or its pane was
-// closed) and is parked like a departure; a departed record past its
-// reservation is deleted, and an unfinished departure is finished. An agent
+// closed) and is parked like a departure; an unfinished departure is
+// finished, and a departed record past its reservation is then forgotten. An agent
 // that is alive but not in the foreground (an editor it opened) stays live,
 // and a server that cannot be reached leaves its records alone: absence
 // cannot be proven. Rex is asked with no lock held; each change is made
@@ -399,20 +399,28 @@ func (e Env) collect(ctx context.Context, covers func(agent) bool) error {
 	return errors.Join(errs...)
 }
 
+// collectOne parks the live rec if Rex shows it gone. A departed rec is
+// finished first, if it still owes anything (its waker, its window notes,
+// its notice), and forgotten only after that, once past its reservation: a
+// departure's obligations do not lapse with its reservation, and once the
+// identity is gone nothing would meet them. A finish that fails keeps the
+// record for the next pass.
 func (e Env) collectOne(ctx context.Context, rec agent) error {
-	if !rec.Live() {
-		if e.reservationOver(rec) {
-			return e.forgetIfOver(ctx, rec.Handle)
-		}
-		if p := rec.departure(); p != nil && p.Unfinished {
-			ctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
-			defer cancel()
-			return e.finishDeparture(ctx, rec)
-		}
-		return nil
+	if rec.Live() {
+		_, err := e.parkIfGone(ctx, rec)
+		return err
 	}
-	_, err := e.parkIfGone(ctx, rec)
-	return err
+	if p := rec.departure(); p != nil && p.Unfinished {
+		fctx, cancel := context.WithTimeout(ctx, finishDepartureFor)
+		defer cancel()
+		if err := e.finishDeparture(fctx, rec); err != nil {
+			return err
+		}
+	}
+	if e.reservationOver(rec) {
+		return e.forgetIfOver(ctx, rec.Handle)
+	}
+	return nil
 }
 
 // reservationOver reports whether the departed rec's handle is no longer
@@ -429,9 +437,11 @@ func (e Env) reservationOver(rec agent) bool {
 	return e.Now().Sub(rec.FirstAdoptedAt) > ReserveFor
 }
 
-// forgetIfOver deletes h's identity, under the lifecycle lock, when its
-// record read there is still past its reservation: a resume, or a new
-// identity of the same name, since the unlocked read keeps it.
+// forgetIfOver forgets h, under the lifecycle lock, when its record read
+// there is still past its reservation and owes nothing: a resume, a new
+// identity of the same name, or a departure not yet finished, since the
+// unlocked read keeps it. A never-placed identity has no departure to
+// finish.
 func (e Env) forgetIfOver(ctx context.Context, h core.Handle) error {
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
@@ -441,6 +451,9 @@ func (e Env) forgetIfOver(ctx context.Context, h core.Handle) error {
 	now, ok, err := e.agentOf(h)
 	if err != nil || !ok || !e.reservationOver(now) {
 		return err
+	}
+	if p := now.departure(); p != nil && p.Unfinished {
+		return nil
 	}
 	return e.Store.ForgetIdentity(h)
 }
