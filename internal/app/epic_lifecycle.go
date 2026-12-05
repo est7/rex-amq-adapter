@@ -85,58 +85,12 @@ type closeIdentity struct {
 	Force    bool            `json:"force,omitempty"`
 }
 
-// The identities before v0.27 named the personal agent (or the user) that
-// asked, not the Hub, so an op id one Operator recorded could not be
-// replayed by another. An op recorded under one is still the same request
-// for the caller that could have made it (opHashMatches).
-//
-// TODO(v0.28): remove legacyOpenIdentity, legacyCloseIdentity, and
-// legacyReviveIdentity, one minor version after the change.
-type legacyOpenIdentity struct {
-	Personal   core.SessionKey `json:"personal"`
-	Name       string          `json:"name"`
-	Dir        string          `json:"dir"`
-	Goal       string          `json:"goal"`
-	Asked      string          `json:"asked"`
-	Crew       string          `json:"crew"`
-	Harness    string          `json:"harness"`
-	GoalSHA256 string          `json:"goal_sha256,omitempty"`
-}
-
-type legacyCloseIdentity struct {
-	Hub      string          `json:"hub,omitempty"`
-	Personal core.SessionKey `json:"personal"`
-	Session  string          `json:"session"`
-	Force    bool            `json:"force,omitempty"`
-}
-
-type legacyReviveIdentity struct {
-	Session  string          `json:"session"`
-	Personal core.SessionKey `json:"personal,omitzero"`
-	Human    bool            `json:"human,omitempty"`
-}
-
 // opHashMatches reports whether prev, a recorded op, is the request whose
-// identity hashes to hash. One recorded under legacy, the hash the same
-// request had before v0.27 ("" when this caller could not have made one),
-// is the same request too: unless dryRun, its record is rewritten to hash,
-// so its next replay matches on its own. The caller holds
-// LockEpicLifecycle when it writes.
-func (e Env) opHashMatches(prev *store.EpicOpRecord, hash, legacy string, dryRun bool) (bool, error) {
-	if prev.RequestHash == hash {
-		return true, nil
-	}
-	if legacy == "" || prev.RequestHash != legacy {
-		return false, nil
-	}
-	if dryRun {
-		return true, nil
-	}
-	prev.RequestHash = hash
-	if err := e.Store.PutEpicOp(*prev); err != nil {
-		return true, fmt.Errorf("record --op-id %q under its new request hash: %w", prev.OpID, err)
-	}
-	return true, nil
+// identity hashes to hash. An op recorded under any other hash, one written
+// before v0.27 under the identity that named its caller included, is
+// another request: its op id is refused, and its record is left as it is.
+func opHashMatches(prev store.EpicOpRecord, hash string) bool {
+	return prev.RequestHash == hash
 }
 
 // epicHubDir is the Hub directory session's Epic lifecycle records, "" for

@@ -133,7 +133,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	if err := ValidOpID(r.OpID); err != nil {
 		return res, err
 	}
-	by, hash, legacy, err := e.reviver(getenv, r.Session)
+	by, hash, err := e.reviver(getenv, r.Session)
 	if err != nil {
 		return res, err
 	}
@@ -166,9 +166,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 			return res, err
 		}
 		if found {
-			if same, err := e.opHashMatches(&prev, hash, legacy, r.DryRun); err != nil {
-				return res, err
-			} else if !same {
+			if !opHashMatches(prev, hash) {
 				return res, errOpConflict(store.EpicOpRevive, r.OpID)
 			}
 		}
@@ -252,30 +250,29 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 // reviver is who asks to revive session: the Operator (ResolveOperator);
 // a personal agent only for an Epic linked to its Hub or session. by is the
 // personal agent, zero for any other Operator, whose request is the user's.
-// hash is the request's reviveIdentity hash, and legacy the one the same
-// request had before v0.27.
-func (e Env) reviver(getenv func(string) string, session string) (by agent, hash, legacy string, err error) {
+// hash is the request's reviveIdentity hash.
+func (e Env) reviver(getenv func(string) string, session string) (by agent, hash string, err error) {
 	op, err := e.ResolveOperator(getenv)
 	if err != nil {
-		return agent{}, "", "", err
+		return agent{}, "", err
 	}
 	id := reviveIdentity{Session: session}
 	if id.HubDir, err = e.epicHubDir(session); err != nil {
-		return agent{}, "", "", err
+		return agent{}, "", err
 	}
 	if !op.Personal() {
-		return agent{}, requestHash(id), requestHash(legacyReviveIdentity{Session: session, Human: true}), nil
+		return agent{}, requestHash(id), nil
 	}
 	rec := *op.Agent
 	if linked, err := e.personalLinked(rec, session); err != nil {
-		return agent{}, "", "", err
+		return agent{}, "", err
 	} else if !linked {
-		return agent{}, "", "", refused(fmt.Sprintf("%s reviving %s", rec.Handle, session), core.Decision{Reason: core.ReasonNotLinked})
+		return agent{}, "", refused(fmt.Sprintf("%s reviving %s", rec.Handle, session), core.Decision{Reason: core.ReasonNotLinked})
 	}
 	if id.HubDir == "" {
 		id.Personal = rec.Endpoint().Session()
 	}
-	return rec, requestHash(id), requestHash(legacyReviveIdentity{Session: session, Personal: rec.Endpoint().Session()}), nil
+	return rec, requestHash(id), nil
 }
 
 // epicLinked reports whether a link to the Epic exists: the Operator's

@@ -309,7 +309,7 @@ func TestFinding2ClosePreservesClosedLinksWhenLifecycleAbsent(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := CloseRequest{Session: "session:epic", Asked: "close it", OpID: "c-f2-merge"}
-		hash, _, err := e.closeHashes(closer{op: Operator{Agent: &me}, me: ep}, req)
+		hash, err := e.closeHash(closer{op: Operator{Agent: &me}, me: ep}, req)
 		if err != nil {
 			t.Fatal(err)
 		}

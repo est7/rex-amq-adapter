@@ -222,18 +222,13 @@ func (o opener) personalSession() string {
 	return ""
 }
 
-// hashes are the openIdentity hash of id for o, and the hash the same
-// request had before v0.27 ("" for an Operator that could not open then).
-func (o opener) hashes(id openIdentity) (hash, legacy string) {
+// hash is the openIdentity hash of id for o.
+func (o opener) hash(id openIdentity) string {
 	id.HubDir = o.hub.Dir()
-	if o.op.Personal() {
-		session := o.op.Agent.Endpoint().Session()
-		if o.hub == "" {
-			id.Personal = session
-		}
-		legacy = requestHash(legacyOpenIdentity{Personal: session, Name: id.Name, Dir: id.Dir, Goal: id.Goal, Asked: id.Asked, Crew: id.Crew, Harness: id.Harness, GoalSHA256: id.GoalSHA256})
+	if o.op.Personal() && o.hub == "" {
+		id.Personal = o.op.Agent.Endpoint().Session()
 	}
-	return requestHash(id), legacy
+	return requestHash(id)
 }
 
 // checkLinkableEpic refuses attaching a live link to a session whose Epic
@@ -386,7 +381,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		if r.Harness != "" {
 			id.Harness = string(kind)
 		}
-		hash, legacy := o.hashes(id)
+		hash := o.hash(id)
 		// Held from the look-up until the new session is recorded, so two
 		// runs of one op id create one session between them.
 		unlock, err := e.Store.LockEpicLifecycle(ctx)
@@ -399,12 +394,9 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{}, err
 		}
 		if found {
-			if same, err := e.opHashMatches(&prev, hash, legacy, false); err != nil || !same {
+			if !opHashMatches(prev, hash) {
 				unlock()
-				if err == nil {
-					err = errOpConflict(store.EpicOpOpen, r.OpID)
-				}
-				return EpicResult{OpID: r.OpID}, err
+				return EpicResult{OpID: r.OpID}, errOpConflict(store.EpicOpOpen, r.OpID)
 			}
 			// Its Epic is on the Rex server the first run asked: a retry
 			// reconciles it there, or nowhere, never by starting another.
