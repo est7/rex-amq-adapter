@@ -4,6 +4,8 @@
 (* (Probe / Commit / Reconcile) in rex-amq-adapter.                        *)
 (*                                                                         *)
 (* Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc                   *)
+(* ForgetIdentity (two-step forget) re-synced at:                          *)
+(*   968c75b03e0ef960bd4e73164ab018b16716c952                              *)
 (* Covered Go files:                                                       *)
 (*   - internal/store/identity.go (PutIdentity, AcquireLease,              *)
 (*     FinishAdoption, ReleaseLease, Moved, ForgetIdentity, Fence.moved)   *)

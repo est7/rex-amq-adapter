@@ -114,6 +114,8 @@ Checks independent positive and negative policy obligations across a finite equi
 
 All three TLC models (`AdoptLease`, `QuarantineFencing`, `LeadSingleSeat`) pass with zero errors against sync commit `f50fa2ed428eecf251419fe2f0f6faead47860fc` (covered production files have no drift since that commit). Finding 1 (`quarantineFenced` re-judging with a stale pre-lock `reader` endpoint after an in-place `Adopt`/`Join` role, `Lead`, or `Hub` transition) was fixed in `76cbc796f08ddbdc1bdcfd7b1229a27e3a91f2ec` (`internal/app/gateway.go:177-205`, guarded by `internal/app/quarantine_fencing_test.go`); commit `58060f2c873ba43e8f25c1cef754d6ee2c36a65a` commits authoritative `notice_id` reminder provenance before removing pending provenance and holds unverified in-flight reminder candidates unread/unexposed until the live sender settles or fails closed (covered by Go `-race` tests; see Out of scope below) while leaving `judge`, `quarantineFenced`, `placedAsRead`, and `core.CanExchange` unchanged. See `formal/adopt-lease-fencing/FINDINGS.md` for the resolution record.
 
+`ForgetIdentity` was re-synced at `968c75b03e0ef960bd4e73164ab018b16716c952` (OWL-37 goal 05): the identity goes last, after every occupant-owned file, and `ForgottenLeavesNoOccupantState` checks it; all three models pass there, and dropping the occupant guard from `ForgetDepartedIdentity` violates the invariant.
+
 `TestCanExchangeExhaustive` was extended after `f50fa2ed` (commit `15a831c`) to cover `ConsultantRole` end-to-end and passes with zero errors across `27,095,040` evaluations (matching unchanged `core.CanExchange` at `f50fa2ed` through `HEAD`).
 
 ## Bounds, assumptions, and out of scope
