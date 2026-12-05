@@ -11,6 +11,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 )
 
@@ -292,5 +293,33 @@ func TestHubNewcomerRefusedWhenTheWindowMovesBack(t *testing.T) {
 	}
 	if !strings.Contains(r.Notice, "window:1") {
 		t.Errorf("the refusal: %q", r.Notice)
+	}
+}
+
+// agent join --role personal beside a plain agent keeps its v2 reason,
+// epic_session_no_personal, as before RoleNone told a plain agent from a
+// worker; its message says an agent of no role runs there. Nothing changes.
+func TestJoinPersonalBesidePlainAgentKeepsItsReason(t *testing.T) {
+	e, term, _ := hubWorld(t)
+	plainIncumbent(t, e, term)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs["block:b"] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: outside}
+	term.mu.Unlock()
+	hookAs(t, e, term, "block:b", "worker", "implementer | fix", HookInput{})
+	worker, ok, _ := e.agentAt("block:b")
+	if !ok || worker.Role != "implementer" {
+		t.Fatalf("the worker: %+v %v", worker, ok)
+	}
+	_, err = e.Join(context.Background(), Location{Block: "block:b"}, "", core.PersonalRole)
+	code, reason := guardReason(err)
+	if code != fault.GuardDenied || reason != core.ReasonNoPersonal || !strings.Contains(err.Error(), "no role") {
+		t.Errorf("join --role personal beside a plain agent: %v (%s %s)", err, code, reason)
+	}
+	if r := recordOf(t, e, worker.Handle); r.Role != "implementer" {
+		t.Errorf("a refused join changed the worker's role to %q", r.Role)
 	}
 }

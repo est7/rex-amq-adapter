@@ -531,8 +531,8 @@ an Epic's, never both:
 - `agent join` refuses to turn a personal agent into anything else
   (`personal_role_locked`), another role into a Hub session
   (`personal_session_pure`), and a personal agent into an Epic's session
-  (`epic_session_no_personal`) or one where an agent of no role runs
-  (`plain_session_no_personal`), each with exit 6. A Hub session's agents
+  or one where an agent of no role runs (`epic_session_no_personal`), each
+  with exit 6. A Hub session's agents
   never summon. An Epic opened with `--cwd ~/me` stays an Epic.
 - A session that already holds both kinds keeps its agents and admits no new
   agent and no role change (`policy_conflict`).
