@@ -107,8 +107,9 @@ func (s Session) reconciles(r agent) bool {
 }
 
 // together reports whether a and b were last recorded in the same Rex
-// session.
-func together(a, b agent) bool { return a.SessionID != "" && a.SessionID == b.SessionID }
+// session: one session id on one server, since two servers may each have a
+// session of the same id.
+func together(a, b agent) bool { return a.SessionID != "" && a.sessionKey() == b.sessionKey() }
 
 // placed reports whether r was recorded anywhere it can be told about.
 func placed(r agent) bool { return r.SessionID != "" }

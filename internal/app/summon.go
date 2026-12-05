@@ -371,7 +371,7 @@ func (e Env) guardSummoner(caller agent) (core.SummonCheck, error) {
 	if err != nil {
 		return core.SummonCheck{}, err
 	}
-	f, _, err := e.sessionFacts(caller.SessionID, recs, caller.Handle)
+	f, _, err := e.sessionFacts(caller.sessionKey(), recs, caller.Handle)
 	if err != nil {
 		return core.SummonCheck{}, err
 	}

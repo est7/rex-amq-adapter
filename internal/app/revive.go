@@ -282,7 +282,7 @@ func (e Env) epicLinked(key core.SessionKey) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(links, func(l core.Link) bool { return l.Epic.SessionID == key.SessionID }), nil
+	return slices.ContainsFunc(links, func(l core.Link) bool { return l.Epic == key }), nil
 }
 
 // revivePlan is one agent of the Epic and how it is to be resumed (its

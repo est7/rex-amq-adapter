@@ -54,7 +54,7 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEn
 	}
 	var others []core.Peer
 	for _, r := range recs {
-		if r.Live() && r.Server == rec.Server && together(r, rec) {
+		if r.Live() && together(r, rec) {
 			others = append(others, leadPeerOf(r, rule))
 		}
 	}

@@ -97,7 +97,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	}
 
 	// Admission: the session's host facts with only the subject live.
-	f, _, err := e.sessionFacts(session, recs, "nobody")
+	f, _, err := e.sessionFacts(core.SessionKey{Server: fakeServer, SessionID: session}, recs, "nobody")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.holdsCrewClaim = e.sessionCrewClaim("pi-02", session, "review", recs, true) != nil
+	o.holdsCrewClaim = e.sessionCrewClaim("pi-02", core.SessionKey{Server: fakeServer, SessionID: session}, "review", recs, true) != nil
 	peers, _, _ := e.sessionPeersForError(recordOf(t, e, "pi-02"))
 	o.errorPeer = slices.ContainsFunc(peers, func(p core.Peer) bool { return p.Handle == "pi-01" })
 	orch := recordOf(t, e, "pi-02")
@@ -280,7 +280,7 @@ func TestRoleCapabilitiesPreserveBehaviorLegacyPolicy(t *testing.T) {
 		"session:hub":    {hub: true, auto: true},
 		"session:none":   {auto: true},
 	} {
-		f, _, err := e.sessionFacts(session, nil, "nobody")
+		f, _, err := e.sessionFacts(core.SessionKey{Server: fakeServer, SessionID: session}, nil, "nobody")
 		if err != nil {
 			t.Fatal(err)
 		}
