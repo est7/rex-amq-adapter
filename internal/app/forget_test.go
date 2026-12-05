@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,5 +286,98 @@ func TestAStaleAnnouncementLeavesNoLedgerForTheNextHolder(t *testing.T) {
 	e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})
 	if left := occupantFiles(t, e, "codex-05"); len(left) != 0 {
 		t.Fatalf("a stale announcement outlived the forget: %v", left)
+	}
+}
+
+// inspectThen runs after once Rex has answered InspectSession.
+type inspectThen struct {
+	Terminal
+	after func()
+}
+
+func (r inspectThen) InspectSession(ctx context.Context, session string) (rex.Session, error) {
+	s, err := r.Terminal.InspectSession(ctx, session)
+	if err == nil && r.after != nil {
+		r.after()
+	}
+	return s, err
+}
+
+// `agent title` that waited on Rex while its pane moved out and its old
+// Epic was force-closed (which parks and forgets the handle) writes no
+// title state for the handle once it is forgotten.
+func TestALateAgentTitleLeavesNoTitleForTheNextHolder(t *testing.T) {
+	ctx := context.Background()
+	e, term, operator := closeWorld(t)
+	target := recordOf(t, e, handleIn(t, e, "block:w"))
+	title := e
+	title.Rex = inspectThen{Terminal: term, after: func() {
+		if err := term.MoveBlock(ctx, "session:other", target.BlockID, "block:x"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := closeEpic(e, operator, CloseRequest{Session: "session:epic", Force: true, Asked: "close the test epic"})
+		if err != nil || !res.Changed || hasIdentity(e, target.Handle) {
+			t.Fatalf("setup: close the Epic: %+v %v", res, err)
+		}
+	}}
+	if _, err := title.SetTask(ctx, Location{Block: target.BlockID}, "old task"); err == nil {
+		t.Fatal("the late `agent title` did not learn its handle was forgotten")
+	}
+	if left := occupantFiles(t, e, target.Handle); len(left) != 0 {
+		t.Fatalf("a late `agent title` outlived the forget: %v", left)
+	}
+}
+
+// Every writer of an occupant's state that read the occupant before its
+// handle was forgotten writes nothing afterwards, whether the handle stays
+// free or is taken again, even by the same process in the same block
+// (whose new lease starts its epochs over).
+func TestNoOccupantWriterOutlivesAForget(t *testing.T) {
+	for _, retaken := range []bool{false, true} {
+		e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
+		ctx := context.Background()
+		const h = core.Handle("claude-05")
+		first := time.Now().Add(-time.Hour)
+		live := seed{Handle: h, Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p", AgentPID: os.Getpid(), AdoptedAt: first}
+		add(t, e, live)
+		stale := recordOf(t, e, h)
+		gone := live
+		gone.DepartedAt, gone.DepartReason = &first, store.DepartSessionEnd
+		add(t, e, gone)
+		if err := e.Store.ForgetIdentity(h); err != nil {
+			t.Fatal(err)
+		}
+		if retaken {
+			again := live
+			again.AdoptedAt = time.Now()
+			add(t, e, again)
+			if now := recordOf(t, e, h); now.lease.Epoch != stale.lease.Epoch {
+				t.Fatalf("setup: epochs %d and %d, want the same", stale.lease.Epoch, now.lease.Epoch)
+			}
+		}
+		e.touchActivity(ctx, stale)
+		if err := e.markTurnError(ctx, stale); err != nil {
+			t.Fatal(err)
+		}
+		e.recordTurn(ctx, stale, core.TurnWorking, HookInput{}, true)
+		e.syncTitle(ctx, core.Claude, EventSessionStart, stale, "s-old")
+		e.refreshTitle(ctx, stale)
+		e.askTask(ctx, core.Claude, EventPrompt, stale, "s-old")
+		e.checkableSent(ctx, stale)
+		e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})
+		if err := e.noteWindow(ctx, stale, "an old note"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.announceMail(ctx, stale, HookInput{}, core.PromptSubmitted, nil, true, nil, core.ContextCap); err != nil {
+			t.Fatal(err)
+		}
+		e.recordInject(ctx, h, &stale, core.Outcome{Progress: core.Accepted})
+		// The new holder's own identity and lease are all there is.
+		left := slices.DeleteFunc(occupantFiles(t, e, h), func(p string) bool {
+			return retaken && (p == filepath.Join("identities", "claude-05.json") || p == filepath.Join("leases", "claude-05.json"))
+		})
+		if len(left) != 0 {
+			t.Fatalf("retaken=%v: a stale writer wrote after the forget: %v", retaken, left)
+		}
 	}
 }

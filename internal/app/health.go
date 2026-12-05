@@ -218,7 +218,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		summary += ": " + detail
 	}
 	if code == core.NoticeTurnError {
-		if err := e.markTurnError(rec); err != nil {
+		if err := e.markTurnError(ctx, rec); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
 			e.desktop("rex-amq-adapter", summary+" (turn-error flag failed: "+err.Error()+")")
@@ -243,8 +243,10 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 }
 
 // markTurnError records that rec's turn ended in an error, for flagged.
-func (e Env) markTurnError(rec agent) error {
-	return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec)})
+func (e Env) markTurnError(ctx context.Context, rec agent) error {
+	return e.writeOccupied(ctx, rec, func() error {
+		return e.Store.PutTurnError(rec.Handle, store.TurnError{At: e.Now().UTC(), By: turnKey(rec)})
+	})
 }
 
 // sessionPeersForError reads only stored records (no Rex IPC inside the stop

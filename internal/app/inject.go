@@ -72,15 +72,33 @@ func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, o cor
 }
 
 // stillLeased reports whether rec's handle, read again, is live in the
-// lease rec was read with. Writers of an occupant's state that read it
-// before taking its ledger lock check this under that lock, so a write never
-// lands after the handle was forgotten (forgetIdentity) or taken by another.
+// lease rec was read with: one epoch, block and process, acquired at one
+// time (a handle forgotten and taken again starts its epochs over, even by
+// the same process in the same block). Every writer of an occupant's state
+// checks this under the handle's ledger lock (writeOccupied), which
+// forgetting takes (forgetIdentity): a write never lands after the handle
+// was forgotten or taken by another.
 func (e Env) stillLeased(rec agent) (bool, error) {
 	now, ok, err := e.agentOf(rec.Handle)
 	if err != nil || !ok {
 		return false, err
 	}
-	return now.Live() && rec.lease != nil && sameLease(*now.lease, *rec.lease), nil
+	return now.Live() && rec.lease != nil && sameLease(*now.lease, *rec.lease) && now.lease.AcquiredAt.Equal(rec.lease.AcquiredAt), nil
+}
+
+// writeOccupied runs write, a write of rec's occupant state, under rec's
+// ledger lock while rec still holds its lease (stillLeased); otherwise it
+// writes nothing.
+func (e Env) writeOccupied(ctx context.Context, rec agent, write func() error) error {
+	unlock, err := e.Store.LockLedger(ctx, rec.Handle)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if held, err := e.stillLeased(rec); err != nil || !held {
+		return err
+	}
+	return write()
 }
 
 // injectLeased finds the block r's handle runs in from its lease (spec §4.3),
