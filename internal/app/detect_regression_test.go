@@ -50,16 +50,22 @@ func TestALaunchedPaneQuotingATrustPhraseIsNoTrustScreen(t *testing.T) {
 
 // Real agy captures carry OSC 8 hyperlinks; inside an empty box they are no
 // draft, so the doorbell is typed, with or without agy's passive Approve plan.
+// Under that banner a draft still defers the doorbell and stays untouched.
 func TestAnOSCSequenceInAnEmptyAgyBoxTakesTheDoorbell(t *testing.T) {
 	vt := regressionFixture(t, "synthetic-agy-empty-osc8.ansi")
+	plan := rex.Status{State: "blocked", Kind: "permission", App: "antigravity", EffectiveApp: "antigravity", Msg: "Approve plan"}
 	for name, st := range map[string]rex.Status{
 		"idle":                 {State: "idle", App: "antigravity"},
-		"passive Approve plan": {State: "blocked", Kind: "permission", App: "antigravity", EffectiveApp: "antigravity", Msg: "Approve plan"},
+		"passive Approve plan": plan,
 	} {
 		e, term := agyEnv(t, core.Agy, st, vt, "m1")
 		if o := inject(e); o.Progress != core.Accepted || len(term.writes) != 1 {
 			t.Errorf("%s: %+v, %d writes; want the doorbell typed", name, o, len(term.writes))
 		}
+	}
+	e, term := agyEnv(t, core.Agy, plan, regressionFixture(t, "rex-agy-draft.ansi"), "m1")
+	if o := inject(e); o.Code != core.CodeDraftInBox || len(term.writes) != 0 || len(term.keys) != 0 {
+		t.Errorf("passive Approve plan over a draft: %+v, %d writes, keys %v; want the draft left alone", o, len(term.writes), term.keys)
 	}
 }
 
@@ -135,4 +141,31 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 	if o := inject(e); o.Code != "not_submitted" || strings.Join(term.keys, ",") != "ctrl+u" || term.box != "" {
 		t.Errorf("an unsubmitted soft-wrapped doorbell: %+v keys=%v box=%q", o, term.keys, term.box)
 	}
+}
+
+// A blocked status that no rule of the harness's profile explains keeps the
+// agent blocked: no doorbell is typed, and the activity projection names
+// the rule, unmatched_osc_blocked.
+func TestAnUnmatchedBlockedStatusWritesNothingAndNamesItsRule(t *testing.T) {
+	f := &fakeTerm{state: "blocked"}
+	e := fixture(t, f, "m1")
+	if o := inject(e); o.Code != "agent_blocked" || len(f.writes) != 0 || len(f.keys) != 0 {
+		t.Errorf("doorbell: %+v writes=%d keys=%v", o, len(f.writes), f.keys)
+	}
+
+	e, term := eventsWorld(t)
+	term.states = map[string]rex.Status{"block:a": {State: "blocked", Kind: "permission", App: "codex"}}
+	out, stop := startStream(t, e, Scope{Kind: ScopeSession, Server: "unix:///fake.sock", SessionID: "session:s"})
+	defer stop()
+	snap := await(t, out, "the snapshot", func(f map[string]any) bool { return f["type"] == "snapshot" })
+	for _, a := range snap["agents"].([]any) {
+		if field(a.(map[string]any), "handle") != "codex-reviewer-01" {
+			continue
+		}
+		if field(a.(map[string]any), "activity", "state") != "blocked" || field(a.(map[string]any), "activity", "rule") != "unmatched_osc_blocked" {
+			t.Errorf("activity %v, want blocked by unmatched_osc_blocked", field(a.(map[string]any), "activity"))
+		}
+		return
+	}
+	t.Fatalf("no codex-reviewer-01 in %v", snap["agents"])
 }

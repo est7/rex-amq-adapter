@@ -186,7 +186,9 @@ func (e Env) observeActivity(ctx context.Context, recs []agent) map[core.Handle]
 			out[r.Handle] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
 			continue
 		}
-		out[r.Handle] = core.ActivityObservationFrom(snap.Activity, at)
+		obs := core.ActivityObservationFrom(snap.Activity, at)
+		obs.Rule = snap.Verdict.RuleID
+		out[r.Handle] = obs
 	}
 	return out
 }

@@ -48,7 +48,8 @@ type ActivityObservation struct {
 	State  AgentState
 	Kind   string
 	Source string
-	Err    bool // the observation failed
+	Rule   string // the detect rule that decided the look, for diagnosis
+	Err    bool   // the observation failed
 	At     time.Time
 }
 
@@ -129,9 +130,12 @@ type Lifecycle struct {
 // Activity is what the agent reports doing. ObservedAt and Source describe the
 // sample, not the agent, and do not count as a change.
 type Activity struct {
-	State      string     `json:"state"` // absent | idle | working | blocked | done | error
-	Kind       string     `json:"kind,omitempty"`
-	Source     string     `json:"source"` // rex_status | supervisor | none
+	State  string `json:"state"` // absent | idle | working | blocked | done | error
+	Kind   string `json:"kind,omitempty"`
+	Source string `json:"source"` // rex_status | supervisor | none
+	// Rule names the detect rule behind the look (a profile's rule id, or
+	// one of detect's own: unmatched_osc_blocked, no_box, no_screen, …).
+	Rule       string     `json:"rule,omitempty"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
 }
 
@@ -229,10 +233,10 @@ func projectActivity(o AgentObservation) Activity {
 		return Activity{State: "absent", Source: "none"}
 	}
 	at := o.Activity.At
-	act := Activity{Kind: o.Activity.Kind, Source: o.Activity.Source, ObservedAt: &at}
+	act := Activity{Kind: o.Activity.Kind, Source: o.Activity.Source, Rule: o.Activity.Rule, ObservedAt: &at}
 	switch {
 	case o.Activity.Err:
-		act.State, act.Kind = "absent", "observe_failed"
+		act.State, act.Kind, act.Rule = "absent", "observe_failed", ""
 	case o.Activity.State == StateAbsent:
 		act.State = "absent"
 	case slices.Contains([]AgentState{StateIdle, StateWorking, StateBlocked, StateDone, StateError}, o.Activity.State):
@@ -368,8 +372,9 @@ type Frame struct {
 
 // Diff lists the frames that turn prev into next: removals, then upserts,
 // agents before messages, each sorted by key. An agent whose only difference
-// is the sampling of its activity (ObservedAt, Source) is unchanged, so
-// polling alone emits nothing.
+// is the sampling of its activity (ObservedAt, Source, and the Rule, which
+// depends on whether that look captured the screen) is unchanged, so polling
+// alone emits nothing.
 func Diff(prev, next Snapshot) []Frame {
 	var out []Frame
 	out = append(out, diffEntities("agent", prev.Agents, next.Agents, func(a Agent) string { return string(a.Handle) }, comparableAgent)...)
@@ -384,7 +389,7 @@ func Diff(prev, next Snapshot) []Frame {
 }
 
 func comparableAgent(a Agent) any {
-	a.Activity.ObservedAt, a.Activity.Source = nil, ""
+	a.Activity.ObservedAt, a.Activity.Source, a.Activity.Rule = nil, "", ""
 	return a
 }
 
