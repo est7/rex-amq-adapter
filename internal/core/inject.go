@@ -174,8 +174,13 @@ type Confirmation struct {
 	EmptiedTwice bool
 
 	Box detect.Box
-	// OursInBox: the unsent text on screen is the doorbell we wrote.
+	// OursInBox: the unsent text on screen is provably the doorbell we
+	// wrote, so it may be erased.
 	OursInBox bool
+	// MayRemain: the unsent text on screen may still be the doorbell, laid
+	// out where it cannot be told from an edit (detect's MayHoldDoorbell).
+	// It holds off confirmation like OursInBox, but authorizes no erase.
+	MayRemain bool
 }
 
 // Confirmed reports whether a causal post-write transition proves the doorbell
@@ -184,7 +189,7 @@ type Confirmation struct {
 // already stuck working before the write) two consecutive polls saw an empty box.
 // An observed still-pending doorbell in the input box disqualifies confirmation.
 func (c Confirmation) Confirmed() bool {
-	if c.Box == detect.BoxDraft && c.OursInBox {
+	if c.Box == detect.BoxDraft && (c.OursInBox || c.MayRemain) {
 		return false
 	}
 	return c.PostTurnSeq > c.PreTurnSeq ||
@@ -200,6 +205,9 @@ const (
 	// ClearOurText: erase the doorbell left in the box, so the next attempt
 	// does not merge with it.
 	ClearOurText
+	// KeepPending: the doorbell may still be in the box but is not provably
+	// ours: leave it, and keep the pending record of it.
+	KeepPending
 )
 
 // DecideConfirm classifies a written doorbell. Text left in the box is only
@@ -212,6 +220,8 @@ func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 	switch {
 	case c.Box == detect.BoxDraft && c.OursInBox:
 		return Outcome{Progress: Deferred, Code: "not_submitted", Note: "the doorbell stayed in the input box; cleared for a retry"}, ClearOurText
+	case c.Box == detect.BoxDraft && c.MayRemain:
+		return Outcome{Progress: Deferred, Code: "not_submitted", Note: "the doorbell may still be in the input box, wrapped where it cannot be told from an edit; left untouched"}, KeepPending
 	case c.PostTurnSeq > c.PreTurnSeq:
 		return Outcome{Progress: Accepted}, NoCleanup
 	case !c.PreOSCWorking && c.PostOSCWorking:

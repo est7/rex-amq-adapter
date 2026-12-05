@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 )
 
@@ -70,7 +71,8 @@ func TestAnOSCSequenceInAnEmptyAgyBoxTakesTheDoorbell(t *testing.T) {
 }
 
 // wrapTerm draws its fakeTerm's input box as Claude Code does: a ruled box
-// whose text wraps at word boundaries onto indented rows of width cols.
+// whose text wraps at word boundaries onto indented rows of width cols; a
+// word longer than a row starts on a fresh row and is split at the edge.
 type wrapTerm struct {
 	*fakeTerm
 	cols int
@@ -95,6 +97,11 @@ func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 				row = word
 			default:
 				row += " " + word
+				continue
+			}
+			for len(row) > w.cols {
+				rows = append(rows, row[:w.cols])
+				row = row[w.cols:]
 			}
 		}
 		rows = append(rows, row)
@@ -179,6 +186,39 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		term.cols = cols
 		if o := inject(e); o.Code != "not_submitted" || strings.Join(term.keys, ",") != "ctrl+u" || term.box != "" {
 			t.Errorf("an unsubmitted soft-wrapped doorbell at %d columns: %+v keys=%v box=%q", cols, o, term.keys, term.box)
+		}
+	}
+}
+
+// A doorbell wrapped where the profile cannot tell it from an edit (a word
+// too long for a row, which a renderer may start on either row) is not
+// provably ours, so nothing erases it; nor is it taken for gone: a
+// competing rise to working confirms nothing while it may still sit in the
+// box, and its pending record stays.
+func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T) {
+	for _, rises := range []bool{true, false} {
+		e, term := wrapEnv(t, "", false)
+		term.cols = 40
+		e.SelfBin = "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
+		if rises {
+			term.wrote = func(string, string) {
+				term.mu.Lock()
+				term.state = "working"
+				term.mu.Unlock()
+			}
+		}
+		o := inject(e)
+		vt, _ := term.CaptureVT(context.Background(), block)
+		v, err := detect.Evaluate("claude", detect.Input{Captured: true, VT: vt, Doorbell: term.box})
+		if err != nil || v.OursInBox || !v.MayHoldDoorbell {
+			t.Fatalf("the case needs an ambiguous wrap: %+v %v\n%s", v, err, vt)
+		}
+		_, pending, err := e.Store.Pending(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Progress == core.Accepted || o.Code != "not_submitted" || len(term.keys) != 0 || term.box == "" || !pending {
+			t.Errorf("rise=%v: %+v keys=%v box=%q pending=%v; want not_submitted, nothing erased, pending kept", rises, o, term.keys, term.box, pending)
 		}
 	}
 }

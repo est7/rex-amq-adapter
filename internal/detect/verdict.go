@@ -142,8 +142,14 @@ type Verdict struct {
 	// Screen reports that a capture was evaluated.
 	Screen bool
 	Box    Box
-	// OursInBox: the box holds exactly the expected doorbell.
+	// OursInBox: the box provably holds exactly the expected doorbell; the
+	// only verdict that authorizes erasing it.
 	OursInBox bool
+	// MayHoldDoorbell: the box may still hold the expected doorbell, laid
+	// out in a way no geometry rules out (its rows are the doorbell's text
+	// with only line breaks added). OursInBox implies it. A caller asking
+	// whether the doorbell is gone reads this, never !OursInBox.
+	MayHoldDoorbell bool
 	Dialog    Dialog
 	Override  Override
 	// Blocker is set when the agent waits on the user: a blocked status no
