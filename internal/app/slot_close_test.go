@@ -202,8 +202,14 @@ func TestALateParkAnswerNeverUndoesARelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := <-first
-	if a.err != nil || a.res.Slot == nil || a.res.Slot.State != "released" {
-		t.Fatalf("the first close: %+v %v", a.res.Slot, a.err)
+	b, _ := json.Marshal(a.res)
+	var res struct {
+		Slot *struct {
+			State string `json:"state"`
+		} `json:"slot"`
+	}
+	if a.err != nil || json.Unmarshal(b, &res) != nil || res.Slot == nil || res.Slot.State != "released" {
+		t.Fatalf("the first close: %s %v", b, a.err)
 	}
 	if listed := listedSlots(t, e); len(listed) != 0 {
 		t.Fatalf("listed %+v", listed)
