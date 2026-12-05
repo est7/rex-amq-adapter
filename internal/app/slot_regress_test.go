@@ -27,7 +27,7 @@ func TestAnAssignThatChangedASlotWithoutALeaseIsListed(t *testing.T) {
 			e, term, loc, goal, stub := worktreeWorld(t)
 			stub.set(func(s *stubState) { s.Assign = "unleased:internal" })
 			req := EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: opID}
-			_, err := openWithin(e, loc, req, time.Second)
+			_, err := openWithin(e, loc, req, slotOpenBudget)
 			if !hasReason(err, "worktree_uncertain") || len(term.sessions_) != 0 || len(stub.verbs("park")) != 0 {
 				t.Fatalf("the open: %v; sessions %d; git-slot calls %q", err, len(term.sessions_), stub.calls())
 			}
@@ -38,7 +38,7 @@ func TestAnAssignThatChangedASlotWithoutALeaseIsListed(t *testing.T) {
 			if opID == "" {
 				return
 			}
-			if _, err := openWithin(e, loc, req, time.Second); !hasReason(err, "worktree_uncertain") || len(stub.verbs("assign")) != 1 {
+			if _, err := openWithin(e, loc, req, slotOpenBudget); !hasReason(err, "worktree_uncertain") || len(stub.verbs("assign")) != 1 {
 				t.Fatalf("the retry: %v; git-slot calls %q", err, stub.calls())
 			}
 		})
@@ -62,7 +62,7 @@ func TestAKeyedAcquisitionRefusesAnotherRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dry := range []bool{true, false} {
-		_, err := openWithin(e, loc, EpicRequest{Name: "second", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-reused", DryRun: dry}, time.Second)
+		_, err := openWithin(e, loc, EpicRequest{Name: "second", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-reused", DryRun: dry}, slotOpenBudget)
 		if !hasReason(err, "op_id_reused") || len(term.sessions_) != 0 || len(stub.verbs("assign"))+len(stub.verbs("park"))+len(stub.verbs("ls")) != 0 {
 			t.Fatalf("dry %v: %v; sessions %d; git-slot calls %q", dry, err, len(term.sessions_), stub.calls())
 		}
@@ -76,13 +76,13 @@ func TestAnUncertainOpRefusesWithoutGitSlot(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
 	stub.set(func(s *stubState) { s.Assign = "die" })
 	req := EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-uncertain"}
-	if _, err := openWithin(e, loc, req, time.Second); !hasReason(err, "worktree_uncertain") {
+	if _, err := openWithin(e, loc, req, slotOpenBudget); !hasReason(err, "worktree_uncertain") {
 		t.Fatalf("the open: %v", err)
 	}
 	e.Slots = GitSlot{}
 	for _, dry := range []bool{true, false} {
 		req.DryRun = dry
-		res, err := openWithin(e, loc, req, time.Second)
+		res, err := openWithin(e, loc, req, slotOpenBudget)
 		if !hasReason(err, "worktree_uncertain") || res.SessionID != "" || len(term.sessions_) != 0 {
 			t.Fatalf("dry %v: %+v %v", dry, res, err)
 		}
@@ -108,7 +108,7 @@ func TestAnOldOpHashGrantsNoTrust(t *testing.T) {
 	}
 	before := stateFiles(t, e)
 	for _, dry := range []bool{true, false} {
-		_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", OpID: "op-old", DryRun: dry}, time.Second)
+		_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", OpID: "op-old", DryRun: dry}, slotOpenBudget)
 		if !hasReason(err, "op_id_reused") || len(term.sessions_) != 0 || len(stub.calls()) != 0 {
 			t.Fatalf("dry %v: %v; git-slot calls %q", dry, err, stub.calls())
 		}
@@ -124,13 +124,13 @@ func TestAnOldOpHashGrantsNoTrust(t *testing.T) {
 func TestAReplayIgnoresTheAllocationChecks(t *testing.T) {
 	e, _, loc, goal, stub := worktreeWorld(t)
 	req := EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-replay"}
-	if res, err := openWithin(e, loc, req, time.Second); res.SessionID == "" {
+	if res, err := openWithin(e, loc, req, slotOpenBudget); res.SessionID == "" {
 		t.Fatalf("the open: %+v %v", res, err)
 	}
 	stub.set(func(s *stubState) { s.Capabilities = s.Capabilities[1:] })
 	for _, dry := range []bool{true, false} {
 		req.DryRun = dry
-		res, err := openWithin(e, loc, req, time.Second)
+		res, err := openWithin(e, loc, req, slotOpenBudget)
 		if hasReason(err, "worktree_git_slot_outdated") || !res.Replayed {
 			t.Fatalf("dry %v: %+v %v", dry, res, err)
 		}
@@ -152,7 +152,7 @@ func TestAnOpenWhoseDirIsNotInItsSlotReleasesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			trustAgy(t, e, repo, sub)
-			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: sub, Goal: goal, Asked: "go", OpID: opID}, time.Second)
+			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: sub, Goal: goal, Asked: "go", OpID: opID}, slotOpenBudget)
 			if !hasReason(err, "worktree_dir_missing") || !strings.Contains(err.Error(), "released") || len(term.sessions_) != 0 {
 				t.Fatalf("the open: %v; sessions %d", err, len(term.sessions_))
 			}

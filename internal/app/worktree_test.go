@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/crew"
 	"github.com/est7/rex-amq-adapter/internal/install"
@@ -55,7 +54,7 @@ func TestADeliveryEpicsLeadStartsInItsWorktree(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
 	repo := physical(t, filepath.Dir(goal))
 	req := EpicRequest{Name: "Login revamp!", Dir: repo, Goal: goal, OpID: "me:board:epic-wt#open"}
-	res, err := openWithin(e, loc, req, time.Second)
+	res, err := openWithin(e, loc, req, slotOpenBudget)
 	if res.SessionID == "" {
 		t.Fatalf("open: %+v %v", res, err)
 	}
@@ -87,7 +86,7 @@ func TestADeliveryEpicsLeadStartsInItsWorktree(t *testing.T) {
 		t.Fatalf("the op record %+v", op)
 	}
 	adoptPane(t, e, res.Lead.Block, "claude-02", implementerRole)
-	again, err := openWithin(e, loc, req, time.Second)
+	again, err := openWithin(e, loc, req, slotOpenBudget)
 	if err != nil || !again.Replayed || again.Worktree == nil || *again.Worktree != *res.Worktree || len(term.sessions_) != 1 || len(stub.verbs("assign")) != 1 {
 		t.Fatalf("the retry %+v %v; sessions %d, git-slot assigns %q", again, err, len(term.sessions_), stub.verbs("assign"))
 	}
@@ -121,7 +120,7 @@ func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 			if c.slots {
 				e.Slots = GitSlot{Bin: stub.bin}
 			}
-			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: c.crew, Asked: "go"}, time.Second)
+			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Crew: c.crew, Asked: "go"}, slotOpenBudget)
 			if res.SessionID == "" || res.Worktree != nil || res.NoWorktree != c.why || len(stub.verbs("assign")) != 0 {
 				t.Fatalf("%+v (%v); git-slot calls %q", res, err, stub.calls())
 			}
@@ -146,7 +145,7 @@ func TestAnEpicWithoutAWorktreeSaysWhy(t *testing.T) {
 func TestAGitSlotRefusalStopsTheOpen(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
 	stub.set(func(s *stubState) { s.Assign = "fail:hook_unapproved" })
-	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, time.Second)
+	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, slotOpenBudget)
 	if !hasReason(err, "worktree_hook_unapproved") || !strings.Contains(err.Error(), "git-slot hook approve") || len(term.sessions_) != 0 || len(stub.verbs("park")) != 0 {
 		t.Fatalf("open on a refusal: %v; sessions %d; git-slot calls %q", err, len(term.sessions_), stub.calls())
 	}
@@ -179,7 +178,7 @@ func TestASlotIsTrustedThroughItsMainCheckout(t *testing.T) {
 			}
 			stub := newGitSlotStub(t, filepath.Dir(slot))
 			e.Slots = GitSlot{Bin: stub.bin}
-			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, OpID: "op-trust"}, time.Second)
+			res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, OpID: "op-trust"}, slotOpenBudget)
 			if !linked {
 				if err == nil || !strings.Contains(err.Error(), "untrusted") || len(term.sessions_) != 0 || len(stub.attached()) != 0 {
 					t.Fatalf("a plain directory as the slot: %+v %v; attached %+v", res, err, stub.attached())
@@ -201,7 +200,7 @@ func TestARefusedOpenTakesNoSlot(t *testing.T) {
 	if err := os.Remove(filepath.Join(e.TranscriptHome, ".claude.json")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, Asked: "go"}, time.Second)
+	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, Asked: "go"}, slotOpenBudget)
 	if err == nil || len(stub.verbs("assign")) != 0 || len(term.sessions_) != 0 {
 		t.Fatalf("an untrusted open: %v; git-slot calls %q; sessions %d", err, stub.calls(), len(term.sessions_))
 	}
