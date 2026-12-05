@@ -2488,9 +2488,12 @@ path, the user's words, the crew, and the harness; for a close, a personal
 agent's Hub (its session without one) or for any other Operator the Hub the
 Epic's lifecycle records, the Epic's session, and `--force`; for a revive,
 the Epic's session and its lifecycle's Hub. A record with another hash
-refuses the op id (`op_id_reused`), and is left as it is. That includes a
-record written before v0.27 under the identity that named the caller: its
-retry refuses with no effect, and the request needs a new op id. An open op found on another Rex server than the run reaches is
+refuses the op id (`op_id_reused`), and is left as it is: the hash must be
+equal. A record written before v0.27 under the identity that named the caller
+replays only where that hash equals the current one (a request of a
+personal agent with no Hub); otherwise its retry refuses with no effect. A new
+op id is a new request, so the operator checks what the old op did before
+using one. An open op found on another Rex server than the run reaches is
 refused (`op_id_other_server`), never reconciled there; a close op keeps the
 Hubs its Epic's lifecycle and links proved when it was recorded
 (`hub_dirs`), which a retry's `--hub` is held to after the unlink.
@@ -2635,7 +2638,7 @@ in their own blocks:
 
 `--op-id` keeps an `epic-ops/revive-<sha256(ID)>.json` record (state
 `revived`) whose `request_hash` covers the Epic's session and its lifecycle's
-Hub (a pre-v0.27 caller-keyed hash is another request, refused `op_id_reused`); a
+Hub (a pre-v0.27 caller-keyed hash that differs is refused `op_id_reused`); a
 retry prints `"replayed":true` and, since
 revive is idempotent by `already_live`, resumes only what is still down.
 Every live revive appends a line, the user's `--asked` words included, to
