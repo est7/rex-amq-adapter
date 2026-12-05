@@ -114,7 +114,7 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
    - *Harm if broken*: If OSC `blocked` is absent or delayed, the injector treats the dialog as an empty prompt and sends Enter into the highlighted `1. Yes` option, auto-approving an unattended dangerous action.
 
 10. **Only the renderer's own wrap of the doorbell is ours (`FuzzARespacedDoorbellIsNeverOurs`, `FuzzOnlyTheRenderersWrapIsOurs`)**
-   - *Property*: The doorbell laid out as a renderer wraps it at any box width is `OursInBox`; a copy respaced, re-broken early where the next word fits, or otherwise edited is a draft that is not ours (a screen identical to the renderer's own layout is the one case no capture can tell apart).
+   - *Property*: The doorbell laid out by a renderer of known geometry at any box width is ours under that geometry; a copy respaced, re-broken early where the next word fits, broken inside a word that fits a row, given a trailing blank row, a space typed inside a word, or newlines where a narrower box wraps, is ours neither under that geometry nor under a profile whose geometry is unmeasured (`wrap_margin`, long-word start), where a layout is ours only when every plausible geometry draws it the same.
    - *Harm if broken*: `eraseIfOurs` sends `ctrl+u` over a draft the user edited.
 
 ## How to Run

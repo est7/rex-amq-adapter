@@ -1388,11 +1388,12 @@ lease is collection's.
    frozen `working` level, and never while `OursInBox` is still observed in the
    input box. Otherwise capture the box: if it holds
    exactly our notice (`Verdict.OursInBox`: the box only, never the
-   transcript; each row a verbatim run of the notice, broken only where the
-   box's drawn width forces a wrap: at a space or a measured break character
-   when the next segment does not fit, inside a segment only one too long for
-   a row; so a spacing edit, an early line break or a typed trailing newline
-   is the user's draft), clear it with `ctrl+u` and report `deferred`; if it
+   transcript; one row that is the notice verbatim, or rows that every
+   layout of the notice the profile's wrap geometry leaves open (its
+   `wrap_margin`, whether a word too long for a row starts on a fresh row)
+   draws the same; so a spacing edit, an early line break or a typed
+   trailing newline is the user's draft, and so is anything a geometry the
+   profile has not measured could also explain), clear it with `ctrl+u` and report `deferred`; if it
    holds anything else, leave it and report `deferred`. An unconfirmed write is
    never `failed`: amq does not retry a failed cohort until new mail arrives,
    and an idle agent fires no hook, so failing would strand the mail.
