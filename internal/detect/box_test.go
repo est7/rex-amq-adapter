@@ -352,6 +352,7 @@ func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
 	}{
 		{"one row", one(doorbell), doorbell, true, true, true, false},
 		{"wrapped at a space", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), doorbell, true, true, true, false},
+		{"a run of spaces swallowed at a break", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), "AMQ doorbell: 1 unread  message(s) for agy-01", true, true, true, false},
 		{"a row filled to the edge", box("AMQ doorbell: 1 unread msgs,", "for agy-01"), exact, true, true, true, false},
 		{"a newline typed where a narrower box would wrap", box("AMQ doorbell: 1 unread", "msgs, for agy-01"), exact, false, false, false, true},
 		{"a long word started on a fresh row", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq-ad", "apter/bin/x now"), long, true, false, false, false},
