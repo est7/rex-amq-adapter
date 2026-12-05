@@ -11,6 +11,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
 )
 
@@ -254,5 +255,71 @@ func TestHubNewcomerBesideWorkerGetsNoMoveAdvice(t *testing.T) {
 	}
 	if !strings.Contains(r.Notice, string(worker.Handle)) || !strings.Contains(r.Notice, "window:1") || strings.Contains(r.Notice, "window move") {
 		t.Errorf("the refusal beside a worker: %q", r.Notice)
+	}
+}
+
+// A move counts only while the source session, listed after the block was
+// inspected, no longer holds it: a window moved out and back again while the
+// newcomer's adoption asks Rex leaves the incumbent where it is, recorded
+// there with its fence unchanged, and the newcomer refused.
+func TestHubNewcomerRefusedWhenTheWindowMovesBack(t *testing.T) {
+	e, term, _ := hubWorld(t)
+	incumbent := plainIncumbent(t, e, term)
+	hookAs(t, e, term, "block:b", "newcomer", "", HookInput{})
+	term.mu.Lock()
+	term.sessions["window:1"] = "session:u"
+	term.listing = func(session string) {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		if session == "session:s" {
+			term.sessions["window:1"] = "session:s" // moved back before the layout is read
+		}
+	}
+	term.mu.Unlock()
+	before := stateOf(t, e)
+	fence := recordOf(t, e, incumbent.Handle).Fence
+	r, err := e.Hook(context.Background(), EventPrompt, core.Pi, Location{Block: "block:b"}, HookInput{SessionID: "newcomer", AgentPID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, _ := e.agentAt("block:b"); ok {
+		t.Errorf("the newcomer was admitted as %q beside an incumbent back in its session", rec.Role)
+	}
+	if after := stateOf(t, e); !after.equal(before) {
+		t.Errorf("a refused admission changed the world:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if now := recordOf(t, e, incumbent.Handle); now.SessionID != "session:s" || now.Fence != fence {
+		t.Errorf("the incumbent's placement moved: %+v (fence %+v, was %+v)", now.Place, now.Fence, fence)
+	}
+	if !strings.Contains(r.Notice, "window:1") {
+		t.Errorf("the refusal: %q", r.Notice)
+	}
+}
+
+// agent join --role personal beside a plain agent keeps its v2 reason,
+// epic_session_no_personal, as before RoleNone told a plain agent from a
+// worker; its message says an agent of no role runs there. Nothing changes.
+func TestJoinPersonalBesidePlainAgentKeepsItsReason(t *testing.T) {
+	e, term, _ := hubWorld(t)
+	plainIncumbent(t, e, term)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	term.fgs["block:b"] = rex.Process{PID: os.Getpid(), Name: "pi", Cwd: outside}
+	term.mu.Unlock()
+	hookAs(t, e, term, "block:b", "worker", "implementer | fix", HookInput{})
+	worker, ok, _ := e.agentAt("block:b")
+	if !ok || worker.Role != "implementer" {
+		t.Fatalf("the worker: %+v %v", worker, ok)
+	}
+	_, err = e.Join(context.Background(), Location{Block: "block:b"}, "", core.PersonalRole)
+	code, reason := guardReason(err)
+	if code != fault.GuardDenied || reason != core.ReasonNoPersonal || !strings.Contains(err.Error(), "no role") {
+		t.Errorf("join --role personal beside a plain agent: %v (%s %s)", err, code, reason)
+	}
+	if r := recordOf(t, e, worker.Handle); r.Role != "implementer" {
+		t.Errorf("a refused join changed the worker's role to %q", r.Role)
 	}
 }

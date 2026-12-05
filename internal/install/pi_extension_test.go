@@ -12,8 +12,9 @@ import (
 
 // piDriver loads the extension into a stand-in for Pi's extension API and
 // plays a session through it: its start is refused admission (the adapter
-// replies no inbox), mail waits, its first prompt is admitted (the reply
-// names the inbox), its run ends, and new mail arrives while it is idle.
+// replies no inbox), mail waits, it runs one turn (a prompt, then the run's
+// settle), during which a hook is admitted (the reply names the inbox), and
+// new mail arrives while it is idle.
 // Each pi.sendMessage prints as a line "SEND <json>"; marks print as "MARK
 // <name>".
 const piDriver = `
@@ -36,6 +37,7 @@ await sleep(800);
 console.log("MARK prompt");
 await handlers.before_agent_start({});
 handlers.agent_start();
+await handlers.agent_before_settle({ outcome: "", context: {} });
 await sleep(800);
 handlers.agent_settled();
 console.log("MARK idle");
@@ -45,14 +47,14 @@ console.log("MARK done");
 process.exit(0);
 `
 
-// piStub is a stand-in adapter binary: session-start refuses (no inbox), a
-// prompt admits (the inbox), and mail announces what waits in the inbox,
-// moving it aside as the adapter's ledger would.
+// piStub is a stand-in adapter binary: session-start refuses (no inbox), the
+// hook $ADMIT names admits (the inbox), and mail announces what waits in the
+// inbox, moving it aside as the adapter's ledger would.
 const piStub = `#!/bin/sh
 cat >/dev/null
 case "$2" in
 session-start) echo '{"notice":"refused"}' ;;
-user-prompt-submit) printf '{"inbox":"%s"}\n' "$INBOX" ;;
+"$ADMIT") printf '{"inbox":"%s"}\n' "$INBOX" ;;
 mail)
 	set -- "$INBOX"/*.md
 	if [ -e "$1" ]; then
@@ -66,16 +68,23 @@ mail)
 esac
 `
 
-// A Pi session refused admission at its start, and admitted at a later
-// prompt, watches its inbox from that prompt's reply: mail that waited is
-// delivered then, and mail that arrives while it is idle starts a turn of its
-// own. Before, only session_start armed the watch, so such a Pi never heard
-// idle mail.
-func TestPiExtensionArmsInboxWhenAdmittedAtAPrompt(t *testing.T) {
+// A Pi session refused admission at its start, and admitted at a later hook
+// (its prompt, or the settle of a run during which the operator moved the
+// blocking window out), watches its inbox from that hook's reply: mail that
+// waited is delivered then, and mail that arrives while it is idle starts a
+// turn of its own. Before, only session_start armed the watch, so such a Pi
+// never heard idle mail.
+func TestPiExtensionArmsInboxWhenAdmittedLater(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is not installed")
 	}
+	for _, admit := range []string{"user-prompt-submit", "settle"} {
+		t.Run(admit, func(t *testing.T) { piAdmittedLater(t, node, admit) })
+	}
+}
+
+func piAdmittedLater(t *testing.T, node, admit string) {
 	dir := t.TempDir()
 	inbox := filepath.Join(dir, "inbox")
 	if err := os.MkdirAll(inbox, 0o700); err != nil {
@@ -96,7 +105,7 @@ func TestPiExtensionArmsInboxWhenAdmittedAtAPrompt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, driver, ext, inbox)
-	cmd.Env = append(os.Environ(), "INBOX="+inbox)
+	cmd.Env = append(os.Environ(), "INBOX="+inbox, "ADMIT="+admit)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
@@ -115,9 +124,9 @@ func TestPiExtensionArmsInboxWhenAdmittedAtAPrompt(t *testing.T) {
 	if got := sent["refused"]; len(got) != 1 || !strings.Contains(got[0], `"refused"`) {
 		t.Errorf("after the refused start: %q\n%s", got, out)
 	}
-	// Admitted at the prompt: the mail that waited is delivered.
+	// Admitted during the turn: the mail that waited is delivered.
 	if got := strings.Join(sent["prompt"], "\n"); !strings.Contains(got, "early.md") {
-		t.Errorf("the admitting prompt delivered no waiting mail: %q\n%s", got, out)
+		t.Errorf("the admitting %s delivered no waiting mail: %q\n%s", admit, got, out)
 	}
 	// Idle: new mail starts a turn of its own.
 	got := strings.Join(sent["idle"], "\n")

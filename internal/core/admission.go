@@ -27,6 +27,8 @@ const (
 	ReasonConsultLaunchOnly = "consultant_launch_only"
 	// ReasonPlainSession: a session where a plain agent (RoleNone) runs, and
 	// no Epic's policy or crew, holds no personal agent beside it (OWL-36).
+	// An adoption's refusal names it (hooks.log); agent join reports it as
+	// ReasonNoPersonal, the v2 reason it had before.
 	ReasonPlainSession = "plain_session_no_personal"
 )
 

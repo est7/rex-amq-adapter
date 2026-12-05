@@ -274,6 +274,17 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 							p.layout[b.ID] = b.WindowID
 						}
 					}
+					// A move counts only while this server's session, listed
+					// after the block was inspected, no longer holds the block:
+					// a window moved back, or a session Rex could not list,
+					// proves no move.
+					p.ghosts = slices.DeleteFunc(p.ghosts, func(g holderVerdict) bool {
+						if g.to == nil || g.holder.Server != "" && g.holder.Server != p.server {
+							return false
+						}
+						_, here := p.layout[g.holder.BlockID]
+						return p.layout == nil || here
+					})
 				}
 			}
 		}

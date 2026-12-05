@@ -92,7 +92,11 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 	case core.ReasonNoPersonal:
 		msg = "this Rex session is an Epic's (its policy, its crew, or a live worker), and a personal agent lives only in a Hub session"
 	case core.ReasonPlainSession:
-		msg = "an agent of no role runs in this Rex session, and a personal agent's session holds personal agents only"
+		// The v2 reason of a personal agent refused for what runs beside it
+		// stays epic_session_no_personal, as before RoleNone told a plain
+		// agent from a worker; only the message says which.
+		msg = "an agent of no role runs in this Rex session, and a personal agent lives only in a Hub session"
+		reason = core.ReasonNoPersonal
 	}
 	err := fault.New(fault.GuardDenied, "%s: %s", ErrRefused, msg).WithCause(ErrRefused).With("reason", reason)
 	if f.Conflict() {
