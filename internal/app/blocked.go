@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 // The watchdog's third look, at every live agent of a led session, the
@@ -29,11 +30,11 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) erro
 	if err != nil {
 		return err
 	}
-	what := ""
+	what, permission := "", false
 	if awaiting, ok := snap.Activity.(core.AwaitingUser); ok && !awaiting.SelfDenying {
-		what = awaiting.What
+		what, permission = awaiting.What, awaiting.Blocker == detect.BlockerPermission
 	}
-	desktop, err := e.tellBlocked(ctx, orch, s, rec, what, snap.VT)
+	desktop, err := e.tellBlocked(ctx, orch, s, rec, what, permission, snap.VT)
 	for _, text := range desktop {
 		e.desktop("rex-amq-adapter", text)
 	}
@@ -41,10 +42,11 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) erro
 }
 
 // tellBlocked advances rec's blocked episode under LockHealth from what
-// the pane showed (what is "" when no prompt is up), mailing the notice once
+// the pane showed (what is "" when no prompt is up; permission when it is a
+// permission prompt), mailing the notice once
 // and recording it only once sent. It returns what the desktop should hear,
 // told after the lock is released.
-func (e Env) tellBlocked(ctx context.Context, orch agent, s Session, rec agent, what, vt string) (desktop []string, err error) {
+func (e Env) tellBlocked(ctx context.Context, orch agent, s Session, rec agent, what string, permission bool, vt string) (desktop []string, err error) {
 	unlock, err := e.Store.LockHealth(ctx, rec.BlockID)
 	if err != nil {
 		return nil, err
@@ -90,7 +92,7 @@ func (e Env) tellBlocked(ctx context.Context, orch agent, s Session, rec agent, 
 		if err := e.sendSystem(ctx, rec.Handle, orch.Handle, subject, body); err != nil {
 			return nil, err
 		}
-		if strings.Contains(strings.ToLower(what), "permission") {
+		if permission {
 			desktop = append(desktop, string(rec.Handle)+" waits on a permission prompt")
 		}
 	}

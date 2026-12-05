@@ -93,7 +93,7 @@ func TestDecideWrite(t *testing.T) {
 		{Unknown{Why: "unknown_state:paused", Unrecognized: "paused", Box: detect.BoxEmpty}, false, "agent_state_unknown"},
 		{AtPrompt{Box: detect.BoxDraft}, false, "draft_in_box"},
 		{AtPrompt{Box: detect.BoxMissing}, false, "box_not_found"},
-		{AwaitingUser{Kind: "trust_screen", TrustPhrase: "Trust this folder?"}, false, "trust_screen"},
+		{AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustFolder, TrustText: "Trust this folder?"}, false, "trust_screen"},
 	}
 	for _, c := range cases {
 		o, write := DecideWrite(c.act)
@@ -352,9 +352,9 @@ func TestDecideStartup(t *testing.T) {
 		want StartupStatus
 		done bool
 	}{
-		{"adopted wins over a stale dialog on screen", StartupObservation{Handle: "claude-01", Activity: AwaitingUser{Kind: "trust_screen", TrustPhrase: HooksReviewPhrase}}, StartupAdopted, true},
+		{"adopted wins over a stale dialog on screen", StartupObservation{Handle: "claude-01", Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}}, StartupAdopted, true},
 		{"block gone", StartupObservation{BlockGone: true}, StartupExited, true},
-		{"trust dialog", StartupObservation{Activity: AwaitingUser{Kind: "permission", TrustPhrase: "Trust this folder?"}}, StartupTrust, true},
+		{"trust dialog", StartupObservation{Activity: AwaitingUser{Kind: "permission", Trust: detect.TrustFolder, TrustText: "Trust this folder?"}}, StartupTrust, true},
 		{"blocked", StartupObservation{Activity: AwaitingUser{Kind: "permission"}}, StartupBlocked, true},
 		{"working: keep waiting", StartupObservation{Activity: InTurn{}}, "", false},
 		{"nothing yet: keep waiting", StartupObservation{}, "", false},
@@ -615,11 +615,11 @@ var bareAmq = regexp.MustCompile(`\bamq (drain|send|reply)\b`)
 // Codex's hook review gets a note of its own: the user approves the hooks
 // with /hooks; any other dialog keeps the generic note.
 func TestStartupHooksNeedReviewNamesTheFix(t *testing.T) {
-	got, done := DecideStartup(StartupObservation{Activity: AwaitingUser{Kind: "trust_screen", TrustPhrase: HooksReviewPhrase}})
+	got, done := DecideStartup(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}})
 	if !done || got.Status != StartupTrust || !strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, "--harness") {
 		t.Fatalf("%+v %v", got, done)
 	}
-	got, _ = DecideStartup(StartupObservation{Activity: AwaitingUser{Kind: "trust_screen", TrustPhrase: "Trust this folder?"}})
+	got, _ = DecideStartup(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustFolder, TrustText: "Trust this folder?"}})
 	if strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, `"Trust this folder?"`) {
 		t.Fatalf("folder trust note: %+v", got)
 	}

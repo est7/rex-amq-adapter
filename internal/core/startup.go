@@ -1,6 +1,10 @@
 package core
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/est7/rex-amq-adapter/internal/detect"
+)
 
 // StartupStatus is what became of an agent started in a block.
 type StartupStatus string
@@ -33,10 +37,6 @@ type StartupObservation struct {
 	Activity  AgentActivity // assessed activity before adoption, if observed
 }
 
-// HooksReviewPhrase is the line Codex draws while hooks wait for the user's
-// approval (the codex profile's trust_hooks dialog matches it).
-const HooksReviewPhrase = "Hooks need review"
-
 // DecideStartup says whether the startup has an outcome yet. A dialog ends the
 // wait because only the user can clear it.
 func DecideStartup(o StartupObservation) (Startup, bool) {
@@ -48,10 +48,10 @@ func DecideStartup(o StartupObservation) (Startup, bool) {
 	}
 	if awaiting, ok := o.Activity.(AwaitingUser); ok {
 		switch {
-		case awaiting.TrustPhrase == HooksReviewPhrase:
+		case awaiting.Trust == detect.TrustHooks:
 			return Startup{Status: StartupTrust, Note: "Codex stopped on \"Hooks need review\": the user must approve the hooks with /hooks in that pane (nobody approves them for the user); until then it runs none of the adapter's hooks and is never adopted. A summon without --harness passes over a Codex whose hooks are unapproved"}, true
-		case awaiting.TrustPhrase != "":
-			return Startup{Status: StartupTrust, Note: fmt.Sprintf("the user must answer %q in that pane", awaiting.TrustPhrase)}, true
+		case awaiting.Trust != "":
+			return Startup{Status: StartupTrust, Note: fmt.Sprintf("the user must answer %q in that pane", awaiting.TrustText)}, true
 		default:
 			note := "the agent waits on the user"
 			if awaiting.Kind != "" {

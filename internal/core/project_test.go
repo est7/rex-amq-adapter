@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -175,9 +176,12 @@ func TestDiffIgnoresTheSamplingOfActivity(t *testing.T) {
 	o := agentObs("claude-01")
 	o.Activity = &ActivityObservation{State: StateIdle, Source: "rex_status", At: t0}
 	prev := Project(Observations{Agents: []AgentObservation{o}})
-	o.Activity = &ActivityObservation{State: StateIdle, Source: "supervisor", At: t0.Add(2 * time.Second)}
+	o.Activity = &ActivityObservation{State: StateIdle, Source: "supervisor", Rule: "claude.box", At: t0.Add(2 * time.Second)}
 	if f := Diff(prev, Project(Observations{Agents: []AgentObservation{o}})); len(f) != 0 {
 		t.Fatalf("a new sample of the same state emitted %+v", f)
+	}
+	if b, _ := json.Marshal(prev.Agents[0].Activity); strings.Contains(string(b), "rule") {
+		t.Fatalf("an activity no rule decided still names one: %s", b)
 	}
 	o.Activity = &ActivityObservation{State: StateWorking, Source: "rex_status", At: t0.Add(4 * time.Second)}
 	o.Unread = []string{"m1"}

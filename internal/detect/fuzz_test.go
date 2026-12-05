@@ -3,6 +3,7 @@ package detect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -175,7 +176,7 @@ func FuzzDraftNeverBoxEmpty(f *testing.F) {
 		if !holds(t, kind, vt, draft) {
 			t.Fatalf("kind=%q draft=%q: the box does not hold the draft", kind, draft)
 		}
-		if squash(draft) != squash(doorbell) && s.OursInBox {
+		if draft != doorbell && s.OursInBox {
 			t.Fatalf("kind=%q draft=%q falsely matched doorbell as OursInBox", kind, draft)
 		}
 	})
@@ -365,6 +366,146 @@ func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 		vt := prompts[int(idx)%len(prompts)] + draft + "\r\n"
 		if boxOf(t, "shell", vt) == BoxEmpty {
 			t.Fatalf("the shell profile read a prompt with a draft as empty: %q", vt)
+		}
+	})
+}
+
+// FuzzARespacedDoorbellIsNeverOurs: a space added to or dropped from the
+// doorbell anywhere inside a row makes the box a draft that is not ours.
+func FuzzARespacedDoorbellIsNeverOurs(f *testing.F) {
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01. Run rex-amq-adapter mail drain."
+	f.Add(uint8(5), true)
+	f.Add(uint8(13), false)
+	f.Add(uint8(40), true)
+	rule := strings.Repeat("─", 100)
+	f.Fuzz(func(t *testing.T, at uint8, add bool) {
+		i := 1 + int(at)%(len(doorbell)-2)
+		edited := doorbell[:i] + " " + doorbell[i:]
+		if !add {
+			sp := strings.IndexByte(doorbell[i:], ' ')
+			if sp < 0 {
+				return
+			}
+			edited = doorbell[:i+sp] + doorbell[i+sp+1:]
+		}
+		v := judge(t, "agy", rule+"\n> "+edited+"\n"+rule+"\n", doorbell)
+		if v.Box != BoxDraft || v.OursInBox {
+			t.Fatalf("%q: %+v", edited, v)
+		}
+	})
+}
+
+// wordWrap lays text out as a renderer does in a box of width cells whose
+// rows of text start at column 2: at a space when the next word does not
+// fit, inside a word only when the word is wider than a row.
+func wordWrap(text string, width int) []string {
+	avail := width - 2
+	var rows []string
+	row := ""
+	for _, word := range strings.Split(text, " ") {
+		switch {
+		case row == "":
+		case len(row)+1+len(word) <= avail:
+			row += " " + word
+			continue
+		default:
+			rows = append(rows, row)
+			row = ""
+		}
+		for len(word) > avail {
+			rows = append(rows, word[:avail])
+			word = word[avail:]
+		}
+		row = word
+	}
+	return append(rows, row)
+}
+
+// FuzzOnlyTheRenderersWrapIsOurs: a doorbell laid out as a renderer of known
+// geometry wraps it at any width is ours under that geometry; the same rows
+// broken early where the next word fits, the text respaced and rewrapped, a
+// line broken inside a word that fits a row, a blank row added at the
+// bottom, a space typed inside a word, or newlines typed where a narrower
+// box would wrap, are ours neither under that geometry nor under agy's
+// unmeasured profile.
+func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01 (you are agy-01 in Rex; skill: rex-amq-adapter). Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body, then act on each message."
+	f.Add(uint8(40), uint8(0), uint8(3))
+	f.Add(uint8(17), uint8(2), uint8(70))
+	f.Add(uint8(90), uint8(1), uint8(9))
+	f.Add(uint8(24), uint8(3), uint8(40))
+	f.Add(uint8(24), uint8(4), uint8(0))
+	f.Add(uint8(9), uint8(5), uint8(98)) // "Run / opt/homebrew" at 25 cells
+	f.Add(uint8(44), uint8(6), uint8(1))
+	f.Fuzz(func(t *testing.T, w, edit, at uint8) {
+		width := 16 + int(w)%120
+		rule := strings.Repeat("─", width)
+		vt := func(rows []string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
+		rows := wordWrap(doorbell, width)
+		if !oursUnder(t, "agy", vt(rows), doorbell, fresh) {
+			t.Fatalf("width %d: the renderer's own wrap %q is not ours", width, rows)
+		}
+		var edited []string
+		switch edit % 7 {
+		case 0: // break a row early, where the rest of it would have fit
+			r := int(at) % len(rows)
+			words := strings.Split(rows[r], " ")
+			if len(words) < 2 {
+				return
+			}
+			k := 1 + int(at)%(len(words)-1)
+			head := strings.Join(words[:k], " ")
+			if 2+len(head)+1+len(words[k]) > width {
+				return
+			}
+			edited = append(append(append([]string{}, rows[:r]...), head, strings.Join(words[k:], " ")), rows[r+1:]...)
+		case 1: // double a space, rewrapped
+			i := strings.Index(doorbell[int(at)%len(doorbell):], " ")
+			if i < 0 {
+				return
+			}
+			i += int(at) % len(doorbell)
+			edited = wordWrap(doorbell[:i]+" "+doorbell[i:], width)
+		case 2: // drop a space, rewrapped
+			i := strings.Index(doorbell[int(at)%len(doorbell):], " ")
+			if i < 0 {
+				return
+			}
+			i += int(at) % len(doorbell)
+			edited = wordWrap(doorbell[:i]+doorbell[i+1:], width)
+		case 3: // a newline typed inside a word that fits on a row
+			i := 1 + int(at)%(len(doorbell)-1)
+			if doorbell[i-1] == ' ' || doorbell[i] == ' ' {
+				return
+			}
+			from := strings.LastIndex(doorbell[:i], " ") + 1
+			to := strings.Index(doorbell[i:], " ")
+			if to < 0 {
+				to = len(doorbell) - i
+			}
+			if i+to-from > width-2 {
+				return // a word longer than a row: the renderer splits it too
+			}
+			edited = append(wordWrap(doorbell[:i], width), wordWrap(doorbell[i:], width)...)
+		case 4: // a newline typed at the end
+			edited = append(append([]string{}, rows...), "")
+		case 5: // a space typed inside a word
+			i := 1 + int(at)%(len(doorbell)-1)
+			if doorbell[i-1] == ' ' || doorbell[i] == ' ' {
+				return
+			}
+			edited = wordWrap(doorbell[:i]+" "+doorbell[i:], width)
+		case 6: // newlines typed where a box one or two cells narrower wraps
+			edited = wordWrap(doorbell, width-1-int(at)%2)
+		}
+		if slices.Equal(edited, rows) {
+			return // the edit fell where a long word is split: the screen is the same
+		}
+		if v := judge(t, "agy", vt(edited), doorbell); v.Box != BoxDraft || v.OursInBox {
+			t.Fatalf("width %d, edit %d: %q read as ours under agy's profile", width, edit%7, edited)
+		}
+		if oursUnder(t, "agy", vt(edited), doorbell, fresh) {
+			t.Fatalf("width %d, edit %d: %q read as ours by its own renderer", width, edit%7, edited)
 		}
 	})
 }

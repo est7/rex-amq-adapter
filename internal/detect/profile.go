@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -51,6 +52,13 @@ type promptBoxSection struct {
 	IgnoreDim  bool     `toml:"ignore_dim"`
 	IgnoreFg   []string `toml:"ignore_fg"`
 	BelowGuard bool     `toml:"below_guard"`
+	// BreakAfter lists the characters besides a space after which the
+	// harness's renderer may wrap a line (measured from its captures).
+	BreakAfter string `toml:"break_after"`
+	// WrapMargin is the range of columns, [least, most], the renderer may
+	// leave unused at the box's right edge when it wraps. Unmeasured, it is
+	// [0, 2]; a wrapped capture narrows it.
+	WrapMargin []int `toml:"wrap_margin"`
 }
 
 // chromeSection is how a harness draws the parts of a dialog that are not
@@ -350,6 +358,12 @@ func validateBox(p *profile, claim func(string) error) error {
 	}
 	if b.BelowGuard && b.Recognizer != recRuled {
 		return errors.New("[prompt_box] below_guard applies to the ruled recognizer only")
+	}
+	if strings.IndexFunc(b.BreakAfter, unicode.IsSpace) >= 0 {
+		return errors.New("[prompt_box] break_after lists characters other than spaces")
+	}
+	if m := b.WrapMargin; m != nil && (len(m) != 2 || m[0] < 0 || m[0] > m[1]) {
+		return errors.New("[prompt_box] wrap_margin is [least, most] with 0 <= least <= most")
 	}
 	return nil
 }

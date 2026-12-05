@@ -100,8 +100,33 @@ const (
 	OverrideAtRest Override = "at_rest"
 )
 
+// Blocker is what an agent reporting blocked waits on, read from its OSC
+// status kind (or a self-denying countdown, a permission).
+type Blocker string
+
+const (
+	BlockerNone       Blocker = ""
+	BlockerPermission Blocker = "permission"
+	BlockerQuestion   Blocker = "question"
+	BlockerPlan       Blocker = "plan"
+	// BlockerUnknown: blocked on something the status does not name (Codex's
+	// approval reports no kind).
+	BlockerUnknown Blocker = "unknown"
+)
+
+func blockerOf(statusKind string) Blocker {
+	switch b := Blocker(statusKind); b {
+	case BlockerPermission, BlockerQuestion, BlockerPlan:
+		return b
+	}
+	return BlockerUnknown
+}
+
 // Rule ids the engine reports itself, outside any profile.
 const (
+	// RuleUnmatchedOSCBlocked: the status reports blocked and no status
+	// override or dialog of the profile explains it; the agent stays blocked.
+	RuleUnmatchedOSCBlocked = "unmatched_osc_blocked"
 	// RuleNoBox: the screen was read and no box, dialog or override matched.
 	RuleNoBox = "no_box"
 	// RuleNoScreen: nothing was captured and no override matched.
@@ -117,12 +142,22 @@ type Verdict struct {
 	// Screen reports that a capture was evaluated.
 	Screen bool
 	Box    Box
-	// OursInBox: the box holds exactly the expected doorbell.
+	// OursInBox: the box provably holds exactly the expected doorbell; the
+	// only verdict that authorizes erasing it.
 	OursInBox bool
+	// MayHoldDoorbell: the box may still hold the expected doorbell, laid
+	// out in a way no geometry rules out (its rows are the doorbell's text
+	// with only line breaks added). OursInBox implies it. A caller asking
+	// whether the doorbell is gone reads this, never !OursInBox.
+	MayHoldDoorbell bool
 	Dialog    Dialog
 	Override  Override
+	// Blocker is set when the agent waits on the user: a blocked status no
+	// override reads as at rest, or a self-denying countdown.
+	Blocker Blocker
 	// RuleID names the rule that decided the verdict: the override, else the
-	// dialog, else the box recognizer, else one of the engine's Rule* ids.
+	// dialog, else unmatched_osc_blocked for a blocked status, else the box
+	// recognizer, else one of the engine's other Rule* ids.
 	RuleID string
 }
 

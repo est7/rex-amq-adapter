@@ -3,6 +3,7 @@ package detect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,49 @@ func boxOf(t testing.TB, kind, vt string) Box {
 	t.Helper()
 	return judge(t, kind, vt).Box
 }
+
+// rowsOf is the text on each row of kind's box in vt.
+func rowsOf(t testing.TB, kind, vt string) []string {
+	t.Helper()
+	p, err := lookup(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := decode(vt)
+	b, ok := p.inputBox(look{lines: lines, plain: plainLines(lines)})
+	if !ok {
+		t.Fatalf("no %s box", kind)
+	}
+	var rows []string
+	for _, r := range p.textRows(b) {
+		rows = append(rows, r.text)
+	}
+	return rows
+}
+
+// oursUnder reports whether kind's box on vt holds text as a renderer
+// wrapping by w would lay it out.
+func oursUnder(t testing.TB, kind, vt, text string, w wrapModel) bool {
+	t.Helper()
+	p, err := lookup(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := decode(vt)
+	b, ok := p.inputBox(look{lines: lines, plain: plainLines(lines)})
+	if !ok {
+		t.Fatalf("no %s box", kind)
+	}
+	return softWrapped(p.textRows(b), b.width, text, w)
+}
+
+// Renderers whose geometry is known: they fill a row to the box's edge, and
+// start a word too long for a row on a fresh row (fresh) or on the row it
+// reaches (fill).
+var (
+	fresh = wrapModel{fills: []bool{false}}
+	fill  = wrapModel{fills: []bool{true}}
+)
 
 // holds reports whether kind's box on vt holds exactly text.
 func holds(t testing.TB, kind, vt, text string) bool {
@@ -206,8 +250,8 @@ func TestClaudeNarrowTitledBorder(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
-	if !holds(t, "claude", phoneTop+"\n❯ first line\n  second line ─\n──────────── not a bottom rule\n"+phoneBottom+"\n", "first line second line ─ ──────────── not a bottom rule") {
-		t.Fatal("multiline draft ending with ` ─` or leading `─`s truncated the box early")
+	if rows := rowsOf(t, "claude", phoneTop+"\n❯ first line\n  second line ─\n──────────── not a bottom rule\n"+phoneBottom+"\n"); !slices.Equal(rows, []string{"first line", "second line ─", "──────────── not a bottom rule"}) {
+		t.Fatalf("multiline draft ending with ` ─` or leading `─`s truncated the box early: %q", rows)
 	}
 	// Default/zero CUF advances one space; private CSI sequences ending in C
 	// emit no phantom space and huge counts stay bounded.
@@ -271,6 +315,82 @@ func TestCodexWrappedBox(t *testing.T) {
 	if holds(t, "codex", wrapped, text[:60]) {
 		t.Fatal("only the first row matched: continuation rows were dropped")
 	}
+	// Codex paints typed text and its padding alike: a no-break space typed
+	// at the end is still the user's.
+	nbsp := strings.Replace(wrapped, "act on them. ", "act on them.\u00a0", 1)
+	if nbsp == wrapped {
+		t.Fatal("the capture no longer has a space after the doorbell")
+	}
+	if holds(t, "codex", nbsp, text) {
+		t.Fatal("a no-break space typed after the doorbell read as padding")
+	}
+}
+
+// The doorbell is ours only as the renderer lays it out. Under a renderer
+// whose geometry is known, only its own layout is ours; under agy's
+// profile, which has not measured how far short of the edge its renderer
+// stops a row or where it starts a word too long for a row, a layout is
+// ours only when every geometry the capture leaves open draws it the same.
+// Spacing the user changed, or a line they broke, is never ours (S7).
+func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
+	// A 30-column box: rows of text start at column 2.
+	rule := strings.Repeat("─", 30)
+	box := func(rows ...string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
+	wide := strings.Repeat("─", 60)
+	one := func(row string) string { return wide + "\n> " + row + "\n" + wide + "\n" }
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01"
+	// Its first row fills the box to the edge.
+	const exact = "AMQ doorbell: 1 unread msgs, for agy-01"
+	// Its path is longer than a row (28 cells), so a renderer splits it.
+	const long = "AMQ doorbell: 1 unread, do /opt/homebrew/opt/rex-amq-adapter/bin/x now"
+	for _, tc := range []struct {
+		name, vt, doorbell      string
+		fresh, fill, unmeasured bool
+		// broken: the rows are the text with line breaks only, so the box
+		// may hold the doorbell under some geometry.
+		broken bool
+	}{
+		{"one row", one(doorbell), doorbell, true, true, true, false},
+		{"wrapped at a space", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), doorbell, true, true, true, false},
+		{"a run of spaces swallowed at a break", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), "AMQ doorbell: 1 unread  message(s) for agy-01", true, true, true, false},
+		{"a row filled to the edge", box("AMQ doorbell: 1 unread msgs,", "for agy-01"), exact, true, true, true, false},
+		{"a newline typed where a narrower box would wrap", box("AMQ doorbell: 1 unread", "msgs, for agy-01"), exact, false, false, false, true},
+		{"a long word started on a fresh row", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq-ad", "apter/bin/x now"), long, true, false, false, false},
+		{"a long word started where the row ends", box("AMQ doorbell: 1 unread, do /", "opt/homebrew/opt/rex-amq-ada", "pter/bin/x now"), long, false, true, false, false},
+		{"a long word split short of the edge", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq", "-adapter/bin/x now"), long, false, false, false, true},
+		{"a short word split", box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), doorbell, false, false, false, true},
+		{"a blank row at the bottom", box("AMQ doorbell: 1 unread", "message(s) for agy-01", ""), doorbell, false, false, false, false},
+		{"a space left at the break", box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), doorbell, false, false, false, true},
+		{"broken where the word fits", box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), doorbell, false, false, false, true},
+		{"a broken line", box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), doorbell, false, false, false, false},
+		{"an extra indent", box("AMQ doorbell: 1 unread", " message(s) for agy-01"), doorbell, false, false, false, true},
+		{"a trailing space", box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), doorbell, false, false, false, false},
+		{"a no-break space for a space", one("AMQ doorbell: 1 unread message(s)\u00a0for agy-01"), doorbell, false, false, false, false},
+		{"a doubled space", one("AMQ doorbell:  1 unread message(s) for agy-01"), doorbell, false, false, false, false},
+		{"a dropped space", one("AMQ doorbell:1 unread message(s) for agy-01"), doorbell, false, false, false, false},
+		{"a word joined", one("AMQ doorbell: 1 unreadmessage(s) for agy-01"), doorbell, false, false, false, false},
+		{"a trailing addition", one(doorbell + " please"), doorbell, false, false, false, false},
+	} {
+		if v := judge(t, "agy", tc.vt, tc.doorbell); v.Box != BoxDraft || v.OursInBox != tc.unmeasured {
+			t.Errorf("%s under agy's profile: %+v, want ours=%v", tc.name, v, tc.unmeasured)
+		}
+		// Whatever the geometry, a box that may hold the doorbell is never
+		// read as empty of it: only a typed edit of its text is.
+		if v := judge(t, "agy", tc.vt, tc.doorbell); v.MayHoldDoorbell != (tc.fresh || tc.fill || tc.unmeasured || tc.broken) {
+			t.Errorf("%s: MayHoldDoorbell=%v", tc.name, v.MayHoldDoorbell)
+		}
+		if got := oursUnder(t, "agy", tc.vt, tc.doorbell, fresh); got != tc.fresh {
+			t.Errorf("%s under a fresh-row renderer: ours=%v, want %v", tc.name, got, tc.fresh)
+		}
+		if got := oursUnder(t, "agy", tc.vt, tc.doorbell, fill); got != tc.fill {
+			t.Errorf("%s under a filling renderer: ours=%v, want %v", tc.name, got, tc.fill)
+		}
+	}
+	wrapped := fixture(t, "rex-codex-wrapped-draft")
+	text := `AMQ doorbell: 2 unread message(s) for codex-2. Run eval "$(/Users/dev1/EstProjects/rex-amq-adapter/bin/rex-amq-adapter env)" && amq drain --include-body and act on them.`
+	if holds(t, "codex", wrapped, strings.Replace(text, "Run eval", "Run  eval", 1)) || holds(t, "codex", wrapped, strings.Replace(text, "act on", "acton", 1)) {
+		t.Error("a capture holds the doorbell, not a respaced copy of it")
+	}
 }
 
 func TestAgyBox(t *testing.T) {
@@ -281,7 +401,7 @@ func TestAgyBox(t *testing.T) {
 	if got := boxOf(t, "agy", draft); got != BoxDraft || !holds(t, "agy", draft, "half typed draft") {
 		t.Fatalf("agy draft: got %v", got)
 	}
-	rule := strings.Repeat("─", 40)
+	rule := strings.Repeat("─", 30)
 	doorbell := "AMQ doorbell: 1 unread message(s) for agy-01"
 	wrapped := rule + "\n> AMQ doorbell: 1 unread\n  message(s) for agy-01\n" + rule + "\n"
 	if v := judge(t, "agy", wrapped, doorbell); v.Box != BoxDraft || !v.OursInBox {
@@ -348,5 +468,19 @@ func TestAnOSCSequenceInsideTheBoxIsNoDraft(t *testing.T) {
 	// A hyperlink's display text is drawn, so it is the user's text.
 	if got := boxOf(t, "agy", rule+"\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b]8;;https://x.test\x07link text\x1b]8;;\x07\n"+rule); got != BoxDraft {
 		t.Errorf("hyperlink display text: got %v, want draft", got)
+	}
+}
+
+// Spaces typed past the box's edge, and a word longer than every row, still
+// lay out: each row ends at the edge.
+func TestLayoutNeverRunsPastTheEdge(t *testing.T) {
+	for _, fill := range []bool{false, true} {
+		for _, text := range []string{strings.Repeat(" ", 12) + "x", "abcdefghijklmnopqrstuvwxyz", "a " + strings.Repeat("b", 30)} {
+			for _, row := range layout(wrapUnits(text, ""), 1, 10, fill) {
+				if 1+len([]rune(row)) > 10 {
+					t.Errorf("fill=%v %q: row %q runs past the edge", fill, text, row)
+				}
+			}
+		}
 	}
 }

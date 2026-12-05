@@ -169,7 +169,7 @@ func (e Env) observeAgents(v view, recs []agent, activity map[core.Handle]*core.
 // unified activity boundary (Claude supervisor or Rex program status, with
 // lazy VT capture only for passive-banner candidates). A failed look is
 // reported as such, not as a state.
-func (e Env) observeActivity(ctx context.Context, recs []agent) map[core.Handle]*core.ActivityObservation {
+func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPolicy) map[core.Handle]*core.ActivityObservation {
 	out := map[core.Handle]*core.ActivityObservation{}
 	for _, r := range recs {
 		if !r.Live() {
@@ -180,13 +180,15 @@ func (e Env) observeActivity(ctx context.Context, recs []agent) map[core.Handle]
 			Terminal: e.RexOn(r.Server),
 			Agent:    &r,
 			Block:    r.BlockID,
-			Policy:   LazyScreen,
+			Policy:   policy,
 		})
 		if err != nil {
 			out[r.Handle] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
 			continue
 		}
-		out[r.Handle] = core.ActivityObservationFrom(snap.Activity, at)
+		obs := core.ActivityObservationFrom(snap.Activity, at)
+		obs.Rule = snap.Verdict.RuleID
+		out[r.Handle] = obs
 	}
 	return out
 }
