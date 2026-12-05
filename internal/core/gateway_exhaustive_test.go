@@ -2,8 +2,12 @@ package core
 
 import (
 	"fmt"
-	"maps"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -345,8 +349,10 @@ func TestCanExchangeExhaustive(t *testing.T) {
 }
 
 // exerciseGateway checks CanExchange's obligations over the domain built from
-// roles and opKinds, and returns what it witnessed.
-func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitnesses {
+// roles and opKinds, and returns what it witnessed. drop names obligations
+// whose checks are left out, as if their expect call were deleted: the gate's
+// own test uses it to show a removed check fails the gate.
+func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind, drop ...string) *gatewayWitnesses {
 	t.Helper()
 	type placement struct {
 		server  string
@@ -493,7 +499,7 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 	}
 
 	var checked int64
-	w := gatewayWitnesses{obligations: map[string][2]int{}, classes: map[RoleClass][2]int{}, ops: map[OpKind]int{}, roles: roles}
+	w := newGatewayWitnesses(drop)
 
 	for _, links := range linkSets {
 		for _, s := range senders {
@@ -525,10 +531,7 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 						opFenced.Addressed = &b
 						d := CanExchange(s, r, opFenced, links)
 						checked++
-						w.saw("fence", d)
-						if d.Allow || d.Reason != ReasonFenced {
-							t.Fatalf("Addressed fence dominance violated: got=%+v for s=%+v r=%+v op=%+v addr=%+v", d, s, r, opFenced, b)
-						}
+						w.expect(t, "fence", d, false, ReasonFenced, s, r, opFenced)
 					}
 					// Matching (Server, SessionID, Generation) must preserve the live policy
 					// decision both when exact and when historical Handle/Role/Lead/Hub drifted.
@@ -538,11 +541,7 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 						opMatched.Addressed = &a
 						d := CanExchange(s, r, opMatched, links)
 						checked++
-						w.saw("addressed_metadata", d)
-						if d != got {
-							t.Fatalf("Addressed non-fence metadata changed decision: base=%+v matched=%+v for s=%+v r=%+v addr=%+v op=%+v",
-								got, d, s, r, a, baseOp)
-						}
+						w.expect(t, "addressed_metadata", d, got.Allow, got.Reason, s, r, opMatched)
 					}
 
 					// Obligation 2: Unverified fail-closed for Stealth (Personal and
@@ -550,19 +549,13 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 					// non-Stealth recipients.
 					if baseOp.Unverified {
 						if r.Role == PersonalRole || r.Role == ConsultantRole {
-							w.saw("unverified_stealth", got)
-							if got.Allow || got.Reason != ReasonUnverified {
-								t.Fatalf("Unverified fail-closed violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-							}
+							w.expect(t, "unverified_stealth", got, false, ReasonUnverified, s, r, baseOp)
 							continue
 						}
-						w.saw("unverified_neutral", got)
 						verifiedOp := baseOp
 						verifiedOp.Unverified = false
-						if v := CanExchange(s, r, verifiedOp, links); got != v {
-							t.Fatalf("Unverified altered non-Stealth decision: unverified=%+v verified=%+v for s=%+v r=%+v op=%+v",
-								got, v, s, r, baseOp)
-						}
+						v := CanExchange(s, r, verifiedOp, links)
+						w.expect(t, "unverified_neutral", got, v.Allow, v.Reason, s, r, baseOp)
 					}
 
 					// Obligation 3: Consultant isolation and Personal <-> Consultant channel.
@@ -582,11 +575,7 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 						} else if otherIsPersonal && ordinary && (!sPlaced || !rPlaced) {
 							wantReason = ReasonUnplaced
 						}
-						w.saw("consultant", got)
-						if got.Allow != wantAllow || got.Reason != wantReason {
-							t.Fatalf("Consultant policy violated: got=%+v wantAllow=%v wantReason=%s for s=%+v r=%+v op=%+v links=%+v",
-								got, wantAllow, wantReason, s, r, baseOp, links)
-						}
+						w.expect(t, "consultant", got, wantAllow, wantReason, s, r, baseOp)
 						continue
 					}
 
@@ -596,17 +585,11 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 					if baseOp.Kind == OpOperatorRelay {
 						wantAllow := baseOp.System && s.Handle == r.Handle && r.Lead &&
 							rPlaced && hasHubEpicLink(links, r.Session(), baseOp.Hub)
-						w.saw("operator_relay", got)
-						if got.Allow != wantAllow {
-							t.Fatalf("OpOperatorRelay policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v links=%+v",
-								got, wantAllow, s, r, baseOp, links)
+						wantReason := ReasonRelayNotLinked
+						if wantAllow {
+							wantReason = ReasonOperatorRelay
 						}
-						if wantAllow && got.Reason != ReasonOperatorRelay {
-							t.Fatalf("OpOperatorRelay allowed with wrong reason: got=%+v", got)
-						}
-						if !wantAllow && got.Reason != ReasonRelayNotLinked {
-							t.Fatalf("OpOperatorRelay denied with wrong reason: got=%+v", got)
-						}
+						w.expect(t, "operator_relay", got, wantAllow, wantReason, s, r, baseOp)
 						continue
 					}
 
@@ -615,18 +598,13 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 					// (Consultant self-mail was already denied in Obligation 3).
 					if s.Handle == r.Handle {
 						if baseOp.Kind == OpNotify && baseOp.System && r.Role == PersonalRole {
-							w.saw("notify", got)
-							if got.Allow != rPlaced {
-								t.Fatalf("OpNotify placement rule violated: got=%+v rPlaced=%v for r=%+v", got, rPlaced, r)
+							wantReason := ReasonUnplaced
+							if rPlaced {
+								wantReason = ReasonNotify
 							}
-							if rPlaced && got.Reason != ReasonNotify {
-								t.Fatalf("OpNotify allowed with wrong reason: got=%+v", got)
-							}
-							if !rPlaced && got.Reason != ReasonUnplaced {
-								t.Fatalf("OpNotify unplaced denied with wrong reason: got=%+v", got)
-							}
-						} else if w.saw("self", got); !got.Allow || got.Reason != ReasonSelf {
-							t.Fatalf("Self-delivery positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
+							w.expect(t, "notify", got, rPlaced, wantReason, s, r, baseOp)
+						} else {
+							w.expect(t, "self", got, true, ReasonSelf, s, r, baseOp)
 						}
 						continue
 					}
@@ -636,14 +614,14 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 						ordinary := (baseOp.Kind == OpSend || baseOp.Kind == OpReply) && !baseOp.System
 						sameScope := s.Session() == r.Session() || (s.Hub != "" && s.Hub == r.Hub)
 						wantAllow := ordinary && sPlaced && rPlaced && sameScope
-						w.saw("personal_peer", got)
-						if got.Allow != wantAllow {
-							t.Fatalf("Personal peer policy violated: got=%+v wantAllow=%v for s=%+v r=%+v op=%+v",
-								got, wantAllow, s, r, baseOp)
+						wantReason := ReasonPersonalOnly
+						switch {
+						case wantAllow:
+							wantReason = ReasonPersonalPeer
+						case ordinary && (!sPlaced || !rPlaced):
+							wantReason = ReasonUnplaced
 						}
-						if wantAllow && got.Reason != ReasonPersonalPeer {
-							t.Fatalf("Personal peer allowed with wrong reason: got=%+v", got)
-						}
+						w.expect(t, "personal_peer", got, wantAllow, wantReason, s, r, baseOp)
 						continue
 					}
 
@@ -651,48 +629,31 @@ func exerciseGateway(t testing.TB, roles []string, opKinds []OpKind) gatewayWitn
 					// (Consultant was handled in Obligation 3): what an Epic tells the
 					// user goes through the Hub's inbox.
 					if s.Role == PersonalRole || r.Role == PersonalRole {
-						w.saw("personal_isolation", got)
-						if got.Allow || got.Reason != ReasonPersonalOnly {
-							t.Fatalf("Personal/member isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
-								got, s, r, baseOp, links)
-						}
+						w.expect(t, "personal_isolation", got, false, ReasonPersonalOnly, s, r, baseOp)
 						continue
 					}
 
 					// Obligation 8: Non-Personal, non-Consultant recipient must be placed.
 					if !rPlaced {
-						w.saw("unplaced_recipient", got)
-						if got.Allow || got.Reason != ReasonUnplaced {
-							t.Fatalf("Unplaced recipient rule violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-						}
+						w.expect(t, "unplaced_recipient", got, false, ReasonUnplaced, s, r, baseOp)
 						continue
 					}
 
 					// Obligation 9: Outside (unplaced) sender reaches placed members
 					// (Personal and Consultant were handled in Obligations 3, 6, and 7).
 					if !sPlaced {
-						w.saw("outside_sender", got)
-						if !got.Allow || got.Reason != ReasonOutside {
-							t.Fatalf("Outside sender rule violated: got=%+v for s=%+v r=%+v", got, s, r)
-						}
+						w.expect(t, "outside_sender", got, true, ReasonOutside, s, r, baseOp)
 						continue
 					}
 
 					// Obligation 10: Cross-Epic isolation for placed non-Personal, non-Consultant peers.
 					if s.Session() != r.Session() {
-						w.saw("cross_epic", got)
-						if got.Allow || got.Reason != ReasonCrossEpic {
-							t.Fatalf("Cross-Epic isolation violated: got=%+v for s=%+v r=%+v op=%+v links=%+v",
-								got, s, r, baseOp, links)
-						}
+						w.expect(t, "cross_epic", got, false, ReasonCrossEpic, s, r, baseOp)
 						continue
 					}
 
 					// Obligation 11: Same-Epic ordinary peers positive obligation.
-					w.saw("same_epic", got)
-					if !got.Allow || got.Reason != ReasonSameEpic {
-						t.Fatalf("Same-Epic peer positive obligation violated: got=%+v for s=%+v r=%+v op=%+v", got, s, r, baseOp)
-					}
+					w.expect(t, "same_epic", got, true, ReasonSameEpic, s, r, baseOp)
 				}
 			}
 		}
@@ -710,15 +671,16 @@ var gatewayRoles = []string{RoleNone, "implementer", "reviewer", "translator", P
 // member class outside them (and not RoleNone) is a custom label.
 var builtinMemberRoles = []string{"architect", "implementer", "reviewer"}
 
-// gatewayObligations are CanExchange's obligations, written down apart from
-// it: each names the rule TestCanExchangeExhaustive checks (w.saw), and
-// whether the domain must witness it allowing an exchange, refusing one, or
-// both. The coverage gate fails when one is not witnessed so.
+// gatewayObligation is one of CanExchange's obligations: the rule an expect
+// call of TestCanExchangeExhaustive asserts, and whether the domain must
+// witness it allowing an exchange, refusing one, or both.
 type gatewayObligation struct {
 	id            string
 	allow, refuse bool
 }
 
+// gatewayObligations are written down apart from CanExchange; the coverage
+// gate fails when one is not witnessed as it requires.
 var gatewayObligations = []gatewayObligation{
 	{"fence", false, true},
 	{"addressed_metadata", true, true},
@@ -737,27 +699,47 @@ var gatewayObligations = []gatewayObligation{
 }
 
 // gatewayWitnesses is what one exhaustive run exercised: the decisions each
-// obligation checked, and each role class and operation kind decided on,
-// counted [refused, allowed].
+// obligation's expect call asserted, counted [refused, allowed]; each role
+// class and operation kind decided on; and the roles that actually stood as
+// sender and as recipient.
 type gatewayWitnesses struct {
-	obligations map[string][2]int
-	classes     map[RoleClass][2]int
-	ops         map[OpKind]int
-	roles       []string
+	obligations         map[string][2]int
+	classes             map[RoleClass][2]int
+	ops                 map[OpKind]int
+	senders, recipients map[string]bool
+	drop                []string
 }
 
-func (w gatewayWitnesses) saw(obligation string, d Decision) {
+func newGatewayWitnesses(drop []string) *gatewayWitnesses {
+	return &gatewayWitnesses{obligations: map[string][2]int{}, classes: map[RoleClass][2]int{}, ops: map[OpKind]int{},
+		senders: map[string]bool{}, recipients: map[string]bool{}, drop: drop}
+}
+
+// expect is an obligation's assertion and its witness in one call: it fails
+// t unless d allows or refuses as wanted, for reason, and counts d as the
+// obligation's witness only then. Leaving the call out leaves out both; drop
+// (exerciseGateway) leaves it out for the gate's own test.
+func (w *gatewayWitnesses) expect(t testing.TB, obligation string, d Decision, allow bool, reason string, s, r Endpoint, op Operation) {
+	if len(w.drop) > 0 && slices.Contains(w.drop, obligation) {
+		return
+	}
+	if d.Allow != allow || d.Reason != reason {
+		t.Fatalf("obligation %s violated: got=%+v want allow=%v reason=%s for s=%+v r=%+v op=%+v", obligation, d, allow, reason, s, r, op)
+	}
 	c := w.obligations[obligation]
 	c[b2i(d.Allow)]++
 	w.obligations[obligation] = c
 }
 
-func (w gatewayWitnesses) decided(s, r Endpoint, op Operation, d Decision) {
+// decided records a base decision: the classes and roles of both ends, and
+// the operation kind.
+func (w *gatewayWitnesses) decided(s, r Endpoint, op Operation, d Decision) {
 	for _, class := range []RoleClass{ClassOf(s.Role), ClassOf(r.Role)} {
 		c := w.classes[class]
 		c[b2i(d.Allow)]++
 		w.classes[class] = c
 	}
+	w.senders[s.Role], w.recipients[r.Role] = true, true
 	w.ops[op.Kind]++
 }
 
@@ -768,13 +750,20 @@ func b2i(b bool) int {
 	return 0
 }
 
+// isCustom reports whether role is a custom label: a member's role that is
+// neither RoleNone nor a built-in crew role.
+func isCustom(role string) bool {
+	return role != RoleNone && ClassOf(role) == ClassMember && !slices.Contains(builtinMemberRoles, role)
+}
+
 // gatewayCoverageGaps is the role-coverage gate: what the exercised domain
 // fails to witness. Every role class (RoleClasses) must be seen allowed and
 // refused, every operation kind (OpKinds) exercised, every obligation of
-// gatewayObligations witnessed both ways it applies, and the domain must
-// hold an unlabelled agent and a custom-labelled one. It compares the domain
+// gatewayObligations asserted and witnessed both ways it applies (and no
+// undeclared one asserted), and an unlabelled agent and a custom-labelled
+// one must each have stood as sender and as recipient. It compares the domain
 // to these independent lists, never to decisions derived from CanExchange.
-func gatewayCoverageGaps(w gatewayWitnesses) []string {
+func gatewayCoverageGaps(w *gatewayWitnesses) []string {
 	var gaps []string
 	for _, c := range RoleClasses() {
 		if n := w.classes[c]; n[0] == 0 || n[1] == 0 {
@@ -797,55 +786,139 @@ func gatewayCoverageGaps(w gatewayWitnesses) []string {
 	}
 	for id := range w.obligations {
 		if !slices.ContainsFunc(gatewayObligations, func(o gatewayObligation) bool { return o.id == id }) {
-			gaps = append(gaps, fmt.Sprintf("obligation %s: checked but not declared", id))
+			gaps = append(gaps, fmt.Sprintf("obligation %s: asserted but not declared", id))
 		}
 	}
-	if !slices.Contains(w.roles, RoleNone) {
-		gaps = append(gaps, "no unlabelled (RoleNone) witness")
+	for side, roles := range map[string]map[string]bool{"sender": w.senders, "recipient": w.recipients} {
+		if !roles[RoleNone] {
+			gaps = append(gaps, "no unlabelled (RoleNone) "+side)
+		}
+		custom := false
+		for r := range roles {
+			custom = custom || isCustom(r)
+		}
+		if !custom {
+			gaps = append(gaps, "no custom-role "+side)
+		}
 	}
-	if !slices.ContainsFunc(w.roles, func(r string) bool {
-		return r != RoleNone && ClassOf(r) == ClassMember && !slices.Contains(builtinMemberRoles, r)
-	}) {
-		gaps = append(gaps, "no custom-role witness")
+	slices.Sort(gaps)
+	return gaps
+}
+
+// declaredOpKinds are the OpKind constants a Go source file declares.
+func declaredOpKinds(t testing.TB, file string, src any) []OpKind {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []OpKind
+	for _, d := range f.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range g.Specs {
+			v := spec.(*ast.ValueSpec)
+			if id, ok := v.Type.(*ast.Ident); !ok || id.Name != "OpKind" {
+				continue
+			}
+			for _, val := range v.Values {
+				if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, OpKind(s))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// opKindDrift is what OpKinds and the OpKind constants file declares disagree
+// on.
+func opKindDrift(declared, listed []OpKind) []string {
+	var gaps []string
+	for _, k := range declared {
+		if !slices.Contains(listed, k) {
+			gaps = append(gaps, fmt.Sprintf("operation kind %s: declared but not in OpKinds", k))
+		}
+	}
+	for _, k := range listed {
+		if !slices.Contains(declared, k) {
+			gaps = append(gaps, fmt.Sprintf("operation kind %s: in OpKinds but not declared", k))
+		}
 	}
 	return gaps
 }
 
-// The coverage gate fails when the domain loses a class's witnesses (the
-// consultant role dropped from the domain, as OWL-31 shipped it), an
-// obligation loses its witnesses (its check removed), an operation kind goes
-// unexercised, or the custom-role witness goes; on the full domain it passes.
-func TestGatewayCoverageGateFailsOnLostWitnesses(t *testing.T) {
-	without := func(drop string) []string {
-		return slices.DeleteFunc(slices.Clone(gatewayRoles), func(r string) bool { return r == drop })
+// OpKinds lists exactly the OpKind constants the package declares, read
+// from its source apart from the list, so an operation kind cannot leave the
+// exhaustive domain unseen; the check itself fails on a declared kind the
+// list omits.
+func TestOpKindsListsEveryDeclaredKind(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
 	}
+	var declared []OpKind
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			declared = append(declared, declaredOpKinds(t, f, nil)...)
+		}
+	}
+	if len(declared) == 0 {
+		t.Fatal("the package declares no OpKind")
+	}
+	if gaps := opKindDrift(declared, OpKinds()); len(gaps) != 0 {
+		t.Errorf("%q", gaps)
+	}
+	extra := declaredOpKinds(t, "extra.go", "package core\n\nconst OpForward OpKind = \"forward\"\n")
+	if gaps := opKindDrift(append(declared, extra...), OpKinds()); len(gaps) != 1 || !strings.Contains(gaps[0], "forward") {
+		t.Errorf("a declared kind missing from OpKinds passed: %q", gaps)
+	}
+}
+
+// The coverage gate passes on the full domain, and fails when the domain
+// loses a class's witnesses (the consultant role, as OWL-31 shipped it) or
+// its custom-role endpoints, when an operation kind goes unexercised, and
+// when any obligation's expect call is left out (its assertion and its
+// witness go together).
+func TestGatewayCoverageGateFailsOnLostWitnesses(t *testing.T) {
 	has := func(gaps []string, want string) bool {
 		return slices.ContainsFunc(gaps, func(g string) bool { return strings.Contains(g, want) })
-	}
-	if gaps := gatewayCoverageGaps(exerciseGateway(t, without(ConsultantRole), OpKinds())); !has(gaps, "role class consultant") || !has(gaps, "obligation consultant") {
-		t.Errorf("the consultant class removed from the domain passed the gate: %q", gaps)
 	}
 	full := exerciseGateway(t, gatewayRoles, OpKinds())
 	if gaps := gatewayCoverageGaps(full); len(gaps) != 0 {
 		t.Fatalf("the full domain fails the gate: %q", gaps)
 	}
-	noCustom := full
-	noCustom.roles = without("translator")
-	if gaps := gatewayCoverageGaps(noCustom); !has(gaps, "custom-role") {
-		t.Errorf("the custom role removed passed the gate: %q", gaps)
-	}
-	noNotify := full
-	noNotify.ops = maps.Clone(full.ops)
-	delete(noNotify.ops, OpNotify)
-	if gaps := gatewayCoverageGaps(noNotify); !has(gaps, "operation kind notify") {
-		t.Errorf("an operation kind left unexercised passed the gate: %q", gaps)
-	}
-	for _, o := range gatewayObligations {
-		lost := full
-		lost.obligations = maps.Clone(full.obligations)
-		delete(lost.obligations, o.id)
-		if gaps := gatewayCoverageGaps(lost); !has(gaps, "obligation "+o.id+":") {
-			t.Errorf("obligation %s lost its witnesses and passed the gate: %q", o.id, gaps)
+	// The endpoint domain without the consultant role and the custom one.
+	narrow := slices.DeleteFunc(slices.Clone(gatewayRoles), func(r string) bool { return r == ConsultantRole || isCustom(r) })
+	gaps := gatewayCoverageGaps(exerciseGateway(t, narrow, OpKinds()))
+	for _, want := range []string{"role class consultant", "obligation consultant", "no custom-role sender", "no custom-role recipient"} {
+		if !has(gaps, want) {
+			t.Errorf("%s: missing from the narrowed domain's gaps %q", want, gaps)
 		}
+	}
+	// One operation kind left out of the domain, and every obligation's
+	// check left out, in one run: each is reported.
+	ops := slices.DeleteFunc(OpKinds(), func(k OpKind) bool { return k == OpReply })
+	var ids []string
+	for _, o := range gatewayObligations {
+		ids = append(ids, o.id)
+	}
+	gaps = gatewayCoverageGaps(exerciseGateway(t, gatewayRoles, ops, ids...))
+	if !has(gaps, "operation kind reply") {
+		t.Errorf("an operation kind left out of the domain passed the gate: %q", gaps)
+	}
+	for _, id := range ids {
+		if !has(gaps, "obligation "+id+":") {
+			t.Errorf("obligation %s's check was left out and passed the gate: %q", id, gaps)
+		}
+	}
+	if slices.ContainsFunc(gaps, func(g string) bool { return !strings.HasPrefix(g, "obligation ") && !strings.Contains(g, "reply") }) {
+		t.Errorf("leaving out reply and the checks reported more: %q", gaps)
 	}
 }
