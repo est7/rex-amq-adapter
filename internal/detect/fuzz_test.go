@@ -3,6 +3,7 @@ package detect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -390,6 +391,86 @@ func FuzzARespacedDoorbellIsNeverOurs(f *testing.F) {
 		v := judge(t, "agy", rule+"\n> "+edited+"\n"+rule+"\n", doorbell)
 		if v.Box != BoxDraft || v.OursInBox {
 			t.Fatalf("%q: %+v", edited, v)
+		}
+	})
+}
+
+// wordWrap lays text out as a renderer does in a box of width cells whose
+// rows of text start at column 2: at a space when the next word does not
+// fit, inside a word only when the word is wider than a row.
+func wordWrap(text string, width int) []string {
+	avail := width - 2
+	var rows []string
+	row := ""
+	for _, word := range strings.Split(text, " ") {
+		switch {
+		case row == "":
+		case len(row)+1+len(word) <= avail:
+			row += " " + word
+			continue
+		default:
+			rows = append(rows, row)
+			row = ""
+		}
+		for len(word) > avail {
+			rows = append(rows, word[:avail])
+			word = word[avail:]
+		}
+		row = word
+	}
+	return append(rows, row)
+}
+
+// FuzzOnlyTheRenderersWrapIsOurs: a doorbell laid out as the renderer wraps
+// it at any width is ours; the same rows with one row broken early where
+// the next word fits, or the text respaced and rewrapped, are not.
+func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01 (you are agy-01 in Rex; skill: rex-amq-adapter). Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body, then act on each message."
+	f.Add(uint8(40), uint8(0), uint8(3))
+	f.Add(uint8(17), uint8(2), uint8(70))
+	f.Add(uint8(90), uint8(1), uint8(9))
+	f.Fuzz(func(t *testing.T, w, edit, at uint8) {
+		width := 16 + int(w)%120
+		rule := strings.Repeat("─", width)
+		vt := func(rows []string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
+		rows := wordWrap(doorbell, width)
+		if v := judge(t, "agy", vt(rows), doorbell); !v.OursInBox {
+			t.Fatalf("width %d: the renderer's own wrap %q is not ours", width, rows)
+		}
+		var edited []string
+		switch edit % 3 {
+		case 0: // break a row early, where the rest of it would have fit
+			r := int(at) % len(rows)
+			words := strings.Split(rows[r], " ")
+			if len(words) < 2 {
+				return
+			}
+			k := 1 + int(at)%(len(words)-1)
+			head := strings.Join(words[:k], " ")
+			if 2+len(head)+1+len(words[k]) > width-wrapSlack {
+				return
+			}
+			edited = append(append(append([]string{}, rows[:r]...), head, strings.Join(words[k:], " ")), rows[r+1:]...)
+		case 1: // double a space, rewrapped
+			i := strings.Index(doorbell[int(at)%len(doorbell):], " ")
+			if i < 0 {
+				return
+			}
+			i += int(at) % len(doorbell)
+			edited = wordWrap(doorbell[:i]+" "+doorbell[i:], width)
+		case 2: // drop a space, rewrapped
+			i := strings.Index(doorbell[int(at)%len(doorbell):], " ")
+			if i < 0 {
+				return
+			}
+			i += int(at) % len(doorbell)
+			edited = wordWrap(doorbell[:i]+doorbell[i+1:], width)
+		}
+		if slices.Equal(edited, rows) {
+			return // the edit fell where a long word is split: the screen is the same
+		}
+		if v := judge(t, "agy", vt(edited), doorbell); v.Box != BoxDraft || v.OursInBox {
+			t.Fatalf("width %d, edit %d: %q read as ours", width, edit%3, edited)
 		}
 	})
 }

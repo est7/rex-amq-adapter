@@ -20,10 +20,10 @@ func (p *profile) evaluate(in Input) Verdict {
 	if in.Captured && in.VT != "" {
 		l.lines = decode(in.VT)
 		l.plain = plainLines(l.lines)
-		rows, ok := p.boxRows(l)
+		box, ok := p.inputBox(l)
 		if ok {
 			v.Box = BoxEmpty
-			if len(rows) > 0 {
+			if p.drafted(box) {
 				v.Box = BoxDraft
 			}
 		}
@@ -49,7 +49,7 @@ func (p *profile) evaluate(in Input) Verdict {
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
-			v.OursInBox = softWrapped(rows, in.Doorbell)
+			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell)
 		}
 	}
 	for _, o := range p.override {
@@ -90,40 +90,105 @@ func (o override) statusMatches(st Status) bool {
 		(o.Msg == "" || st.Msg == o.Msg)
 }
 
-// boxRows is the text typed on each row of the box, trimmed, from its first
-// row with text to its last (nil for an empty box), or false when the box is
-// not on screen. A blank row between two typed ones stays, as "".
-func (p *profile) boxRows(l look) ([]string, bool) {
-	cells, ok := p.inputBox(l)
-	if !ok {
-		return nil, false
-	}
-	var rows []string
-	for _, row := range cells {
-		rows = append(rows, strings.TrimSpace(p.typed(row)))
-	}
-	for len(rows) > 0 && rows[0] == "" {
-		rows = rows[1:]
-	}
-	for len(rows) > 0 && rows[len(rows)-1] == "" {
-		rows = rows[:len(rows)-1]
-	}
-	return rows, true
+// drawnBox is an input box as the capture drew it.
+type drawnBox struct {
+	// rows are its rows; the first starts right after the prompt glyph.
+	rows []line
+	// start is the column of rows[0][0]; later rows start at column 0.
+	start int
+	// width is the box's drawn width in cells, 0 when the capture shows
+	// none (then no break between rows can be told to be a wrap).
+	width int
 }
 
+// drafted reports whether any row holds typed text.
+func (p *profile) drafted(b drawnBox) bool {
+	for _, row := range b.rows {
+		if strings.TrimSpace(p.typed(row)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// textRow is the text on one row of a box, with the columns it spans.
+type textRow struct {
+	text       string
+	start, end int
+}
+
+// textRows strips from each row only what the harness draws: the one space
+// after the prompt glyph, the continuation rows' indent (as deep as the
+// first row's text), and trailing cells of padding (painted background),
+// cursor (reverse video) or hint ink. A space the capture carries beyond
+// those is typed. Blank rows at the bottom are the box's padding.
+func (p *profile) textRows(b drawnBox) []textRow {
+	var out []textRow
+	indent := 0
+	for i, row := range b.rows {
+		t := []rune(p.typed(row))
+		col, from := 0, 0
+		if i == 0 {
+			col = b.start
+			if len(t) > 0 && t[0] == ' ' {
+				from = 1
+			}
+			indent = col + from
+		} else {
+			for from < indent && from < len(t) && t[from] == ' ' {
+				from++
+			}
+		}
+		to := len(t)
+		for to > from && t[to-1] == ' ' && p.presentation(row[to-1]) {
+			to--
+		}
+		out = append(out, textRow{text: string(t[from:to]), start: col + from, end: col + to})
+	}
+	for len(out) > 0 && strings.TrimSpace(out[len(out)-1].text) == "" {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// presentation reports a cell the harness paints around typed text.
+func (p *profile) presentation(c cell) bool {
+	return c.bg != "" || c.reverse || (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg]
+}
+
+// wrapSlack is how many columns short of the box's edge a renderer may stop
+// a row (its right margin) and still have wrapped it.
+const wrapSlack = 2
+
 // softWrapped reports whether rows are exactly text as the renderer wraps it
-// at the box's width: each row a verbatim run of text, and between two rows
-// only the whitespace a wrap swallows (a row's indent and trailing spaces are
-// trimmed by boxRows). Any other spacing, or a blank row, is someone's edit.
-func softWrapped(rows []string, text string) bool {
+// at width: each row a verbatim run of text, and each break one the renderer
+// makes there, because the rest of text's next word (after the space a wrap
+// swallows) would not fit on the row. A break where that word fits, a space
+// left visible at a break, spacing the user changed, or a blank row, is
+// someone's edit.
+func softWrapped(rows []textRow, width int, text string) bool {
+	if len(rows) == 0 || (len(rows) > 1 && width == 0) {
+		return false
+	}
 	rest := text
 	for i, row := range rows {
-		if row == "" || !strings.HasPrefix(rest, row) {
+		if row.text == "" || !strings.HasPrefix(rest, row.text) {
 			return false
 		}
-		rest = rest[len(row):]
-		if i < len(rows)-1 {
-			rest = strings.TrimLeft(rest, " ")
+		rest = rest[len(row.text):]
+		if i == len(rows)-1 {
+			break
+		}
+		if strings.HasSuffix(row.text, " ") {
+			return false // a wrap swallows the space it breaks at
+		}
+		need := 0
+		if strings.HasPrefix(rest, " ") {
+			rest, need = rest[1:], 1
+		}
+		word, _, _ := strings.Cut(rest, " ")
+		if row.end+need+utf8.RuneCountInString(word) <= width-wrapSlack {
+			return false
 		}
 	}
 	return rest == ""
@@ -144,7 +209,7 @@ func (p *profile) typed(cells line) string {
 	return b.String()
 }
 
-func (p *profile) inputBox(l look) ([]line, bool) {
+func (p *profile) inputBox(l look) (drawnBox, bool) {
 	lines := l.lines
 	switch p.box.Recognizer {
 	case recRuled:
@@ -153,52 +218,54 @@ func (p *profile) inputBox(l look) ([]line, bool) {
 		// The glyph's row, continued over the rows that share its background:
 		// a long input wraps onto indented rows painted like the first, and
 		// the status line below is unpainted. Without a background only the
-		// glyph's row counts.
+		// glyph's row counts, and the box shows no width.
 		glyph := []rune(p.box.Glyph)[0]
 		at := lastIndex(lines, func(_ int, l line) bool { return trimmedStarts(l, p.box.Glyph) })
 		if at < 0 {
-			return nil, false
+			return drawnBox{}, false
 		}
-		first, ok := after(lines[at], glyph)
+		first, start, ok := after(lines[at], glyph)
 		if !ok {
-			return nil, false
+			return drawnBox{}, false
 		}
-		rows := []line{first}
-		bg := lines[at][0].bg
-		for i := at + 1; bg != "" && i < len(lines) && len(lines[i]) > 0 && lines[i][0].bg == bg; i++ {
-			rows = append(rows, lines[i])
+		b := drawnBox{rows: []line{first}, start: start}
+		if bg := lines[at][0].bg; bg != "" {
+			b.width = len(lines[at])
+			for i := at + 1; i < len(lines) && len(lines[i]) > 0 && lines[i][0].bg == bg; i++ {
+				b.rows = append(b.rows, lines[i])
+			}
 		}
-		return rows, true
+		return b, true
 	case recBetweenRules:
 		// The editor between the last two rules.
 		bottom := lastIndex(lines, func(_ int, l line) bool { return isRule(l) })
 		if bottom < 0 {
-			return nil, false
+			return drawnBox{}, false
 		}
 		top := lastIndex(lines[:bottom], func(_ int, l line) bool { return isRule(l) })
 		if top < 0 {
-			return nil, false
+			return drawnBox{}, false
 		}
-		return lines[top+1 : bottom], true
+		return drawnBox{rows: lines[top+1 : bottom], width: len(lines[bottom])}, true
 	case recShellPrompt:
 		if shellPromptEmpty(l.plain) {
-			return nil, true
+			return drawnBox{}, true
 		}
 	}
-	return nil, false
+	return drawnBox{}, false
 }
 
 // ruledBox is an input box whose first row starts with glyph right under a
 // top border, continued until the closing rule. With below_guard, an
 // interactive prompt, dialog, menu or trust phrase below the closing rule
 // means the matched box sits in scrollback, not at the live bottom.
-func (p *profile) ruledBox(l look, glyph rune) ([]line, bool) {
+func (p *profile) ruledBox(l look, glyph rune) (drawnBox, bool) {
 	lines := l.lines
 	at := lastIndex(lines, func(i int, ln line) bool {
 		return trimmedStarts(ln, string(glyph)) && i > 0 && isTopBorder(lines[i-1], p.box.TitledTop)
 	})
 	if at < 0 {
-		return nil, false
+		return drawnBox{}, false
 	}
 	end := -1
 	for i := at + 1; i < len(lines); i++ {
@@ -208,16 +275,16 @@ func (p *profile) ruledBox(l look, glyph rune) ([]line, bool) {
 		}
 	}
 	if end < 0 {
-		return nil, false
+		return drawnBox{}, false
 	}
 	if p.box.BelowGuard && p.dialogBelow(look{lines: lines[end+1:], plain: l.plain[end+1:]}) {
-		return nil, false
+		return drawnBox{}, false
 	}
-	first, ok := after(lines[at], glyph)
+	first, start, ok := after(lines[at], glyph)
 	if !ok {
-		return nil, false
+		return drawnBox{}, false
 	}
-	return append([]line{first}, lines[at+1:end]...), true
+	return drawnBox{rows: append([]line{first}, lines[at+1:end]...), start: start, width: len(lines[end])}, true
 }
 
 // dialogBelow reports whether the rows below a ruled box hold something
@@ -363,13 +430,14 @@ func (c compiled) eval(region string) (string, bool) {
 }
 
 // after returns the cells after the first glyph on l, the anchor dropped.
-func after(l line, glyph rune) (line, bool) {
+// after is l's cells after its first glyph, and the column they start at.
+func after(l line, glyph rune) (line, int, bool) {
 	for i, c := range l {
 		if c.ch == glyph {
-			return append(line(nil), l[i+1:]...), true
+			return append(line(nil), l[i+1:]...), i + 1, true
 		}
 	}
-	return nil, false
+	return nil, 0, false
 }
 
 func trimmedStarts(l line, prefix string) bool {

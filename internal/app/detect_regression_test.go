@@ -84,19 +84,21 @@ func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 	text := w.box
 	w.mu.Unlock()
 	var rows []string
-	row := ""
-	for _, word := range strings.Split(text, " ") {
-		switch {
-		case row == "":
-			row = word
-		case len(row)+1+len(word) > w.cols:
-			rows = append(rows, row)
-			row = word
-		default:
-			row += " " + word
+	for _, para := range strings.Split(text, "\n") { // a newline the user typed
+		row := ""
+		for i, word := range strings.Split(para, " ") {
+			switch {
+			case i == 0:
+				row = word
+			case len(row)+1+len(word) > w.cols:
+				rows = append(rows, row)
+				row = word
+			default:
+				row += " " + word
+			}
 		}
+		rows = append(rows, row)
 	}
-	rows = append(rows, row)
 	rule := strings.Repeat("─", w.cols+2)
 	return "\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n❯ " + strings.Join(rows, "\n  ") + "\n\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n  \x1b[38;2;153;153;153m? for shortcuts\x1b[0m\n", nil
 }
@@ -112,24 +114,42 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 	return e, term
 }
 
-// The doorbell is ours only as the renderer wraps it. A leftover doorbell
-// whose spacing the user edited is their draft: nothing erases it. A
-// doorbell left soft-wrapped in the box, whether from a dead attempt or just
-// typed and never submitted, is ours and is erased.
+// The doorbell is ours only as the renderer wraps it. A doorbell whose
+// spacing the user edited (a doubled space, a line broken early where the
+// next word fits, a trailing space) is their draft: nothing erases it,
+// whether it is a dead attempt's leftover or the doorbell just pasted. A
+// doorbell left soft-wrapped in the box, by either path, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 	left := core.Doorbell(1, "codex", "/opt/homebrew/bin/rex-amq-adapter")
-
-	edited := strings.Replace(left, "message(s) for", "message(s)  for", 1)
-	e, term := wrapEnv(t, edited, true)
-	if err := e.Store.SetPending(block, left); err != nil {
-		t.Fatal(err)
+	edits := map[string]func(string) string{
+		"a doubled space":  func(s string) string { return strings.Replace(s, "message(s) for", "message(s)  for", 1) },
+		"an early break":   func(s string) string { return strings.Replace(s, "doorbell: ", "doorbell:\n", 1) },
+		"a trailing space": func(s string) string { return s + " " },
 	}
-	o := inject(e)
-	if o.Code != core.CodeDraftInBox || len(term.keys) != 0 || len(term.writes) != 0 || term.box != edited {
-		t.Errorf("a spacing-edited leftover: %+v keys=%v writes=%d box=%q", o, term.keys, len(term.writes), term.box)
+	for name, edit := range edits {
+		edited := edit(left)
+		e, term := wrapEnv(t, edited, true)
+		if err := e.Store.SetPending(block, left); err != nil {
+			t.Fatal(err)
+		}
+		o := inject(e)
+		if o.Code != core.CodeDraftInBox || len(term.keys) != 0 || len(term.writes) != 0 || term.box != edited {
+			t.Errorf("a leftover with %s: %+v keys=%v writes=%d box=%q", name, o, term.keys, len(term.writes), term.box)
+		}
+
+		e, term = wrapEnv(t, "", false)
+		term.wrote = func(string, string) {
+			term.mu.Lock()
+			term.box = edit(term.box)
+			term.mu.Unlock()
+		}
+		o = inject(e)
+		if len(term.keys) != 0 || term.box == "" || o.Progress == core.Accepted {
+			t.Errorf("a pasted doorbell the user edited with %s: %+v keys=%v box=%q", name, o, term.keys, term.box)
+		}
 	}
 
-	e, term = wrapEnv(t, left, true)
+	e, term := wrapEnv(t, left, true)
 	if err := e.Store.SetPending(block, left); err != nil {
 		t.Fatal(err)
 	}

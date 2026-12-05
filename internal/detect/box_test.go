@@ -3,6 +3,7 @@ package detect
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,6 +37,25 @@ func boxOf(t testing.TB, kind, vt string) Box {
 }
 
 // holds reports whether kind's box on vt holds exactly text.
+// rowsOf is the text on each row of kind's box in vt.
+func rowsOf(t testing.TB, kind, vt string) []string {
+	t.Helper()
+	p, err := lookup(kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := decode(vt)
+	b, ok := p.inputBox(look{lines: lines, plain: plainLines(lines)})
+	if !ok {
+		t.Fatalf("no %s box", kind)
+	}
+	var rows []string
+	for _, r := range p.textRows(b) {
+		rows = append(rows, r.text)
+	}
+	return rows
+}
+
 func holds(t testing.TB, kind, vt, text string) bool {
 	t.Helper()
 	return judge(t, kind, vt, text).OursInBox
@@ -206,8 +226,8 @@ func TestClaudeNarrowTitledBorder(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
-	if !holds(t, "claude", phoneTop+"\n❯ first line\n  second line ─\n──────────── not a bottom rule\n"+phoneBottom+"\n", "first line second line ─ ──────────── not a bottom rule") {
-		t.Fatal("multiline draft ending with ` ─` or leading `─`s truncated the box early")
+	if rows := rowsOf(t, "claude", phoneTop+"\n❯ first line\n  second line ─\n──────────── not a bottom rule\n"+phoneBottom+"\n"); !slices.Equal(rows, []string{"first line", "second line ─", "──────────── not a bottom rule"}) {
+		t.Fatalf("multiline draft ending with ` ─` or leading `─`s truncated the box early: %q", rows)
 	}
 	// Default/zero CUF advances one space; private CSI sequences ending in C
 	// emit no phantom space and huge counts stay bounded.
@@ -277,21 +297,28 @@ func TestCodexWrappedBox(t *testing.T) {
 // inside a word, with the continuation's indent. Spacing the user changed,
 // or a line they broke, makes the box theirs (S7).
 func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
-	rule := strings.Repeat("─", 40)
+	// A 30-column box: rows of text start at column 2.
+	rule := strings.Repeat("─", 30)
 	box := func(rows ...string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
+	wide := strings.Repeat("─", 60)
 	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01"
 	for name, tc := range map[string]struct {
 		vt   string
 		ours bool
 	}{
-		"one row":             {box(doorbell), true},
-		"wrapped at a space":  {box("AMQ doorbell: 1 unread", "message(s) for agy-01"), true},
-		"wrapped in a word":   {box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), true},
-		"a doubled space":     {box("AMQ doorbell:  1 unread message(s) for agy-01"), false},
-		"a dropped space":     {box("AMQ doorbell:1 unread message(s) for agy-01"), false},
-		"a broken line":       {box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), false},
-		"a word joined":       {box("AMQ doorbell: 1 unreadmessage(s) for agy-01"), false},
-		"a trailing addition": {box(doorbell + " please"), false},
+		"one row":                    {wide + "\n> " + doorbell + "\n" + wide + "\n", true},
+		"wrapped at a space":         {box("AMQ doorbell: 1 unread", "message(s) for agy-01"), true},
+		"wrapped in a word":          {box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), true},
+		"a space left at the break":  {box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), false},
+		"broken where the word fits": {box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), false},
+		"broken early in a word":     {box("AMQ doorbell: 1 unr", "ead message(s) for agy-01"), false},
+		"a doubled space":            {wide + "\n> AMQ doorbell:  1 unread message(s) for agy-01\n" + wide + "\n", false},
+		"a dropped space":            {wide + "\n> AMQ doorbell:1 unread message(s) for agy-01\n" + wide + "\n", false},
+		"a broken line":              {box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), false},
+		"an extra indent":            {box("AMQ doorbell: 1 unread", " message(s) for agy-01"), false},
+		"a trailing space":           {box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), false},
+		"a word joined":              {wide + "\n> AMQ doorbell: 1 unreadmessage(s) for agy-01\n" + wide + "\n", false},
+		"a trailing addition":        {wide + "\n> " + doorbell + " please\n" + wide + "\n", false},
 	} {
 		if v := judge(t, "agy", tc.vt, doorbell); v.Box != BoxDraft || v.OursInBox != tc.ours {
 			t.Errorf("%s: %+v, want ours=%v", name, v, tc.ours)
@@ -312,7 +339,7 @@ func TestAgyBox(t *testing.T) {
 	if got := boxOf(t, "agy", draft); got != BoxDraft || !holds(t, "agy", draft, "half typed draft") {
 		t.Fatalf("agy draft: got %v", got)
 	}
-	rule := strings.Repeat("─", 40)
+	rule := strings.Repeat("─", 30)
 	doorbell := "AMQ doorbell: 1 unread message(s) for agy-01"
 	wrapped := rule + "\n> AMQ doorbell: 1 unread\n  message(s) for agy-01\n" + rule + "\n"
 	if v := judge(t, "agy", wrapped, doorbell); v.Box != BoxDraft || !v.OursInBox {
