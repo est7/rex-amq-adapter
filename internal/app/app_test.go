@@ -24,61 +24,64 @@ import (
 // fakeTerm is one Codex terminal. Its input box holds box; a write lands in
 // the box unless the agent submits it (submit), and ctrl+u empties it.
 type fakeTerm struct {
-	mu             sync.Mutex
-	gone           bool
-	inspectErr     error                     // InspectBlock fails
-	launchThenFail error                     // NewWindow opens the tab, then fails, as a reply lost after Rex acted
-	renaming       func(block, label string) // runs as RenameBlock starts, before the label changes
-	listing        func(session string)      // runs as ListBlocks starts, before it reads the layout
-	fgPID          int
-	state          string // "" means no program status record
-	box            string
-	submit         bool // a written doorbell is submitted: box stays empty, state becomes working
-	statusErr      bool // ProgramStatus fails after the first write
-	writes         []string
-	keys           []string
-	label          string                 // the block label; "" reads as Rex's default
-	windows        map[string]string      // block -> window; nil: none known
-	sessions       map[string]string      // window -> session; unlisted: session:s
-	sessionLabel   string                 // every session's label (its Epic); "": unnamed
-	listErr        error                  // ListBlocks fails
-	tabs           map[string]string      // window -> tab label
-	cwd            string                 // the foreground process's directory
-	titles         map[string]string      // block -> terminal title
-	fgs            map[string]rex.Process // block -> foreground, overriding fgPID
-	renamed        map[string]string      // block -> the last label set on it
-	renamedTabs    []string               // "window=label", in order
-	rows           map[string]int         // block -> rows (the watchdog's size reads); unlisted: 80x24
-	cols           map[string]int         // block -> columns; unlisted: 84 when rows is set, else 80
-	owner          map[string]string      // block -> owning client; a detach clears it
-	detached       map[string]bool
-	resizeIgnored  bool     // the terminal keeps its size after a resize (an owned one would)
-	moves          []string // "block->window", in order
-	detaches       []string
-	resizes        []string // "block:colsxrows"
-	moveErr        error    // MoveBlock fails
-	moveTries      int      // MoveBlock calls, failed ones included
-	resizeErr      error    // ResizeBlock fails (after recording the request)
-	boxAfterResize string   // the box a successful resize reveals (a draft a tiny pane hid)
-	closed         []string
-	closeErr       error // CloseBlock fails, closing nothing
-	closeHangs     bool  // CloseBlock waits until its context ends, as a stalled Rex would
-	newTabs        []string
-	launches       []launch
-	states         map[string]rex.Status                 // block -> program status, overriding state
-	sessions_      []fakeSession                         // NewSession calls that created one
-	sessionLabels  map[string]string                     // session -> label NewSession gave it, overriding sessionLabel
-	blockLabels    map[string]string                     // block -> label NewSession gave it
-	newSessionErr  error                                 // NewSession fails
-	createThenFail error                                 // NewSession creates the session, then fails, as a call timing out after the server finished would
-	killed         []string                              // sessions KillSession ended, in order
-	killErr        error                                 // KillSession fails
-	statusGone     bool                                  // ProgramStatus of a block not in windows is ErrNotFound, as Rex's
-	started        func(launch)                          // runs as NewWindow returns: the launched agent's first hook racing its caller
-	sessionStarted func(session string, blocks []string) // runs as NewSession returns: its agents' first hooks racing the caller
-	screens        map[string]string                     // block -> its VT screen, overriding the Codex box
-	writesTo       []string                              // "block<-data", every Write in order
-	wrote          func(block, data string)              // runs after a Write: a command typed into a shell starting an agent
+	mu              sync.Mutex
+	gone            bool
+	inspectErr      error                     // InspectBlock fails
+	launchThenFail  error                     // NewWindow opens the tab, then fails, as a reply lost after Rex acted
+	renaming        func(block, label string) // runs as RenameBlock starts, before the label changes
+	listing         func(session string)      // runs as ListBlocks starts, before it reads the layout
+	fgPID           int
+	state           string // "" means no program status record
+	box             string
+	submit          bool // a written doorbell is submitted: box stays empty, state becomes working
+	statusErr       bool // ProgramStatus fails after the first write
+	writes          []string
+	keys            []string
+	label           string                 // the block label; "" reads as Rex's default
+	windows         map[string]string      // block -> window; nil: none known
+	sessions        map[string]string      // window -> session; unlisted: session:s
+	sessionLabel    string                 // every session's label (its Epic); "": unnamed
+	listErr         error                  // ListBlocks fails
+	tabs            map[string]string      // window -> tab label
+	cwd             string                 // the foreground process's directory
+	titles          map[string]string      // block -> terminal title
+	fgs             map[string]rex.Process // block -> foreground, overriding fgPID
+	renamed         map[string]string      // block -> the last label set on it
+	renamedTabs     []string               // "window=label", in order
+	rows            map[string]int         // block -> rows (the watchdog's size reads); unlisted: 80x24
+	cols            map[string]int         // block -> columns; unlisted: 84 when rows is set, else 80
+	owner           map[string]string      // block -> owning client; a detach clears it
+	detached        map[string]bool
+	resizeIgnored   bool     // the terminal keeps its size after a resize (an owned one would)
+	moves           []string // "block->window", in order
+	detaches        []string
+	resizes         []string // "block:colsxrows"
+	moveErr         error    // MoveBlock fails
+	moveTries       int      // MoveBlock calls, failed ones included
+	resizeErr       error    // ResizeBlock fails (after recording the request)
+	boxAfterResize  string   // the box a successful resize reveals (a draft a tiny pane hid)
+	closed          []string
+	closeErr        error // CloseBlock fails, closing nothing
+	closeHangs      bool  // CloseBlock waits until its context ends, as a stalled Rex would
+	newTabs         []string
+	launches        []launch
+	states          map[string]rex.Status                 // block -> program status, overriding state
+	sessions_       []fakeSession                         // NewSession calls that created one
+	sessionLabels   map[string]string                     // session -> label NewSession gave it, overriding sessionLabel
+	blockLabels     map[string]string                     // block -> label NewSession gave it
+	newSessionErr   error                                 // NewSession fails
+	creating        func()                                // runs as NewSession starts
+	listingSessions func()                                // runs as ListSessions starts
+	sessionsErr     error                                 // ListSessions fails
+	createThenFail  error                                 // NewSession creates the session, then fails, as a call timing out after the server finished would
+	killed          []string                              // sessions KillSession ended, in order
+	killErr         error                                 // KillSession fails
+	statusGone      bool                                  // ProgramStatus of a block not in windows is ErrNotFound, as Rex's
+	started         func(launch)                          // runs as NewWindow returns: the launched agent's first hook racing its caller
+	sessionStarted  func(session string, blocks []string) // runs as NewSession returns: its agents' first hooks racing the caller
+	screens         map[string]string                     // block -> its VT screen, overriding the Codex box
+	writesTo        []string                              // "block<-data", every Write in order
+	wrote           func(block, data string)              // runs after a Write: a command typed into a shell starting an agent
 }
 
 func (f *fakeTerm) Whoami(context.Context) (rex.Server, error) {
@@ -220,6 +223,12 @@ func (f *fakeTerm) Title(_ context.Context, block string) (string, error) {
 }
 
 func (f *fakeTerm) ListSessions(context.Context) ([]string, error) {
+	if f.listingSessions != nil {
+		f.listingSessions()
+	}
+	if f.sessionsErr != nil {
+		return nil, f.sessionsErr
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := []string{"session:s"}
@@ -834,6 +843,9 @@ func (f *fakeTerm) NewWindow(_ context.Context, session, tab, label, dir string,
 func (f *fakeTerm) NewSession(_ context.Context, label string, panes []rex.Pane) (string, []string, []string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.creating != nil {
+		f.creating()
+	}
 	if f.newSessionErr != nil {
 		return "", nil, nil, f.newSessionErr
 	}

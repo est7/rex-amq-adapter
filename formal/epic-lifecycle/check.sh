@@ -9,6 +9,7 @@ default_cfgs=(
 	"$script_dir/EpicLifecycleMultiOpen.cfg"
 	"$script_dir/EpicLifecycleHandBackSeq3.cfg"
 	"$script_dir/EpicLifecycleChart.cfg"
+	"$script_dir/EpicLifecycleSlots.cfg"
 )
 
 if [ "$#" -gt 0 ]; then

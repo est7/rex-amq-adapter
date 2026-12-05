@@ -348,19 +348,38 @@ your directives. The result's
 `lead` names the lead's `role`, block, status, and handle; its `narrator` key
 is always empty, kept for callers that read it. A delivery Epic whose `--cwd`
 is in a git repository starts its lead in a worktree of its own: `epic open`
-runs `git-slot assign epic/<name>-<16 hex> --from <HEAD's commit>` and the
-lead's pane, trust, and brief name that slot (the same subdirectory of it
-as `--cwd` is of the repository, refused when that resolves outside the
-slot), while the Epic's recorded `dir` stays what `--cwd` names. With
-`--op-id` the branch and commit are recorded before git-slot is asked, so
-a retry asks for the same ones, and the slot git-slot made for it is the
-only existing branch an open takes (`worktree_branch_exists` otherwise). The result names it as `worktree` (`dir`, `branch`). A design Epic,
+runs `git-slot assign epic/<name>-<16 hex> --new-branch --from <HEAD's
+commit>`, and the lead's pane, trust, and brief name that slot (the same
+subdirectory of it as `--cwd` is of the repository, refused when that
+resolves outside the slot), while the Epic's recorded `dir` stays what
+`--cwd` names. The result names it as `worktree` (`dir`, `branch`). The slot
+is owned by one record of the adapter's, which holds the lease git-slot
+returned from the assign until the slot is released, and only that lease
+releases it (`git-slot park <slot> --lease <lease>`), so a slot someone else
+took since is never parked. The record is written before git-slot is asked:
+an open killed while git-slot assigns leaves it `dispatched`, and a retry
+with the same `--op-id` marks it `uncertain` and never asks for a second
+slot; a retry after the lease was recorded resumes the slot while git-slot
+still holds that lease. An open that fails before Rex created its session
+(an untrusted slot, a `--cwd` the slot has no counterpart of, a refused
+`session.create`, a hook that failed after the slot was attached) releases
+its slot; when Rex may have created the
+session, the slot stays with it. A slot git-slot kept (`dirty`,
+`unpushed_commits`) or whose release is unknown stays listed. A design Epic,
 a directory outside git, or `git-slot` not on `PATH` starts the lead in
-`--cwd`, and `no_worktree` says which; any other `git-slot` failure (a hook
-awaiting approval, a full pool) refuses the open before a session exists,
-naming git-slot's code (`worktree_<code>`); an open the folder-trust gate
-refuses in `--cwd` asks git-slot for nothing. The slot is not parked when
-the Epic closes. It links
+`--cwd`, and `no_worktree` says which; a `git-slot` whose `version --json`
+lacks any of `lease_fence`, `exclusive_assign`, `committed_phase`,
+`exact_delivery`, `local_release` refuses the open with
+`worktree_git_slot_outdated` before anything is allocated, as `--dry-run`
+does; any other `git-slot` failure (a hook awaiting approval, a full pool,
+`branch_exists`) refuses the open before a session exists, naming
+git-slot's code (`worktree_<code>`); an open the folder-trust gate refuses
+in `--cwd` asks git-slot for nothing, and a Git lookup that cannot finish
+(cancelled, timed out) is an error, never "not a git repository". The slot
+is not parked when the Epic closes. `epic list` (with no Hub configured too,
+then the caller's own, or all of them for you) lists every Epic worktree not yet released, under
+`slots`: its state (`held`, `kept`, `dispatched`, `uncertain`), slot, path,
+branch, Epic, reason, and the `next_action` that settles it. It links
 the Epic to the personal agent's Hub (or its session, with no Hub), or for
 another Operator to `--hub DIR`, else the default Hub, and waits for the lead
 (`--timeout`, 90 s by default). The grant records who relayed your words:

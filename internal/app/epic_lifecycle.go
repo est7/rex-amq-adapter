@@ -230,21 +230,27 @@ func (e Env) reconcileOpen(ctx context.Context, o opener, op store.EpicOpRecord,
 	return res, errors.Join(errs...)
 }
 
-// dropUnstartedOp removes the intent of op, an open whose session.create
-// failed, when Rex lists no session it did not list before: nothing was
-// created, so no retry needs the intent, and no other open's session is
-// taken for its (adoptCreated). With any doubt the intent stays for the retry
-// to settle. The caller holds LockEpicLifecycle.
-func (e Env) dropUnstartedOp(ctx context.Context, op store.EpicOpRecord) {
-	after, err := e.Rex.ListSessions(ctx)
+// noNewSession reports whether Rex lists no session it did not list
+// before (prior): proof that a failed session.create started nothing. Any
+// doubt, a failed listing included, is false.
+func (e Env) noNewSession(ctx context.Context, prior []string) bool {
+	after, err := e.Rex.ListSessions(context.WithoutCancel(ctx))
 	if err != nil {
-		return
+		return false
 	}
 	for _, id := range after {
-		if !slices.Contains(op.PriorSessions, id) {
-			return
+		if !slices.Contains(prior, id) {
+			return false
 		}
 	}
+	return true
+}
+
+// dropUnstartedOp removes the intent of op, an open whose session.create
+// started nothing (noNewSession): no retry needs the intent, and no other
+// open's session is taken for its (adoptCreated). The caller holds
+// LockEpicLifecycle.
+func (e Env) dropUnstartedOp(op store.EpicOpRecord) {
 	// Best effort: an intent left behind only makes a retry more careful.
 	_ = e.Store.DeleteEpicOp(store.EpicOpOpen, op.OpID)
 }
@@ -489,49 +495,19 @@ func (e Env) openOpIDForSession(session string) (string, error) {
 // ones and no evidence for any, it is refused and nothing is created (the
 // lead may not have started yet). The caller holds LockEpicLifecycle.
 func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed store.EpicLifecycle, name string) (found bool, err error) {
-	ops, err := e.Store.EpicOps(store.EpicOpOpen)
-	if err != nil {
+	session, bind, err := e.createdSession(ctx, *op, name)
+	if err != nil || session == "" {
 		return false, err
 	}
-	others := slices.DeleteFunc(ops, func(o store.EpicOpRecord) bool { return o.OpID == op.OpID })
-	fresh, err := e.liveOpenCandidates(ctx, e.Rex, *op, others, name)
-	if err != nil {
-		return false, err
-	}
-	session, recorded, err := e.recordedSessionForOpenOp(op.OpID)
-	if err != nil {
-		return false, err
-	}
-	switch {
-	case recorded && !slices.Contains(fresh, session):
+	if bind {
 		if err := e.bindCreatingOpen(ctx, e.Rex, op, session); err != nil {
 			return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 		}
 		return true, nil
-	case recorded:
-	case len(fresh) == 0:
-		// Its lead's launch receipt says this op started a session: never
-		// start another, whatever became of that one's label.
-		if in, ok, err := e.launchReceipt(*op); err != nil || ok {
-			if err != nil {
-				return false, err
-			}
-			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: its lead %s was launched in %s, which Rex no longer lists as a new session labelled %q; nothing was started: close that session or open under a new op id", op.OpID, op.LeadHandle, in.SessionID, name)
-		}
-		return false, nil
-	default:
-		owned, err := e.launchedBy(*op, fresh)
-		if err != nil {
-			return false, err
-		}
-		if len(owned) != 1 {
-			return false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: Rex has %d new session(s) labelled %q (%s), and nothing recorded ties one to this op (no policy stamped with it, and its lead %s was not launched in one); nothing was started: retry once its lead has started, or close the ones that are not its Epic", op.OpID, len(fresh), name, strings.Join(fresh, ", "), op.LeadHandle)
-		}
-		session = owned[0]
 	}
 	blocks, err := e.Rex.ListBlocks(ctx, session)
 	if err != nil {
-		return false, fmt.Errorf("list the blocks of %s, the session --op-id %q created: %w", fresh[0], op.OpID, err)
+		return false, fmt.Errorf("list the blocks of %s, the session --op-id %q created: %w", session, op.OpID, err)
 	}
 	lead := epicLead(seed.Crew)
 	leads := leadBlocks(blocks, lead)
@@ -544,6 +520,51 @@ func (e Env) adoptCreated(ctx context.Context, op *store.EpicOpRecord, seed stor
 		return false, fmt.Errorf("record %s, the session --op-id %q created: %w", session, op.OpID, err)
 	}
 	return true, nil
+}
+
+// createdSession is adoptCreated's decision, writing nothing: the session
+// the creating op's first run created ("" when Rex shows none it could
+// have), or op_id_unproven when that cannot be told. bind says its own
+// policy or lifecycle names a session Rex no longer lists as a new one of
+// its label, which is bound as it is; otherwise the session is adopted.
+func (e Env) createdSession(ctx context.Context, op store.EpicOpRecord, name string) (session string, bind bool, err error) {
+	ops, err := e.Store.EpicOps(store.EpicOpOpen)
+	if err != nil {
+		return "", false, err
+	}
+	others := slices.DeleteFunc(ops, func(o store.EpicOpRecord) bool { return o.OpID == op.OpID })
+	fresh, err := e.liveOpenCandidates(ctx, e.Rex, op, others, name)
+	if err != nil {
+		return "", false, err
+	}
+	session, recorded, err := e.recordedSessionForOpenOp(op.OpID)
+	if err != nil {
+		return "", false, err
+	}
+	switch {
+	case recorded && !slices.Contains(fresh, session):
+		return session, true, nil
+	case recorded:
+		return session, false, nil
+	case len(fresh) == 0:
+		// Its lead's launch receipt says this op started a session: never
+		// start another, whatever became of that one's label.
+		if in, ok, err := e.launchReceipt(op); err != nil || ok {
+			if err != nil {
+				return "", false, err
+			}
+			return "", false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: its lead %s was launched in %s, which Rex no longer lists as a new session labelled %q; nothing was started: close that session or open under a new op id", op.OpID, op.LeadHandle, in.SessionID, name)
+		}
+		return "", false, nil
+	}
+	owned, err := e.launchedBy(op, fresh)
+	if err != nil {
+		return "", false, err
+	}
+	if len(owned) != 1 {
+		return "", false, refusal(fault.Conflict, "op_id_unproven", "--op-id %q: Rex has %d new session(s) labelled %q (%s), and nothing recorded ties one to this op (no policy stamped with it, and its lead %s was not launched in one); nothing was started: retry once its lead has started, or close the ones that are not its Epic", op.OpID, len(fresh), name, strings.Join(fresh, ", "), op.LeadHandle)
+	}
+	return owned[0], false, nil
 }
 
 // launchedBy is the sessions of candidates op's own lead was launched in:
