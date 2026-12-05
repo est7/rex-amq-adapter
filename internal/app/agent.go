@@ -30,6 +30,12 @@ func newAgent(id store.Identity, l *store.Lease) agent {
 	return a
 }
 
+// sessionKey is the Rex session the agent was last recorded in, with its
+// server: session ids are only unique on one server.
+func (a agent) sessionKey() core.SessionKey {
+	return core.SessionKey{Server: a.Server, SessionID: a.SessionID}
+}
+
 // Live reports whether the agent runs: its handle holds a lease.
 func (a agent) Live() bool { return a.lease != nil }
 

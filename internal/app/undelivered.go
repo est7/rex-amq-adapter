@@ -8,6 +8,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
 // checkSentFor is how long a batch of sent mail waits for its recipients to be
@@ -178,7 +179,7 @@ func (e Env) undeliveredNotice(rec agent, sent []string) (string, error) {
 	}
 	notices := make([]string, 0, len(missed))
 	for _, r := range missed {
-		notices = append(notices, core.UndeliveredNotice(r.Handle, occupant(recs, r.BlockID), sessionMates(recs, rec)))
+		notices = append(notices, core.UndeliveredNotice(r.Handle, occupant(recs, r.Place), sessionMates(recs, rec)))
 	}
 	return joinNotices(notices...), nil
 }
@@ -206,10 +207,10 @@ func (e Env) departedRecipients(rec agent, sent []string, recs []agent) []agent 
 	return missed
 }
 
-// occupant is the live agent in block, if any.
-func occupant(recs []agent, block string) *core.Peer {
+// occupant is the live agent in the block of at, on its server, if any.
+func occupant(recs []agent, at store.Place) *core.Peer {
 	for _, r := range recs {
-		if r.Live() && r.BlockID == block {
+		if r.Live() && r.Server == at.Server && r.BlockID == at.BlockID {
 			p := peerOf(r)
 			return &p
 		}

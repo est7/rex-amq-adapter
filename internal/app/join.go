@@ -80,11 +80,11 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 // session that already works as name is joined as it stands; one that works
 // as another crew is claimed only while no other live agent outside the
 // crew members (RoleCaps) is in it.
-func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent, preview bool) error {
-	if session == "" {
+func (e Env) sessionCrewClaim(h core.Handle, session core.SessionKey, name string, recs []agent, preview bool) error {
+	if session.SessionID == "" {
 		return errors.New("cannot determine this Rex session")
 	}
-	cur, ok, err := e.Store.SessionCrew(session)
+	cur, ok, err := e.Store.SessionCrew(session.SessionID)
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent,
 	if ok {
 		var others []string
 		for _, r := range recs {
-			if r.Live() && r.Handle != h && r.SessionID == session && core.RoleCaps(r.Role).Crew() {
+			if r.Live() && r.Handle != h && r.sessionKey() == session && core.RoleCaps(r.Role).Crew() {
 				others = append(others, string(r.Handle))
 			}
 		}
@@ -105,7 +105,7 @@ func (e Env) sessionCrewClaim(h core.Handle, session, name string, recs []agent,
 	if preview {
 		return nil
 	}
-	return e.Store.PutSessionCrew(session, store.SessionCrew{Crew: name, ClaimedBy: h, ClaimedAt: e.Now().UTC()})
+	return e.Store.PutSessionCrew(session.SessionID, store.SessionCrew{Crew: name, ClaimedBy: h, ClaimedAt: e.Now().UTC()})
 }
 
 // sessionCrew is the crew session works as, for an agent of role: none for an
@@ -146,7 +146,7 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 	if err != nil {
 		return agent{}, err
 	}
-	f, p, err := e.sessionFacts(rec.SessionID, recs, rec.Handle)
+	f, p, err := e.sessionFacts(rec.sessionKey(), recs, rec.Handle)
 	if err != nil {
 		return agent{}, err
 	}
@@ -159,7 +159,7 @@ func (e Env) takeRole(ctx context.Context, loc Location, h core.Handle, session,
 		return agent{}, admissionRefused(withSelf(f, rec.Role), rec.Handle, rec.Role, role, reason)
 	}
 	if crewName != "" {
-		if err := e.sessionCrewClaim(rec.Handle, session, crewName, recs, preview); err != nil {
+		if err := e.sessionCrewClaim(rec.Handle, core.SessionKey{Server: rec.Server, SessionID: session}, crewName, recs, preview); err != nil {
 			return agent{}, err
 		}
 	}

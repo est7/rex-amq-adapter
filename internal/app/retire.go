@@ -243,7 +243,7 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 	if err != nil {
 		return agent{}, err
 	}
-	if !ok || target.Server != caller.Server || !placed(caller) || !together(target, caller) {
+	if !ok || !placed(caller) || !together(target, caller) {
 		return agent{}, refusal(fault.NotFound, "not_in_session", "no agent %s in your Rex session (`rex-amq-adapter agent list --all` lists them)", h).With("kind", "agent")
 	}
 	if !core.RoleCaps(target.Role).Retirable {

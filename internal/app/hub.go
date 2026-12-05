@@ -49,23 +49,25 @@ func (e Env) defaultHubDir() (string, error) {
 }
 
 // sessionFacts is what admission reads of session (core.SessionFacts),
-// leaving out the agent self, with the session's policy. The caller holds
+// leaving out the agent self, with the session's policy. An agent counts
+// only when it is in session on session's own server; the policy and crew
+// are kept by session id, which Rex mints unique. The caller holds
 // LockLifecycle so the facts stand until it acts on them.
-func (e Env) sessionFacts(session string, recs []agent, self core.Handle) (core.SessionFacts, store.SessionPolicy, error) {
+func (e Env) sessionFacts(session core.SessionKey, recs []agent, self core.Handle) (core.SessionFacts, store.SessionPolicy, error) {
 	var f core.SessionFacts
-	if session == "" {
+	if session.SessionID == "" {
 		return f, store.SessionPolicy{}, nil
 	}
-	p, _, err := e.Store.SessionPolicy(session)
+	p, _, err := e.Store.SessionPolicy(session.SessionID)
 	if err != nil {
 		return f, p, err
 	}
 	f.Policy = p.Host()
-	if _, f.Crew, err = e.Store.SessionCrew(session); err != nil {
+	if _, f.Crew, err = e.Store.SessionCrew(session.SessionID); err != nil {
 		return f, p, err
 	}
 	for _, r := range recs {
-		if !r.Live() || r.Handle == self || r.SessionID != session {
+		if !r.Live() || r.Handle == self || r.sessionKey() != session {
 			continue
 		}
 		f.Count(r.Role)
