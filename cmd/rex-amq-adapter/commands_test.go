@@ -313,7 +313,9 @@ func TestEpicRejectsBadUsage(t *testing.T) {
 		{[]string{"epic", "open", "x", "-c", dir, "--asked", "go"}, 2, "usage"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", strings.Repeat("x", 257)}, 2, "invalid_input"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", "a‮b"}, 2, "invalid_input"},
-		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", "me:board:epic-7#open", "--dry-run"}, 0, ""},
+		// A valid op id passes; the dry run then checks what the open would,
+		// here refusing the folder no harness trusts.
+		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--op-id", "me:board:epic-7#open", "--dry-run"}, 3, "permission_denied"},
 		{[]string{"epic", "open", "x", "--cwd", dir, "--asked", "go", "--hub", filepath.Join(dir, "missing"), "--dry-run"}, 2, "invalid_input"},
 		{[]string{"epic", "close"}, 2, "usage"},
 		{[]string{"epic", "close", "--asked", "x"}, 2, "usage"},
@@ -574,7 +576,7 @@ func TestEpicListAndShowOutsideRex(t *testing.T) {
 	stubTools(t)
 	s := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
 	check(t, []want{
-		{[]string{"epic", "list"}, 2, "usage"},
+		{[]string{"epic", "list"}, 0, ""},
 		{[]string{"epic", "list", "--personal", "pi-01"}, 3, "permission_denied"},
 		{[]string{"epic", "list", "--hub", t.TempDir()}, 0, ""},
 		{[]string{"epic", "show"}, 2, "usage"},

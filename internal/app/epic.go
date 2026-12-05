@@ -363,8 +363,12 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	// trust gate, Rex lists the sessions it has (before any is created, so
 	// a failed open can tell whether it started one), and the worktree's
 	// Git lookups and git-slot's capabilities hold. A refused open takes
-	// no slot.
-	if err := e.trustGate().Preflight(ctx, dir, kind); err != nil {
+	// no slot. A dry run's trust check grants nothing a root would.
+	preflight := func() error { return e.trustGate().Preflight(ctx, dir, kind) }
+	if r.DryRun {
+		preflight = func() error { return e.trustGate().PreviewPreflight(dir, kind) }
+	}
+	if err := preflight(); err != nil {
 		if trust.Refusal(err) {
 			return EpicResult{OpID: r.OpID}, fmt.Errorf("%w: %v", ErrRefused, err)
 		}

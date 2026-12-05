@@ -14,6 +14,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/install"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -190,8 +191,13 @@ func TestDryRunWritesNothing(t *testing.T) {
 	})
 	t.Run("epic open", func(t *testing.T) {
 		e, term, loc := closeWorld(t)
+		// The dry run checks the lead's folder trust, as the open does.
+		e.TranscriptHome = t.TempDir()
+		dir := physical(t, t.TempDir())
+		if _, err := install.TrustClaudeProject(ctx, filepath.Join(e.TranscriptHome, ".claude.json"), dir); err != nil {
+			t.Fatal(err)
+		}
 		before := settledState(t, e)
-		dir := t.TempDir()
 		res, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "preview", Dir: dir, Asked: "open it", OpID: "op-preview", DryRun: true})
 		if err != nil || !res.DryRun || res.Plan == nil || res.SessionID != "" || res.Lead.Role != implementerRole {
 			t.Fatalf("preview: %+v %v", res, err)

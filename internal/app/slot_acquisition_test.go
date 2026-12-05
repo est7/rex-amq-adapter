@@ -244,6 +244,30 @@ func TestADryRunRefusesWhatTheOpenWould(t *testing.T) {
 	}
 }
 
+// A dry run checks the folder trust the open would, but grants nothing: a
+// project only a declared root covers passes, with no trust written.
+func TestADryRunUnderATrustRootGrantsNothing(t *testing.T) {
+	e, term, loc, goal, stub := worktreeWorld(t)
+	dir := physical(t, filepath.Dir(goal))
+	claude := filepath.Join(e.TranscriptHome, ".claude.json")
+	if err := os.Remove(claude); err != nil {
+		t.Fatal(err)
+	}
+	trustAgy(t, e)
+	if _, err := e.trustGate().AddRoots(context.Background(), filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	before := stateFiles(t, e)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: true}, time.Second)
+	if err != nil || res.Plan == nil || res.Plan.NoWorktree != "" {
+		t.Fatalf("the dry run: %+v %v", res, err)
+	}
+	sameState(t, "epic open --dry-run", before, stateFiles(t, e))
+	if _, err := os.Stat(claude); !errors.Is(err, os.ErrNotExist) || len(term.sessions_) != 0 || len(stub.verbs("assign")) != 0 {
+		t.Fatalf("the dry run wrote %s (%v), or started %d sessions, or asked git-slot %q", claude, err, len(term.sessions_), stub.calls())
+	}
+}
+
 // A keyed retry whose only proof was a slot claim written before this
 // change (epic-ops/slot-<sha256(op)>.json) is not read: it asks git-slot
 // for the op's own branch with --new-branch, which already exists, and is

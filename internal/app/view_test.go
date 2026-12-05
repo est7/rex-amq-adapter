@@ -381,7 +381,7 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 		{"an unattended shell", map[string]string{"ME_UNATTENDED": "1"}, nil, scoped[3:], ErrRefused},
 		{"env -i under an implementer", nil, []proc{{PID: 9001}, {PID: 702}, {PID: 1}}, scoped[3:], ErrRefused},
 		{"env -i under a roleless agent", nil, []proc{{PID: 707}}, scoped[3:], ErrRefused},
-		{"a shell naming nobody", nil, nil, scoped[:3], ErrUsage},
+		{"a shell naming a session with no Hub", nil, nil, scoped[1:3], ErrUsage},
 		{"a shell naming an unknown agent", nil, nil, []CockpitViewRequest{{Personal: "pi-99"}}, ErrRefused},
 	} {
 		e := e
@@ -411,8 +411,10 @@ func TestCockpitViewRefusesEveryoneButThePersonalScope(t *testing.T) {
 	// live: being outside every agent is no grant by itself.
 	gone := recordOf(t, e, "pi-06")
 	put(t, e, departed(seedOf(gone), time.Now()))
-	if _, err := e.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{}); !errors.Is(err, ErrUsage) {
-		t.Errorf("a bare shell with one personal agent live: %v", err)
+	// With no Hub configured it reads no Hub's Epics, only its own
+	// unlinked Epic worktrees (none here).
+	if b, err := e.ReadCockpitView(ctx, cockpitEnv(nil), CockpitViewRequest{}); err != nil || !strings.Contains(string(b), `"epics": []`) || strings.Contains(string(b), `"slots"`) {
+		t.Errorf("a bare shell with one personal agent live: %s %v; want no Epic", b, err)
 	}
 	put(t, e, seedOf(gone))
 	// Gate 3 against the real process table: this test process is an
