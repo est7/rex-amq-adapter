@@ -171,3 +171,79 @@ func TestACloseFindsTheSlotByItsLeadsLaunch(t *testing.T) {
 		t.Fatalf("the close: %v %v; attached %+v", slot, err, stub.attached())
 	}
 }
+
+// A close's late park answer never undoes a release another close of the
+// Epic recorded since: the first close's park is answered (dirty) only after
+// the second one released the slot, and the slot stays released, unlisted.
+func TestALateParkAnswerNeverUndoesARelease(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	stub.set(func(s *stubState) { s.Park = "hold:dirty" })
+	type answer struct {
+		res CloseResult
+		err error
+	}
+	first := make(chan answer, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Asked: "close it"})
+		first <- answer{res, err}
+	}()
+	for deadline := time.Now().Add(20 * time.Second); len(parksOf(stub)) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first close never parked")
+		}
+	}
+	stub.set(func(s *stubState) { s.Park = "" })
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 {
+		t.Fatalf("the second close: %v %v", slot, err)
+	}
+	if err := os.WriteFile(filepath.Join(stub.dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := <-first
+	if a.err != nil || a.res.Slot == nil || a.res.Slot.State != "released" {
+		t.Fatalf("the first close: %+v %v", a.res.Slot, a.err)
+	}
+	if listed := listedSlots(t, e); len(listed) != 0 {
+		t.Fatalf("listed %+v", listed)
+	}
+}
+
+// An open that died after Rex created its session and its policy was
+// stamped with the open's op id, before the slot's record or the lead's
+// adoption named the session: the close finds the slot by that op id.
+func TestACloseFindsTheSlotByItsOpenOpID(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	records, _ := filepath.Glob(filepath.Join(e.Paths.Extensions(), "epic-slots", "*.json"))
+	if len(records) != 1 {
+		t.Fatalf("the slot's records: %q", records)
+	}
+	b, err := os.ReadFile(records[0])
+	var rec map[string]any
+	if err != nil || json.Unmarshal(b, &rec) != nil || rec["op_id"] != "op-open" {
+		t.Fatalf("the slot's record: %s %v", b, err)
+	}
+	delete(rec, "session_id")
+	b, _ = json.Marshal(rec)
+	if err := os.WriteFile(records[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 {
+		t.Fatalf("the close: %v %v; attached %+v", slot, err, stub.attached())
+	}
+}
+
+// A slot's next action to close its Epic names the confirmation `epic
+// close` asks for.
+func TestASlotsCloseActionAsksForTheUsersWords(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	listed := listedSlots(t, e)
+	if len(listed) != 1 || !strings.Contains(listed[0]["next_action"].(string), "epic close "+session+" --asked ") {
+		t.Fatalf("listed %+v", listed)
+	}
+	stub.set(func(s *stubState) { s.Park = "refuse:dirty" })
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || !strings.Contains(slot["next_action"].(string), "epic close "+session+" --asked ") {
+		t.Fatalf("the close: %v %v", slot, err)
+	}
+}

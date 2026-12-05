@@ -1555,7 +1555,13 @@ SlotRetryUncertain ==
 \* (CloseEpicFor, after closeEpic released its locks; again on any later
 \* close of the closed Epic) releases the slot under its lease (closeSlot).
 \* The code records the session on the acquisition after Rex answers, or
-\* finds it by the lead's launch; the model records it at OpenRexCreate.
+\* finds it by the lead's launch or the open op id its policy names; the
+\* model records it at OpenRexCreate. The park and the record of its answer
+\* are one step here; the code parks with no lock held and records the
+\* answer under epic-lifecycle.lock only while the record still holds the
+\* lease and is open (settleRelease), so a concurrent close's late answer
+\* never undoes a release: TestALateParkAnswerNeverUndoesARelease, not this
+\* model, covers that interleaving.
 CloseReleaseSlot ==
     /\ ModelSlots
     /\ acqSess # NONE

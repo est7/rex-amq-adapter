@@ -55,7 +55,8 @@ type stubState struct {
 	Assign string `json:"assign"`
 	// Park: "" releases; "refuse:<code>" refuses, changing nothing;
 	// "partial:<code>" releases, then fails (exit 7); "die" exits with no
-	// envelope, changing nothing.
+	// envelope, changing nothing; "hold:<code>" refuses like "refuse:", once
+	// the file "go" exists in the stub's directory (a late answer).
 	Park string `json:"park"`
 	// Version: "" answers; "die" exits with no envelope.
 	Version string `json:"version"`
@@ -204,6 +205,14 @@ func runGitSlotStub(dir string, args []string) int {
 		mode := st.Park
 		if mode == "die" {
 			return 1
+		}
+		if code, ok := strings.CutPrefix(mode, "hold:"); ok {
+			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
+					break
+				}
+			}
+			mode = "refuse:" + code
 		}
 		if code, ok := strings.CutPrefix(mode, "refuse:"); ok {
 			return out(5, stubEnvelope(false, 5, false, nil, code, args[1]+" refused: "+code, map[string]any{"branch": s.Branch}))
