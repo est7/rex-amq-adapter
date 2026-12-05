@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/rex"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -131,6 +132,32 @@ func TestAwaitNeverReportsAnotherServersAgent(t *testing.T) {
 	s, err := e.AwaitStartup(ctx, "block:a", "")
 	if err != nil || s.Handle == "pi-77" {
 		t.Fatalf("awaiting block:a of %s: %+v %v; pi-77 runs on %s", fakeServer, s, err, otherServer)
+	}
+}
+
+// noEndpoint is a Terminal whose server answers Whoami without an endpoint.
+type noEndpoint struct{ Terminal }
+
+func (noEndpoint) Whoami(context.Context) (rex.Server, error) {
+	return rex.Server{InstanceID: "known-instance"}, nil
+}
+
+// A bound server that names no endpoint cannot tell its block from another
+// server's: agent await refuses rather than read any server's record.
+func TestAwaitOnAServerOfNoEndpointNeverReportsAnotherServersAgent(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle"})
+	if err := unplant(e.Store, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := putSeed(e.Store, seed{Handle: "pi-77", Kind: core.Pi, Server: otherServer, BlockID: "block:a",
+		SessionID: "session:q", AgentPID: os.Getpid(), AdoptedAt: e.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.Rex = noEndpoint{e.Rex}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if s, err := e.AwaitStartup(ctx, "block:a", ""); s.Handle == "pi-77" {
+		t.Fatalf("awaiting block:a of a server with no endpoint: %+v %v; pi-77 runs on %s", s, err, otherServer)
 	}
 }
 

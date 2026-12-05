@@ -27,6 +27,9 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		}
 		return core.Startup{}, err
 	}
+	if srv.Endpoint == "" {
+		return core.Startup{}, errors.New("the Rex server reports no endpoint, so the block's agent cannot be told from another server's")
+	}
 	at := Location{Server: srv.Endpoint, Block: block}
 	for {
 		o, err := e.observeStartup(ctx, at, kind)
