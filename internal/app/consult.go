@@ -126,6 +126,11 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if err != nil {
 		return ConsultResult{}, err
 	}
+	// A harness with no interactive start opens nothing (MAINT-1): checked
+	// before the receipt, as summon and epic open check theirs.
+	if len(consultStart(kind, "")) == 0 {
+		return ConsultResult{}, fmt.Errorf("%w: unsupported harness %q; no consult was opened", ErrUsage, kind)
+	}
 	res := ConsultResult{SessionID: host.session, Harness: kind, Cwd: cwd, OpID: r.OpID, PassedOver: passed}
 	if host.opener != nil {
 		res.OwnerHandle = host.opener.Handle

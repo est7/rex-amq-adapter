@@ -334,6 +334,11 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 			return EpicResult{}, fmt.Errorf("%w: %v", ErrUsage, err)
 		}
 	}
+	// A harness with no start command opens nothing (MAINT-1): checked before
+	// any effect, as summon and consult open check theirs.
+	if len(startCommand(kind, "")) == 0 {
+		return EpicResult{}, fmt.Errorf("%w: unsupported harness %q; no Epic was opened", ErrUsage, kind)
+	}
 	leadLaunch := leadRoute.Launch(kind)
 	grant, err := readEpicGrant(r)
 	if err != nil {
