@@ -23,6 +23,21 @@ option_regex = '^(❯ ?)?\d+\. '
 first_option_regex = '^(❯ ?)?1\. '
 footer = "Esc to cancel"
 
+# The permission dialog of an unattended session counts down and then blocks
+# the request itself, so nobody needs to answer it. The whole warning, clock
+# included, must open the bottom dialog's lead paragraph: a fragment is prose
+# an agent may write, quote, or run. It hides an empty box drawn under it.
+# It comes first: anchored on the bottom dialog's footer, it outranks a trust
+# phrase anywhere on screen, which may be transcript text above it.
+[[dialogs]]
+id = "claude.permission_countdown"
+kind = "permission_countdown"
+self_denying = true
+suppress_empty_box = true
+region = "footer_dialog"
+footer_dialog = { footer_reach = 20, options_reach = 12, lead_prefix = "⚠", lead_reach = 10 }
+match = { regex = '^⚠\x{FE0F}? ?Claude Code will automatically block this request in \d+:\d{2}, to avoid holding up an unattended session Do you want [^⚠│]*\?$' }
+
 # Trust screens save their answer for every later session in the folder, and
 # Enter picks the preselected "trust". A phrase over an empty box is only
 # transcript text (an agent quoting the dialog).
@@ -58,19 +73,6 @@ match = { any = [
   { contains = "New MCP server found" },
   { contains = "new MCP servers found in this project" },
 ] }
-
-# The permission dialog of an unattended session counts down and then blocks
-# the request itself, so nobody needs to answer it. The whole warning, clock
-# included, must open the bottom dialog's lead paragraph: a fragment is prose
-# an agent may write, quote, or run. It hides an empty box drawn under it.
-[[dialogs]]
-id = "claude.permission_countdown"
-kind = "permission_countdown"
-self_denying = true
-suppress_empty_box = true
-region = "footer_dialog"
-footer_dialog = { footer_reach = 20, options_reach = 12, lead_prefix = "⚠", lead_reach = 10 }
-match = { regex = '^⚠\x{FE0F}? ?Claude Code will automatically block this request in \d+:\d{2}, to avoid holding up an unattended session Do you want [^⚠│]*\?$' }
 
 [[states]]
 name = "box_empty"

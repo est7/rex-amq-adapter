@@ -106,6 +106,8 @@ func TestClaudeSelfDenyingCountdown(t *testing.T) {
 		// Quoted in the transcript, above an idle input box.
 		"quoted above the box": {dialog(one) + fixture(t, "claude-empty"), false},
 		"empty":                {"", false},
+		// A trust phrase quoted in the transcript above it.
+		"under a quoted trust phrase": {"Earlier transcript quoted: Do you trust the files in this folder?\n" + dialog(one), true},
 		// Narrow, with three options wrapped as Claude Code draws them.
 		"three options wrapped": {"╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n⚠ Claude Code will\nautomatically block this\nrequest in 0:45, to avoid\nholding up an unattended\nsession\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for\n  rex-amq-adapter commands in\n  /Users/est9/projects/side\n  3. No, and tell Claude what to\n  do differently\nEsc to cancel · Tab to amend\n────\n implementer(claude-07)\n", true},
 		// The question wraps too.
