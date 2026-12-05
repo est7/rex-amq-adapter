@@ -19,9 +19,13 @@ import (
 
 func (p Paths) activity() string { return filepath.Join(p.Home, "activity") }
 
+func (s Store) activityPath(h core.Handle) string {
+	return filepath.Join(s.P.activity(), fileKey(string(h)))
+}
+
 // TouchActivity records that h's user spoke to it now.
 func (s Store) TouchActivity(h core.Handle, at time.Time) error {
-	path := filepath.Join(s.P.activity(), fileKey(string(h)))
+	path := s.activityPath(h)
 	if err := os.Chtimes(path, at, at); err == nil {
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -38,7 +42,7 @@ func (s Store) TouchActivity(h core.Handle, at time.Time) error {
 
 // ActivityAt is when h's user last spoke to it; ok is false when never.
 func (s Store) ActivityAt(h core.Handle) (time.Time, bool, error) {
-	st, err := os.Stat(filepath.Join(s.P.activity(), fileKey(string(h))))
+	st, err := os.Stat(s.activityPath(h))
 	if errors.Is(err, fs.ErrNotExist) {
 		return time.Time{}, false, nil
 	}

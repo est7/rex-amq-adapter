@@ -8,6 +8,9 @@ export const state = (v) => {
   if (v.supersededLabelStart) return "Bug: superseded reconcile started label write";
   if (v.supersededFinish) return "Bug: superseded reconcile finished adoption";
   if (v.staleFinish) return "Bug: finished after move";
+  for (const h of ["h1", "h2"]) {
+    if (!v.identities[h].exists && v.occupant[h]) return "Bug: forgotten handle kept occupant state";
+  }
 
   const a1 = v.adopter.a1.pc;
   const a2 = v.adopter.a2.pc;
@@ -34,7 +37,8 @@ export const group = (v) => {
     v.reapedLiveGhost ||
     v.supersededLabelStart ||
     v.supersededFinish ||
-    v.staleFinish
+    v.staleFinish ||
+    ["h1", "h2"].some((h) => !v.identities[h].exists && v.occupant[h])
   ) {
     return "violation";
   }
@@ -80,8 +84,12 @@ export const step = (action, from, to) => {
       return "SessionEnd snapshots binding";
     case "CommitDepart":
       return "releaseBound checks epoch and binding";
+    case "OccupantWrites":
+      return "running occupant leaves notes and activity";
+    case "ForgetOccupantState":
+      return "forget removes the occupant's files first";
     case "ForgetDepartedIdentity":
-      return "collection forgets departed identity";
+      return "forget removes the identity last";
     case "Done":
       return null;
     default:

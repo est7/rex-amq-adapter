@@ -476,10 +476,13 @@ func (s Store) Moved(h core.Handle, session, window string, at time.Time) error 
 	return writeJSONIndent(s.leasePath(h), l)
 }
 
-// ForgetIdentity forgets handle h: its identity and its delivery history
-// (the announcement ledger, the inject log, the title and task notes), so a
-// later agent given h starts clean. A running handle is refused. Its mailbox
-// is amq's and stays.
+// ForgetIdentity forgets handle h: everything its occupant left (the
+// announcement ledger, the inject log, the title and task notes, its turn,
+// its queued window notes, its activity recency), then its identity, so a
+// later agent given h starts clean. The identity goes last and only when
+// everything else went: it is what tells a later pass that h is still to be
+// forgotten, so a forget that fails part-way is resumed, never orphaned. A
+// running handle is refused. Its mailbox and quarantine are amq's and stay.
 func (s Store) ForgetIdentity(h core.Handle) error {
 	if _, live, err := s.LeaseOf(h); err != nil || live {
 		if err == nil {
@@ -487,10 +490,17 @@ func (s Store) ForgetIdentity(h core.Handle) error {
 		}
 		return err
 	}
-	for _, p := range []string{s.identityPath(h), s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnPath(h), s.turnLockPath(h)} {
+	var errs []error
+	for _, p := range []string{s.ledgerPath(h), s.sentCursorPath(h), s.injectLog(h), s.titlePath(h), s.titleStatePath(h), s.taskAskedPath(h), s.turnErrorPath(h), s.turnPath(h), s.turnLockPath(h), s.windowPath(h), s.activityPath(h)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			errs = append(errs, err)
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("forget %s (its identity stays, for the next pass): %w", h, err)
+	}
+	if err := os.Remove(s.identityPath(h)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }

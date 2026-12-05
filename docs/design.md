@@ -1721,8 +1721,12 @@ under the lifecycle lock and only if its lease is still the one it observed
 a different foreground process is released like a departure (waker retired,
 the lease archived into `last_placement` with the binding check's code,
 session-mates told it left); an identity whose agent departed more than 7 days
-ago is forgotten (`ForgetIdentity`) with its ledger, sent cursor, inject log,
-titles, and turn-error mark, so the handle can be named afresh. A server that
+ago is forgotten (`ForgetIdentity`) with everything its occupant left: its
+ledger, sent cursor, inject log, titles, task note, turn and turn-error mark,
+queued window notes, and activity recency, so the handle can be named afresh
+and its next agent hears nothing of the last. The identity goes last, and only
+once the rest is gone: a forget that fails part-way keeps it, and the next pass
+resumes. The roster's forget is the same one. A server that
 cannot be reached leaves its leases alone, since absence cannot be proven. The
 departed identity itself is the reservation: while it exists its handle is
 taken for new names, and its sessions get the handle back on resume. Past 7 days a
