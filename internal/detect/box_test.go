@@ -315,6 +315,15 @@ func TestCodexWrappedBox(t *testing.T) {
 	if holds(t, "codex", wrapped, text[:60]) {
 		t.Fatal("only the first row matched: continuation rows were dropped")
 	}
+	// Codex paints typed text and its padding alike: a no-break space typed
+	// at the end is still the user's.
+	nbsp := strings.Replace(wrapped, "act on them. ", "act on them.\u00a0", 1)
+	if nbsp == wrapped {
+		t.Fatal("the capture no longer has a space after the doorbell")
+	}
+	if holds(t, "codex", nbsp, text) {
+		t.Fatal("a no-break space typed after the doorbell read as padding")
+	}
 }
 
 // The doorbell is ours only as the renderer lays it out. Under a renderer

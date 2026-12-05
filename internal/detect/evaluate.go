@@ -142,7 +142,7 @@ func (p *profile) textRows(b drawnBox) []textRow {
 			}
 		}
 		to := len(t)
-		for to > from && unicode.IsSpace(t[to-1]) && p.presentation(row[to-1]) {
+		for to > from && t[to-1] == ' ' && p.presentation(row[to-1]) {
 			to--
 		}
 		out = append(out, textRow{text: string(t[from:to]), start: col + from, end: col + to})
