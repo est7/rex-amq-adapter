@@ -14,15 +14,26 @@
  *   - internal/core/gateway.go    (Stealth)
  *   - internal/core/activity.go   (AssessActivity, fed detect's Verdict and the profile's Tuning)
  *   - internal/app/activity.go    (assessActivity, readTurn, inspectBox)
- *   - internal/detect/evaluate.go (Evaluate: Verdict.Box and OursInBox; softWrapped)
- *
- * The box is modelled as "empty", "ours" or "user_draft", and OursInBox as
- * telling "ours" from "user_draft" exactly. Since OWL-37 goal 02 the Go check
- * is wrap-aware rather than whitespace-blind: one row must be the doorbell
- * verbatim, or several rows what every plausible layout of it draws, so a
- * respaced or re-broken copy is "user_draft", as the model assumes.
+ *   - internal/detect/evaluate.go (Evaluate: Verdict.Box, OursInBox, MayHoldDoorbell)
  *   - internal/app/hook.go        (Hook, announce, recordTurn, recordTurnIdleAt)
  *   - internal/app/title.go       (PaneTitle, healTurnIdle, healTurnIdleCAS)
+ *
+ * Oracle assumption. The box is modelled as "empty", "ours" or "user_draft",
+ * and one exact OursInBox check tells "ours" from "user_draft". Since OWL-37
+ * goal 02 the Go code splits that check in two:
+ *   - where the model fences (confirm's turn-ledger and OSC edges, the
+ *     timeout outcome, keeping Pending), Go reads MayHoldDoorbell, which
+ *     holds for every box whose rows are the doorbell's text with only line
+ *     breaks added: whenever the model's box is "ours", the fence holds;
+ *   - where the model erases (eraseIfOurs before ctrl+u), Go reads
+ *     OursInBox, which holds only when every plausible layout of the
+ *     doorbell draws the rows: never for "user_draft" (short of an
+ *     identical screen), and not for an "ours" wrapped where the profile's
+ *     geometry cannot tell it from an edit. That case is left in the box,
+ *     reported not_submitted, with Pending kept.
+ * So Go's runs are the model's with some erases withheld: the safety
+ * invariants carry over, and cleanup liveness is claimed only for
+ * unambiguous layouts.
  *
  * Indivisible RPC / step boundaries modeled faithfully:
  *   - clearLeftover calls eraseIfOurs (inject.go:233-286):

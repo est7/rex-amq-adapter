@@ -10,17 +10,30 @@ import (
 	"testing"
 )
 
-// observationCalls are the calls that read a pane or judge what it shows:
-// any .ProgramStatus( or .CaptureVT( (a terminal's status and screen), and
-// detect.Evaluate( or detect.PlainText( (the screen decoder).
+// observationCalls are the references that read a pane or judge what it
+// shows, called or taken as a value: any .ProgramStatus or .CaptureVT (a
+// terminal's status and screen), and Evaluate or PlainText of
+// internal/detect under whatever name the file imports it (the screen
+// decoder); a dot import of internal/detect counts as one.
 func observationCalls(fset *token.FileSet, f *ast.File) []token.Position {
+	const detectPath = "github.com/est7/rex-amq-adapter/internal/detect"
 	var hits []token.Position
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
+	names := map[string]bool{}
+	for _, imp := range f.Imports {
+		if strings.Trim(imp.Path.Value, `"`) != detectPath {
+			continue
 		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
+		switch {
+		case imp.Name == nil:
+			names["detect"] = true
+		case imp.Name.Name == ".":
+			hits = append(hits, fset.Position(imp.Pos()))
+		default:
+			names[imp.Name.Name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
 		if !ok {
 			return true
 		}
@@ -28,7 +41,7 @@ func observationCalls(fset *token.FileSet, f *ast.File) []token.Position {
 		case "ProgramStatus", "CaptureVT":
 			hits = append(hits, fset.Position(sel.Sel.Pos()))
 		case "Evaluate", "PlainText":
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "detect" {
+			if pkg, ok := sel.X.(*ast.Ident); ok && names[pkg.Name] {
 				hits = append(hits, fset.Position(sel.Sel.Pos()))
 			}
 		}
@@ -46,19 +59,35 @@ func TestObservationConfinedToTheAdapter(t *testing.T) {
 	// Prove the guard catches each planted violation first.
 	fset := token.NewFileSet()
 	planted, err := parser.ParseFile(fset, "planted.go", `package app
+import (
+	"github.com/est7/rex-amq-adapter/internal/detect"
+	detector "github.com/est7/rex-amq-adapter/internal/detect"
+)
 func bad(t Terminal) {
 	_, _, _ = t.ProgramStatus(nil, "b")
 	_, _ = t.CaptureVT(nil, "b")
+	capture := t.CaptureVT
+	_, _ = capture(nil, "b")
 	_, _ = detect.Evaluate("claude", detect.Input{})
 	_ = detect.PlainText("")
+	_, _ = detector.Evaluate("claude", detector.Input{})
 	_ = other.Evaluate()
 }
 `, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hits := observationCalls(fset, planted); len(hits) != 4 {
-		t.Fatalf("planted violations: found %d hits, want 4", len(hits))
+	if hits := observationCalls(fset, planted); len(hits) != 6 {
+		t.Fatalf("planted violations: found %d hits, want 6", len(hits))
+	}
+	dot, err := parser.ParseFile(fset, "dot.go", `package app
+import . "github.com/est7/rex-amq-adapter/internal/detect"
+`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits := observationCalls(fset, dot); len(hits) != 1 {
+		t.Fatalf("a dot import of detect: found %d hits, want 1", len(hits))
 	}
 
 	repo, err := filepath.Abs("../..")
