@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +60,79 @@ func TestAnOSCSequenceInAnEmptyAgyBoxTakesTheDoorbell(t *testing.T) {
 		if o := inject(e); o.Progress != core.Accepted || len(term.writes) != 1 {
 			t.Errorf("%s: %+v, %d writes; want the doorbell typed", name, o, len(term.writes))
 		}
+	}
+}
+
+// wrapTerm draws its fakeTerm's input box as Claude Code does: a ruled box
+// whose text wraps at word boundaries onto indented rows of width cols.
+type wrapTerm struct {
+	*fakeTerm
+	cols int
+}
+
+func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
+	if b != block {
+		return w.fakeTerm.CaptureVT(ctx, b)
+	}
+	w.mu.Lock()
+	text := w.box
+	w.mu.Unlock()
+	var rows []string
+	row := ""
+	for _, word := range strings.Split(text, " ") {
+		switch {
+		case row == "":
+			row = word
+		case len(row)+1+len(word) > w.cols:
+			rows = append(rows, row)
+			row = word
+		default:
+			row += " " + word
+		}
+	}
+	rows = append(rows, row)
+	rule := strings.Repeat("─", w.cols+2)
+	return "\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n❯ " + strings.Join(rows, "\n  ") + "\n\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n  \x1b[38;2;153;153;153m? for shortcuts\x1b[0m\n", nil
+}
+
+func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
+	t.Helper()
+	term := &wrapTerm{fakeTerm: &fakeTerm{state: "idle", box: box, submit: submit}, cols: 60}
+	e := fixture(t, term.fakeTerm, "m1")
+	e.Rex, e.RexOn = term, func(string) Terminal { return term }
+	if err := putSeed(e.Store, seed{Handle: "codex", Kind: core.Claude, Server: "unix:///fake.sock", BlockID: block, AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	return e, term
+}
+
+// The doorbell is ours only as the renderer wraps it. A leftover doorbell
+// whose spacing the user edited is their draft: nothing erases it. A
+// doorbell left soft-wrapped in the box, whether from a dead attempt or just
+// typed and never submitted, is ours and is erased.
+func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
+	left := core.Doorbell(1, "codex", "/opt/homebrew/bin/rex-amq-adapter")
+
+	edited := strings.Replace(left, "message(s) for", "message(s)  for", 1)
+	e, term := wrapEnv(t, edited, true)
+	if err := e.Store.SetPending(block, left); err != nil {
+		t.Fatal(err)
+	}
+	o := inject(e)
+	if o.Code != core.CodeDraftInBox || len(term.keys) != 0 || len(term.writes) != 0 || term.box != edited {
+		t.Errorf("a spacing-edited leftover: %+v keys=%v writes=%d box=%q", o, term.keys, len(term.writes), term.box)
+	}
+
+	e, term = wrapEnv(t, left, true)
+	if err := e.Store.SetPending(block, left); err != nil {
+		t.Fatal(err)
+	}
+	if o := inject(e); o.Progress != core.Accepted || strings.Join(term.keys, ",") != "ctrl+u" || len(term.writes) != 1 {
+		t.Errorf("a soft-wrapped leftover: %+v keys=%v writes=%d", o, term.keys, len(term.writes))
+	}
+
+	e, term = wrapEnv(t, "", false)
+	if o := inject(e); o.Code != "not_submitted" || strings.Join(term.keys, ",") != "ctrl+u" || term.box != "" {
+		t.Errorf("an unsubmitted soft-wrapped doorbell: %+v keys=%v box=%q", o, term.keys, term.box)
 	}
 }

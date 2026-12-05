@@ -175,7 +175,7 @@ func FuzzDraftNeverBoxEmpty(f *testing.F) {
 		if !holds(t, kind, vt, draft) {
 			t.Fatalf("kind=%q draft=%q: the box does not hold the draft", kind, draft)
 		}
-		if squash(draft) != squash(doorbell) && s.OursInBox {
+		if draft != doorbell && s.OursInBox {
 			t.Fatalf("kind=%q draft=%q falsely matched doorbell as OursInBox", kind, draft)
 		}
 	})
@@ -365,6 +365,31 @@ func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 		vt := prompts[int(idx)%len(prompts)] + draft + "\r\n"
 		if boxOf(t, "shell", vt) == BoxEmpty {
 			t.Fatalf("the shell profile read a prompt with a draft as empty: %q", vt)
+		}
+	})
+}
+
+// FuzzARespacedDoorbellIsNeverOurs: a space added to or dropped from the
+// doorbell anywhere inside a row makes the box a draft that is not ours.
+func FuzzARespacedDoorbellIsNeverOurs(f *testing.F) {
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01. Run rex-amq-adapter mail drain."
+	f.Add(uint8(5), true)
+	f.Add(uint8(13), false)
+	f.Add(uint8(40), true)
+	rule := strings.Repeat("─", 100)
+	f.Fuzz(func(t *testing.T, at uint8, add bool) {
+		i := 1 + int(at)%(len(doorbell)-2)
+		edited := doorbell[:i] + " " + doorbell[i:]
+		if !add {
+			sp := strings.IndexByte(doorbell[i:], ' ')
+			if sp < 0 {
+				return
+			}
+			edited = doorbell[:i+sp] + doorbell[i+sp+1:]
+		}
+		v := judge(t, "agy", rule+"\n> "+edited+"\n"+rule+"\n", doorbell)
+		if v.Box != BoxDraft || v.OursInBox {
+			t.Fatalf("%q: %+v", edited, v)
 		}
 	})
 }

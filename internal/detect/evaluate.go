@@ -16,15 +16,14 @@ type look struct {
 
 func (p *profile) evaluate(in Input) Verdict {
 	v := Verdict{Kind: p.kind, Screen: in.Captured}
-	var text string
 	var l look
 	if in.Captured && in.VT != "" {
 		l.lines = decode(in.VT)
 		l.plain = plainLines(l.lines)
-		var ok bool
-		if text, ok = p.boxText(l); ok {
+		rows, ok := p.boxRows(l)
+		if ok {
 			v.Box = BoxEmpty
-			if text != "" {
+			if len(rows) > 0 {
 				v.Box = BoxDraft
 			}
 		}
@@ -50,7 +49,7 @@ func (p *profile) evaluate(in Input) Verdict {
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
-			v.OursInBox = squash(text) == squash(in.Doorbell)
+			v.OursInBox = softWrapped(rows, in.Doorbell)
 		}
 	}
 	for _, o := range p.override {
@@ -79,24 +78,43 @@ func (o override) statusMatches(st Status) bool {
 		(o.Msg == "" || st.Msg == o.Msg)
 }
 
-func squash(s string) string {
-	return strings.Join(strings.Fields(s), "")
+// boxRows is the text typed on each row of the box, trimmed, from its first
+// row with text to its last (nil for an empty box), or false when the box is
+// not on screen. A blank row between two typed ones stays, as "".
+func (p *profile) boxRows(l look) ([]string, bool) {
+	cells, ok := p.inputBox(l)
+	if !ok {
+		return nil, false
+	}
+	var rows []string
+	for _, row := range cells {
+		rows = append(rows, strings.TrimSpace(p.typed(row)))
+	}
+	for len(rows) > 0 && rows[0] == "" {
+		rows = rows[1:]
+	}
+	for len(rows) > 0 && rows[len(rows)-1] == "" {
+		rows = rows[:len(rows)-1]
+	}
+	return rows, true
 }
 
-// boxText is the text typed in the box, its rows joined by spaces ("" for an
-// empty box), or false when the box is not on screen.
-func (p *profile) boxText(l look) (string, bool) {
-	rows, ok := p.inputBox(l)
-	if !ok {
-		return "", false
-	}
-	var parts []string
-	for _, row := range rows {
-		if t := strings.TrimSpace(p.typed(row)); t != "" {
-			parts = append(parts, t)
+// softWrapped reports whether rows are exactly text as the renderer wraps it
+// at the box's width: each row a verbatim run of text, and between two rows
+// only the whitespace a wrap swallows (a row's indent and trailing spaces are
+// trimmed by boxRows). Any other spacing, or a blank row, is someone's edit.
+func softWrapped(rows []string, text string) bool {
+	rest := text
+	for i, row := range rows {
+		if row == "" || !strings.HasPrefix(rest, row) {
+			return false
+		}
+		rest = rest[len(row):]
+		if i < len(rows)-1 {
+			rest = strings.TrimLeft(rest, " ")
 		}
 	}
-	return strings.Join(parts, " "), true
+	return rest == ""
 }
 
 // typed is the text in a box's cells: not blank, not in ink the harness

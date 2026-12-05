@@ -273,6 +273,37 @@ func TestCodexWrappedBox(t *testing.T) {
 	}
 }
 
+// The doorbell is ours only as the renderer wraps it: at a word boundary or
+// inside a word, with the continuation's indent. Spacing the user changed,
+// or a line they broke, makes the box theirs (S7).
+func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
+	rule := strings.Repeat("─", 40)
+	box := func(rows ...string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
+	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01"
+	for name, tc := range map[string]struct {
+		vt   string
+		ours bool
+	}{
+		"one row":             {box(doorbell), true},
+		"wrapped at a space":  {box("AMQ doorbell: 1 unread", "message(s) for agy-01"), true},
+		"wrapped in a word":   {box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), true},
+		"a doubled space":     {box("AMQ doorbell:  1 unread message(s) for agy-01"), false},
+		"a dropped space":     {box("AMQ doorbell:1 unread message(s) for agy-01"), false},
+		"a broken line":       {box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), false},
+		"a word joined":       {box("AMQ doorbell: 1 unreadmessage(s) for agy-01"), false},
+		"a trailing addition": {box(doorbell + " please"), false},
+	} {
+		if v := judge(t, "agy", tc.vt, doorbell); v.Box != BoxDraft || v.OursInBox != tc.ours {
+			t.Errorf("%s: %+v, want ours=%v", name, v, tc.ours)
+		}
+	}
+	wrapped := fixture(t, "rex-codex-wrapped-draft")
+	text := `AMQ doorbell: 2 unread message(s) for codex-2. Run eval "$(/Users/dev1/EstProjects/rex-amq-adapter/bin/rex-amq-adapter env)" && amq drain --include-body and act on them.`
+	if holds(t, "codex", wrapped, strings.Replace(text, "Run eval", "Run  eval", 1)) || holds(t, "codex", wrapped, strings.Replace(text, "act on", "acton", 1)) {
+		t.Error("a capture holds the doorbell, not a respaced copy of it")
+	}
+}
+
 func TestAgyBox(t *testing.T) {
 	if got := boxOf(t, "agy", fixture(t, "rex-agy-empty")); got != BoxEmpty {
 		t.Fatalf("empty agy box: got %v", got)
