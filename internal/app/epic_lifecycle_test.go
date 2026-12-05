@@ -863,3 +863,26 @@ func TestHandBackIsNotReplacedWhenTheLifecycleWriteFails(t *testing.T) {
 		t.Fatalf("the stored report was replaced: %+v", hb)
 	}
 }
+
+// The retry of an `epic --op-id` waits for its lead as the first run did: by
+// the profile of the harness the first run started, which the handle it
+// reserved for the lead names. A Claude lead stopped on its folder-trust
+// dialog, with no status yet, is reported on the trust screen both times.
+func TestOpenEpicRetryJudgesItsLeadByTheHarnessItStarted(t *testing.T) {
+	e, term, loc, goal := openEpicWorld(t)
+	trust, err := os.ReadFile(filepath.Join("..", "detect", "testdata", "synthetic-claude-trust-folder.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.state = ""
+	term.screens = map[string]string{"block:epic-1-1": string(trust)}
+	req := EpicRequest{Name: "login revamp", Dir: filepath.Dir(goal), Goal: goal, OpID: "me:board:epic-9#open", Harness: "claude"}
+	first, err := openWithin(e, loc, req, 3*time.Second)
+	if err != nil || first.Replayed || first.Lead.Status != core.StartupTrust {
+		t.Fatalf("first run %+v %v", first.Lead, err)
+	}
+	again, err := openWithin(e, loc, req, 3*time.Second)
+	if err != nil || !again.Replayed || again.Lead.Status != core.StartupTrust {
+		t.Fatalf("retry %+v %v", again.Lead, err)
+	}
+}

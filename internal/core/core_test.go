@@ -624,3 +624,11 @@ func TestStartupHooksNeedReviewNamesTheFix(t *testing.T) {
 		t.Fatalf("folder trust note: %+v", got)
 	}
 }
+
+func TestKindOfReadsOnlyAHandleNameHandleMade(t *testing.T) {
+	for h, want := range map[Handle]Kind{"claude-02": Claude, "codex-13": Codex, "agy-80": Agy, "pi-01": Pi, "lead": "", "claude-x": "", "gemini-01": "", "claude-1": "", "claude-01-b": ""} {
+		if got := KindOf(h); got != want {
+			t.Errorf("KindOf(%q) = %q, want %q", h, got, want)
+		}
+	}
+}

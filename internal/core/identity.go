@@ -42,6 +42,20 @@ func ParseKind(s string) (Kind, error) {
 	return "", fmt.Errorf("unsupported agent kind %q (want claude, codex, agy, or pi)", s)
 }
 
+// KindOf is the harness h names when NameHandle made it (<kind>-<NN>), ""
+// for any other handle.
+func KindOf(h Handle) Kind {
+	prefix, n, ok := strings.Cut(string(h), "-")
+	if !ok || len(n) < 2 || strings.Trim(n, "0123456789") != "" {
+		return ""
+	}
+	k, err := ParseKind(prefix)
+	if err != nil {
+		return ""
+	}
+	return k
+}
+
 // Handle is an AMQ agent handle. amq accepts [a-z0-9_-]+; the adapter also
 // caps the length so a handle stays readable as a Rex block label.
 type Handle string
