@@ -1,7 +1,13 @@
 package core
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +61,50 @@ func TestKindInventoryCoreContracts(t *testing.T) {
 	}
 	if _, err := ParseLaunch("bogus", "", "low"); err == nil {
 		t.Error("an unknown kind took an effort")
+	}
+}
+
+// Kinds lists exactly the Kind constants the package declares, read from its
+// source apart from the list, so a declared harness cannot be left out of the
+// inventory and every contract test over it.
+func TestKindsListsEveryDeclaredKind(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared []Kind
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			v, ok := n.(*ast.ValueSpec)
+			if !ok {
+				return true
+			}
+			if id, ok := v.Type.(*ast.Ident); !ok || id.Name != "Kind" {
+				return true
+			}
+			for _, val := range v.Values {
+				if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					s, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					declared = append(declared, Kind(s))
+				}
+			}
+			return true
+		})
+	}
+	slices.Sort(declared)
+	listed := Kinds()
+	slices.Sort(listed)
+	if len(declared) == 0 || !slices.Equal(declared, listed) {
+		t.Errorf("declared kinds %q, Kinds() %q", declared, listed)
 	}
 }

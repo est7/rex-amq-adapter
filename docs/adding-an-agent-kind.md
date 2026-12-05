@@ -152,8 +152,10 @@ the process), run start / settle, and dialog open / close.
 
 Make the changes in this order; each step has tests before the next.
 
-1. **Kind & activity profile** — `internal/core/identity.go`: add the constant, accept it in
-   `ParseKind`, include it in `InProcess` if section 3 chose in-process, and in
+1. **Kind & activity profile** — `internal/core/identity.go`: add the constant and add it
+   to `kinds`, the kind inventory `core.Kinds` returns and `ParseKind` accepts
+   (`TestKindsListsEveryDeclaredKind` fails on a declared kind left out);
+   include it in `InProcess` if section 3 chose in-process, and in
    `Notifies` if the user's notification hooks reach it. Extend `TestParseKind`.
    Add its detection profile `internal/detect/profiles/<kind>.toml` and its
    kind to `supported` in `internal/detect/profile.go` (`[harness]`: the OSC
@@ -237,9 +239,35 @@ Make the changes in this order; each step has tests before the next.
    takes in `harnessEfforts`, and its own model family in `core.Family`
    (`internal/core/launch.go`); check each flag in both launch forms with the
    installed CLI's `--help`.
+   Add its interactive start to `consultStart` in `internal/app/consult.go`
+   (a consult runs without a brief argument), its folder-trust rule to
+   `Gate.Check` in `internal/trust/gate.go`, and its launch table to
+   `roleTable` in `internal/crew/routing.go`. Check the per-kind identity
+   proofs: the foreground-process and session checks in `internal/app/adopt.go`,
+   the Claude-job paths in `internal/app/claudejob.go`, and `HarnessNote` in
+   `internal/core/window.go`. An unknown kind is refused before any effect on
+   summon, `epic open`, and `consult open`.
 9. **Docs** — `docs/design.md` §2 (primitives with evidence), §6 (lifecycle
    notes for the kind), §11 (end-to-end rows); `README.md` (supported agents,
    tested version, install notes such as approvals).
+
+### The kind inventory tests
+
+Every per-kind contract is checked over `core.Kinds()`, so a new kind fails
+each test until it supplies a behavior or a documented unsupported outcome,
+and an unknown kind (`bogus`) must be refused by each:
+
+| Contract | Test |
+|---|---|
+| parse, handles, efforts, launch flags, family, in-process, notifications, title | `TestKindInventoryParses`, `TestKindInventoryCoreContracts` (`internal/core/kind_test.go`) |
+| start, consult start, resume; refusal on summon, `epic open`, `consult open`; detection profile | `TestKindInventoryLaunchContracts`, `TestUnknownKindRefusedOnEveryLaunchPath`, `TestKindInventoryDetectionProfiles` (`internal/app/kind_inventory_test.go`) |
+| transcript reader (`Cwd` unsupported for Pi and agy) | `TestKindInventoryTranscripts` (`internal/transcript`) |
+| folder-trust rule | `TestKindInventoryTrustRules` (`internal/trust`) |
+| install entry and hook file | `TestKindInventoryInstalls` (`internal/install`) |
+| routing launch table | `TestKindInventoryRouting` (`internal/crew`) |
+
+A fact documented as absent (Pi has no model family of its own, only Claude
+Code and Codex notify) is listed in the test; change the list with the doc.
 
 ## 5. Verify end to end
 
