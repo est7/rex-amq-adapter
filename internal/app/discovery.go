@@ -191,6 +191,18 @@ func (e Env) SuperviseSession(ctx context.Context, s Session) error {
 // the ordinary view does not list (RoleCaps: a personal agent). It
 // reads records and mailboxes only.
 func (e Env) SessionAgents(s Session, all bool) ([]core.Agent, error) {
+	return e.sessionAgents(context.Background(), s, all, false)
+}
+
+// SessionAgentsObserved is SessionAgents with each live agent's activity
+// observed: a full look (status and screen) per agent, so the projection's
+// activity names the detect rule behind it. agent list takes it only when
+// its caller asks for the activity field.
+func (e Env) SessionAgentsObserved(ctx context.Context, s Session, all bool) ([]core.Agent, error) {
+	return e.sessionAgents(ctx, s, all, true)
+}
+
+func (e Env) sessionAgents(ctx context.Context, s Session, all, observe bool) ([]core.Agent, error) {
 	recs, err := e.agents()
 	if err != nil {
 		return nil, err
@@ -202,7 +214,11 @@ func (e Env) SessionAgents(s Session, all bool) ([]core.Agent, error) {
 			held = append(held, r)
 		}
 	}
-	agents, err := e.observeAgents(v, held, nil)
+	var activity map[core.Handle]*core.ActivityObservation
+	if observe {
+		activity = e.observeActivity(ctx, held, FullScreen)
+	}
+	agents, err := e.observeAgents(v, held, activity)
 	if err != nil {
 		return nil, err
 	}

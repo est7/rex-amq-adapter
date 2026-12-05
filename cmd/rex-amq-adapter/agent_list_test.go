@@ -57,6 +57,10 @@ case "$*" in
     echo '{"foreground":{"pid":%d,"name":"pi"}}' ;;
   'block call -b block:closed process'|'block call -b block:closed-2 process') exit 3 ;;
   'block call -b block:away process') exit 3 ;;
+  'block call -b '*' program_status'*)
+    echo "$*" >> "$WHO_TEST_LOOKS"
+    if [ "$WHO_TEST_MODE" = "blocked" ]; then echo '{"records":[{"id":"","state":"blocked","kind":"permission","app":"pi"}]}'; else echo '{"records":[]}'; fi ;;
+  'capture -b '*) echo "$*" >> "$WHO_TEST_LOOKS"; echo 'pi' ;;
   'block call '* ) echo '{"foreground":{"pid":%d,"name":"pi"}}' ;;
   *) echo "unexpected Rex command: $*" >&2; exit 1 ;;
 esac
@@ -71,6 +75,7 @@ esac
 	t.Setenv("REX_SESSION", "session:stale") // use the block's current location
 	t.Setenv("REX_BLOCK", "block:self")
 	t.Setenv("WHO_TEST_MODE", "")
+	t.Setenv("WHO_TEST_LOOKS", filepath.Join(dir, "looks")) // every status read and capture
 	s := store.Store{P: store.Paths{Home: dir}}
 	for _, agent := range []struct{ handle, block, window, server, role string }{
 		{"pi-self", "self", "1", "test", ""},
@@ -114,6 +119,46 @@ func collect(t *testing.T) (int, string) {
 	t.Helper()
 	code, env := machine(t, "agent", "collect")
 	return code, strings.Join(env.Warnings, "\n")
+}
+
+// agent list reads records and mailboxes; asked for the activity field, it
+// looks at each live agent's pane, and the activity names the detect rule
+// behind it: here a blocked status no rule of Pi's profile explains.
+func TestAgentListObservesActivityOnlyWhenAsked(t *testing.T) {
+	whoFixture(t)
+	t.Setenv("WHO_TEST_MODE", "blocked")
+	looks := os.Getenv("WHO_TEST_LOOKS")
+	if code, out, errout := agentText(t, "agent", "list"); code != 0 {
+		t.Fatalf("agent list: %d %s %s", code, out, errout)
+	}
+	if b, _ := os.ReadFile(looks); len(b) != 0 {
+		t.Fatalf("a plain agent list looked at panes:\n%s", b)
+	}
+	code, env := machine(t, "agent", "list", "--fields", "handle,activity")
+	if code != 0 {
+		t.Fatalf("agent list --fields handle,activity: %d %s", code, env.Data)
+	}
+	var data struct {
+		Items []struct {
+			Handle   string `json:"handle"`
+			Activity struct {
+				State, Kind, Rule string
+			} `json:"activity"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range data.Items {
+		if it.Handle != "pi-mate" {
+			continue
+		}
+		if it.Activity.State != "blocked" || it.Activity.Kind != "permission" || it.Activity.Rule != "unmatched_osc_blocked" {
+			t.Errorf("pi-mate activity %+v, want blocked (permission) by unmatched_osc_blocked", it.Activity)
+		}
+		return
+	}
+	t.Fatalf("no pi-mate in %s", env.Data)
 }
 
 // agent list shows the caller's Rex session only, both tabs of it, and

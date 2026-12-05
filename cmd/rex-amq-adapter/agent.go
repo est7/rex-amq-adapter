@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -61,7 +62,13 @@ func agentList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 	}
-	agents, err := env.SessionAgents(s, in.Bool("all"))
+	list := env.SessionAgents
+	if slices.Contains(strings.Split(in.Str("fields"), ","), "activity") {
+		// Only an explicit request looks at the panes: the default list
+		// reads records and mailboxes.
+		list = func(s app.Session, all bool) ([]core.Agent, error) { return env.SessionAgentsObserved(ctx, s, all) }
+	}
+	agents, err := list(s, in.Bool("all"))
 	if err != nil {
 		return cli.Result{}, err
 	}

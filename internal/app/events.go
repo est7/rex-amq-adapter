@@ -134,7 +134,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 	if err != nil {
 		return err
 	}
-	s.activity = e.observeActivity(ctx, held)
+	s.activity = e.observeActivity(ctx, held, LazyScreen)
 	snap, obs, err := s.observe(held)
 	if err != nil {
 		return err
@@ -175,7 +175,7 @@ func (e Env) stream(ctx context.Context, w io.Writer, sc Scope, ticks StreamTick
 				s.v = v
 			}
 			if held, err := s.held(); err == nil {
-				s.activity = e.observeActivity(ctx, held)
+				s.activity = e.observeActivity(ctx, held, LazyScreen)
 			}
 		case <-local.C:
 		}
