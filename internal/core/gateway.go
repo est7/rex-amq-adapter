@@ -102,6 +102,9 @@ const (
 	OpOperatorRelay OpKind = "operator_relay"
 )
 
+// OpKinds lists every OpKind, so a test can require that each is exercised.
+func OpKinds() []OpKind { return []OpKind{OpSend, OpReply, OpNotify, OpOperatorRelay} }
+
 // Operation is a message as it was sent. System is true only when the
 // adapter's own provenance record says the adapter sent it; a header label or
 // a "system" sender name never sets it. Addressed, for a message already

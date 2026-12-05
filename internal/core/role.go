@@ -88,17 +88,64 @@ var (
 // ConsultantRole is the role of an agent consult open launched.
 const ConsultantRole = "consultant"
 
-// RoleCaps is the row of role. Every role it does not name (none, a crew
-// role, a custom one) is an ordinary crew member.
-func RoleCaps(role string) Capabilities {
+// RoleClass is a class of roles that RoleCaps gives one row and the gateway
+// (CanExchange) treats alike. The classes are enumerable (RoleClasses), so a
+// test can require a witness of each one instead of keeping its own list.
+type RoleClass uint8
+
+const (
+	// ClassMember: every role but the two below, an ordinary crew member:
+	// none (RoleNone), a crew role, a custom one.
+	ClassMember RoleClass = iota
+	// ClassPersonal: PersonalRole.
+	ClassPersonal
+	// ClassConsultant: ConsultantRole.
+	ClassConsultant
+	roleClasses // the number of classes
+)
+
+func (c RoleClass) String() string {
+	switch c {
+	case ClassMember:
+		return "member"
+	case ClassPersonal:
+		return "personal"
+	case ClassConsultant:
+		return "consultant"
+	}
+	return "unknown"
+}
+
+// RoleClasses lists every role class.
+func RoleClasses() []RoleClass {
+	out := make([]RoleClass, roleClasses)
+	for i := range out {
+		out[i] = RoleClass(i)
+	}
+	return out
+}
+
+// ClassOf is role's class.
+func ClassOf(role string) RoleClass {
 	switch role {
 	case PersonalRole:
-		return personalRow
+		return ClassPersonal
 	case ConsultantRole:
-		return consultantRow
+		return ClassConsultant
 	}
-	return crewRow
+	return ClassMember
 }
+
+// roleRows is the one table of rows, one per class.
+var roleRows = [roleClasses]Capabilities{
+	ClassMember:     crewRow,
+	ClassPersonal:   personalRow,
+	ClassConsultant: consultantRow,
+}
+
+// RoleCaps is the row of role. Every role but a personal agent's and a
+// consultant's (none, a crew role, a custom one) is an ordinary crew member.
+func RoleCaps(role string) Capabilities { return roleRows[ClassOf(role)] }
 
 // Stealth reports whether an agent of role takes no part in its session's
 // crew work (RoleCaps(role).Crew is false). Callers ask the dimension their
