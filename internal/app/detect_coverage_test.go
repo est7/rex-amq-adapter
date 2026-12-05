@@ -83,8 +83,8 @@ func closeOutcome(why string) string {
 // Each fixture of the coverage contract drives every consumer that applies to
 // its harness: the injector's doorbell (not for a harness that receives mail
 // in its own process), the startup wait of a launcher that names the
-// harness, close's at-rest check, and, for the shell, revive's free-pane
-// check.
+// harness, close's at-rest check, the watchdog's blocked look, and, for the
+// shell, revive's free-pane check.
 func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 	ctx := context.Background()
 	for _, f := range coverageFixtures(t) {
@@ -141,6 +141,21 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 		why, err := e.unrest(ctx, term, recordNamed(t, e, "codex"))
 		if err != nil || closeOutcome(why) != f.Expect["close"] {
 			t.Errorf("%s: close %q (%v), want %s", name, why, err, f.Expect["close"])
+		}
+
+		// The watchdog's blocked look: its first sight of a prompt only the
+		// user can answer opens the episode it later tells them of.
+		e, _ = agyEnv(t, kind, st, vt)
+		rec := recordNamed(t, e, "codex")
+		if err := e.blocked(ctx, rec, Session{}, rec); err != nil {
+			t.Fatal(err)
+		}
+		mark, err := e.Store.HealthMark(rec.BlockID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := map[bool]string{true: "episode", false: "none"}[!mark.BlockedSince.IsZero()]; got != f.Expect["blocked"] {
+			t.Errorf("%s: blocked look %s, want %s", name, got, f.Expect["blocked"])
 		}
 	}
 }

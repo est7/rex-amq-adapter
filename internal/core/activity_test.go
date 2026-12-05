@@ -31,7 +31,7 @@ func TestAssessActivity(t *testing.T) {
 		for name, v := range map[string]detect.Verdict{
 			"artifact viewer (missing box)": {Screen: true, Box: detect.BoxMissing},
 			"empty box, no override":        {Screen: true, Box: detect.BoxEmpty},
-			"trust dialog":                  {Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: "Trust this folder?"}},
+			"trust dialog":                  {Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Trust: detect.TrustFolder, Text: "Trust this folder?"}},
 			"no screen captured":            {},
 		} {
 			got := AssessActivity(detect.TuningFor("agy"), ActivityEvidence{External: approvePlan, Verdict: v})
@@ -132,10 +132,10 @@ func TestAssessActivity(t *testing.T) {
 			}
 			got := AssessActivity(detect.TuningFor(string(Codex)), ActivityEvidence{
 				External: sig,
-				Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: HooksReviewPhrase}},
+				Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Trust: detect.TrustHooks, Text: "Hooks need review"}},
 			})
 			au, ok := got.(AwaitingUser)
-			if !ok || au.TrustPhrase != HooksReviewPhrase || au.Kind != "trust_screen" {
+			if !ok || au.Cause != AwaitTrust || au.Trust != detect.TrustHooks || au.TrustText != "Hooks need review" || ActivityObservationFrom(au, time.Time{}).Kind != TrustScreenKind {
 				t.Errorf("state=%q: got %#v, want AwaitingUser(trust_screen)", st, got)
 			}
 		}
@@ -201,7 +201,7 @@ func TestAssessActivity(t *testing.T) {
 		if got := AssessActivity(detect.TuningFor(string(Agy)), ActivityEvidence{
 			External: ExternalSignal{Source: SignalRexStatus, State: StateWorking, UpdatedAt: t0},
 			Turn:     &TurnLedger{Seq: 1, Phase: TurnWorking, At: t1},
-			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Text: "Trust this folder?"}},
+			Verdict:  detect.Verdict{Screen: true, Box: detect.BoxMissing, Dialog: detect.Dialog{Kind: detect.DialogTrust, Trust: detect.TrustFolder, Text: "Trust this folder?"}},
 		}); func() bool { _, ok := got.(AwaitingUser); return !ok }() {
 			t.Errorf("trust screen must outrank TurnWorking: got %#v", got)
 		}

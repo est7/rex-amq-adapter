@@ -59,6 +59,11 @@ const (
 	CodeDraftInBox = "draft_in_box"
 	// CodeBlockGone: the agent's Rex block no longer exists.
 	CodeBlockGone = "block_gone"
+	// CodeAgentBlocked: the agent waits on the user (a permission, a
+	// question, its own countdown).
+	CodeAgentBlocked = "agent_blocked"
+	// CodeTrustScreen: a trust dialog is on screen.
+	CodeTrustScreen = "trust_screen"
 )
 
 // ExitCode follows amq's contract: only accepted exits 0. A deferred marker
@@ -119,14 +124,14 @@ func DecideWrite(act AgentActivity) (Outcome, bool) {
 		}
 		return Outcome{Progress: Deferred, Code: CodeWorkingUnconfirmed, Note: "external status reports working without a hook turn ledger"}, false
 	case AwaitingUser:
-		if a.Kind == "trust_screen" {
-			return Outcome{Progress: Deferred, Code: "trust_screen", Note: "a trust dialog is on screen"}, false
+		if a.Cause == AwaitTrust {
+			return Outcome{Progress: Deferred, Code: CodeTrustScreen, Note: "a trust dialog is on screen"}, false
 		}
 		note := "the agent waits on the user"
 		if a.Kind != "" {
 			note += " (" + a.Kind + ")"
 		}
-		return Outcome{Progress: Deferred, Code: "agent_blocked", Note: note}, false
+		return Outcome{Progress: Deferred, Code: CodeAgentBlocked, Note: note}, false
 	case AtPrompt:
 		return decideWriteBox(a.Box)
 	case Unknown:

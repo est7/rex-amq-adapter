@@ -693,7 +693,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 	}
 	// Do not spam a human desktop alert while Claude Code's unattended
 	// permission countdown is actively counting down to self-deny.
-	if code == "agent_blocked" && detect.SelfDenies(string(rec.Kind)) {
+	if code == core.CodeAgentBlocked && detect.SelfDenies(string(rec.Kind)) {
 		on := e
 		if e.RexOn != nil && rec.Server != "" {
 			on.Rex = e.RexOn(rec.Server)

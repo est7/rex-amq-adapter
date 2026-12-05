@@ -64,14 +64,34 @@ type AtPrompt struct {
 
 func (AtPrompt) agentActivity() {}
 
+// AwaitCause is what shows that an agent waits on the user.
+type AwaitCause int
+
+const (
+	// AwaitStatus: its status reports blocked.
+	AwaitStatus AwaitCause = iota
+	// AwaitTrust: a trust dialog is on screen, whatever its status says.
+	AwaitTrust
+	// AwaitCountdown: Claude Code's self-denying permission countdown.
+	AwaitCountdown
+)
+
+// TrustScreenKind is the activity kind (agent list, events) of an agent on a
+// trust dialog.
+const TrustScreenKind = "trust_screen"
+
 // AwaitingUser means the agent waits on the user (a permission/question modal
 // or a trust/hook-review screen).
 type AwaitingUser struct {
-	What        string
-	Kind        string // OSC blocked kind, or "trust_screen" when screen-only
-	TrustPhrase string // non-empty when a trust/hook-review dialog is on screen
-	SelfDenying bool   // Claude Code unattended countdown dialog that self-denies
-	Source      SignalSource
+	What    string
+	Cause   AwaitCause
+	Kind    string         // the OSC blocked kind as reported, for display
+	Blocker detect.Blocker // what a blocked agent waits on
+	// Trust and TrustText: the trust dialog on screen (detect.Trust*) and
+	// its matched text, also under a blocked status.
+	Trust, TrustText string
+	SelfDenying      bool // Claude Code unattended countdown dialog that self-denies
+	Source           SignalSource
 }
 
 func (AwaitingUser) agentActivity() {}
@@ -117,32 +137,28 @@ type ActivityEvidence struct {
 // AgentActivity verdict. Screen and OSC facts arrive only as ev.Verdict.
 func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 	box := ev.Verdict.Box
-	trustPhrase := ""
+	trust, trustText := "", ""
 	if ev.Verdict.Dialog.Kind == detect.DialogTrust {
-		trustPhrase = ev.Verdict.Dialog.Text
+		trust, trustText = ev.Verdict.Dialog.Trust, ev.Verdict.Dialog.Text
 	}
 	selfDenying := ev.Verdict.Dialog.Kind == detect.DialogPermissionCountdown && ev.Verdict.Dialog.SelfDenying
+	trustScreen := func(src SignalSource) AwaitingUser {
+		return AwaitingUser{What: "a trust screen is up: " + trustText, Cause: AwaitTrust, Trust: trust, TrustText: trustText, Source: src}
+	}
+	countdown := func(src SignalSource) AwaitingUser {
+		return AwaitingUser{What: "a permission countdown is on screen", Cause: AwaitCountdown, Kind: string(detect.BlockerPermission), Blocker: detect.BlockerPermission, SelfDenying: true, Source: src}
+	}
 
 	// 1. Claude job supervisor is authoritative when present.
 	if ev.External.Source == SignalSupervisor {
 		if ev.External.State == StateWorking {
 			return InTurn{Since: ev.External.UpdatedAt, Backed: true, Source: SignalSupervisor}
 		}
-		if trustPhrase != "" {
-			return AwaitingUser{
-				What:        "a trust screen is up: " + trustPhrase,
-				Kind:        "trust_screen",
-				TrustPhrase: trustPhrase,
-				Source:      SignalSupervisor,
-			}
+		if trust != "" {
+			return trustScreen(SignalSupervisor)
 		}
 		if selfDenying {
-			return AwaitingUser{
-				What:        "a permission countdown is on screen",
-				Kind:        "permission",
-				SelfDenying: true,
-				Source:      SignalSupervisor,
-			}
+			return countdown(SignalSupervisor)
 		}
 		return AtPrompt{Box: box, Source: SignalSupervisor, RawState: ev.External.State}
 	}
@@ -163,8 +179,11 @@ func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 			}
 			return AwaitingUser{
 				What:        what,
+				Cause:       AwaitStatus,
 				Kind:        ext.Kind,
-				TrustPhrase: trustPhrase,
+				Blocker:     ev.Verdict.Blocker,
+				Trust:       trust,
+				TrustText:   trustText,
 				SelfDenying: selfDenying,
 				Source:      ext.Source,
 			}
@@ -175,21 +194,11 @@ func AssessActivity(tuning detect.Tuning, ev ActivityEvidence) AgentActivity {
 	// outranks working, idle, and absent status. The profiles suppress trust
 	// dialogs over an empty box, so quoted transcript text above an empty
 	// prompt never triggers this, and the countdown must be the bottom dialog.
-	if trustPhrase != "" {
-		return AwaitingUser{
-			What:        "a trust screen is up: " + trustPhrase,
-			Kind:        "trust_screen",
-			TrustPhrase: trustPhrase,
-			Source:      ext.Source,
-		}
+	if trust != "" {
+		return trustScreen(ext.Source)
 	}
 	if selfDenying {
-		return AwaitingUser{
-			What:        "a permission countdown is on screen",
-			Kind:        "permission",
-			SelfDenying: true,
-			Source:      ext.Source,
-		}
+		return countdown(ext.Source)
 	}
 
 	// 4. Hook turn ledger (when present for the live lease's incarnation).
@@ -261,7 +270,11 @@ func ActivityObservationFrom(act AgentActivity, at time.Time) *ActivityObservati
 		}
 		return &ActivityObservation{State: st, Source: src(a.Source), At: at}
 	case AwaitingUser:
-		return &ActivityObservation{State: StateBlocked, Kind: a.Kind, Source: src(a.Source), At: at}
+		kind := a.Kind
+		if a.Cause == AwaitTrust {
+			kind = TrustScreenKind
+		}
+		return &ActivityObservation{State: StateBlocked, Kind: kind, Source: src(a.Source), At: at}
 	case Unknown:
 		st := StateAbsent
 		if a.Unrecognized != "" {

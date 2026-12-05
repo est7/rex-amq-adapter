@@ -5,7 +5,8 @@
 # expect holds detect's verdict and each consumer outcome that applies to the
 # harness: doorbell (deferral code, or write), startup (an outcome that ends
 # the wait, "" keeps waiting), close (what unrest reports; anything but
-# at_rest refuses a close), revive (a shell
+# at_rest refuses a close), blocked (whether the watchdog's blocked look
+# opens an episode the user is told of), revive (a shell
 # pane free or busy). A missing fixture fails the build.
 
 [[fixture]]
@@ -14,7 +15,7 @@ state = "box_empty"
 vt = "rex-claude-empty.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "claude-code" }
-expect = { box = "empty", rule = "claude.box", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "claude.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "claude"
@@ -23,7 +24,7 @@ vt = "rex-claude-draft.ansi"
 provenance = "rex-captured"
 note = "close reads no screen for an at-rest status"
 status = { state = "idle", app = "claude-code" }
-expect = { box = "draft", rule = "claude.box", doorbell = "draft_in_box", close = "at_rest", startup = "" }
+expect = { box = "draft", rule = "claude.box", doorbell = "draft_in_box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "claude"
@@ -32,7 +33,7 @@ vt = "claude-working.ansi"
 provenance = "synthetic"
 note = "a Herdr capture (herdr-projects), not a Rex one"
 status = { state = "working", app = "claude-code" }
-expect = { box = "empty", rule = "claude.box", doorbell = "working_unconfirmed", close = "working", startup = "" }
+expect = { box = "empty", rule = "claude.box", doorbell = "working_unconfirmed", close = "working", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "claude"
@@ -40,7 +41,7 @@ state = "question"
 vt = "rex-claude-question.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "question", msg = "Which branch?", app = "claude-code" }
-expect = { box = "missing", rule = "no_box", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "missing", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "question", blocked = "episode" }
 
 [[fixture]]
 harness = "claude"
@@ -48,7 +49,7 @@ state = "permission"
 vt = "synthetic-claude-permission.ansi"
 provenance = "synthetic"
 status = { state = "blocked", kind = "permission", msg = "Bash: rm -rf /tmp/x", app = "claude-code" }
-expect = { box = "missing", rule = "no_box", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "missing", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
 
 [[fixture]]
 harness = "claude"
@@ -56,28 +57,28 @@ state = "permission_countdown"
 vt = "synthetic-claude-permission-countdown.ansi"
 provenance = "synthetic"
 status = { state = "blocked", kind = "permission", msg = "Bash: rm -rf /tmp/x", app = "claude-code" }
-expect = { box = "missing", dialog = "permission_countdown", rule = "claude.permission_countdown", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "missing", dialog = "permission_countdown", rule = "claude.permission_countdown", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "none" }
 
 [[fixture]]
 harness = "claude"
 state = "trust_folder"
 vt = "synthetic-claude-trust-folder.ansi"
 provenance = "synthetic"
-expect = { box = "missing", dialog = "trust:folder", rule = "claude.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen" }
+expect = { box = "missing", dialog = "trust:folder", rule = "claude.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "claude"
 state = "trust_settings"
 vt = "synthetic-claude-trust-settings.ansi"
 provenance = "synthetic"
-expect = { box = "missing", dialog = "trust:settings", rule = "claude.trust_settings", doorbell = "trust_screen", close = "no_state", startup = "trust_screen" }
+expect = { box = "missing", dialog = "trust:settings", rule = "claude.trust_settings", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "claude"
 state = "trust_mcp"
 vt = "synthetic-claude-trust-mcp.ansi"
 provenance = "synthetic"
-expect = { box = "missing", dialog = "trust:mcp", rule = "claude.trust_mcp", doorbell = "trust_screen", close = "no_state", startup = "trust_screen" }
+expect = { box = "missing", dialog = "trust:mcp", rule = "claude.trust_mcp", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "codex"
@@ -85,7 +86,7 @@ state = "box_empty"
 vt = "rex-codex-empty.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "codex" }
-expect = { box = "empty", rule = "codex.box", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "codex.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "codex"
@@ -94,7 +95,7 @@ vt = "codex-draft.ansi"
 provenance = "synthetic"
 note = "a Herdr capture (herdr-projects), not a Rex one"
 status = { state = "idle", app = "codex" }
-expect = { box = "draft", rule = "codex.box", doorbell = "draft_in_box", close = "at_rest", startup = "" }
+expect = { box = "draft", rule = "codex.box", doorbell = "draft_in_box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "codex"
@@ -102,7 +103,7 @@ state = "wrapped_draft"
 vt = "rex-codex-wrapped-draft.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "codex" }
-expect = { box = "draft", rule = "codex.box", doorbell = "draft_in_box", close = "at_rest", startup = "" }
+expect = { box = "draft", rule = "codex.box", doorbell = "draft_in_box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "codex"
@@ -110,7 +111,7 @@ state = "working"
 vt = "rex-codex-empty.ansi"
 provenance = "rex-captured"
 status = { state = "working", app = "codex" }
-expect = { box = "empty", rule = "codex.box", doorbell = "working_unconfirmed", close = "working", startup = "" }
+expect = { box = "empty", rule = "codex.box", doorbell = "working_unconfirmed", close = "working", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "codex"
@@ -119,21 +120,21 @@ vt = "synthetic-codex-approval.ansi"
 provenance = "synthetic"
 note = "Codex's approval report carries no kind"
 status = { state = "blocked", app = "codex" }
-expect = { box = "draft", rule = "codex.box", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "draft", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "unknown", blocked = "episode" }
 
 [[fixture]]
 harness = "codex"
 state = "trust_folder"
 vt = "synthetic-codex-trust-folder.ansi"
 provenance = "synthetic"
-expect = { box = "draft", dialog = "trust:folder", rule = "codex.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen" }
+expect = { box = "draft", dialog = "trust:folder", rule = "codex.trust_folder", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "codex"
 state = "trust_hooks"
 vt = "synthetic-codex-trust-hooks.ansi"
 provenance = "synthetic"
-expect = { box = "draft", dialog = "trust:hooks", rule = "codex.trust_hooks", doorbell = "trust_screen", close = "no_state", startup = "trust_screen" }
+expect = { box = "draft", dialog = "trust:hooks", rule = "codex.trust_hooks", doorbell = "trust_screen", close = "no_state", startup = "trust_screen", blocked = "episode" }
 
 [[fixture]]
 harness = "agy"
@@ -141,7 +142,7 @@ state = "box_empty"
 vt = "rex-agy-empty.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "antigravity" }
-expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -149,7 +150,7 @@ state = "box_hint"
 vt = "rex-agy-auto-mode.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "antigravity" }
-expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -157,7 +158,7 @@ state = "box_draft"
 vt = "rex-agy-draft.ansi"
 provenance = "rex-captured"
 status = { state = "idle", app = "antigravity" }
-expect = { box = "draft", rule = "agy.box", doorbell = "draft_in_box", close = "at_rest", startup = "" }
+expect = { box = "draft", rule = "agy.box", doorbell = "draft_in_box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -166,7 +167,7 @@ vt = "synthetic-agy-empty-osc8.ansi"
 provenance = "synthetic"
 note = "rex-agy-empty.ansi with OSC 8 and OSC 7 in the box, as real agy captures carry"
 status = { state = "idle", app = "antigravity" }
-expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "agy.box", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -174,7 +175,7 @@ state = "approve_plan_passive_empty"
 vt = "rex-agy-empty.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "permission", msg = "Approve plan", app = "antigravity" }
-expect = { box = "empty", override = "at_rest", rule = "agy.approve_plan_passive", doorbell = "write", close = "at_rest", startup = "" }
+expect = { box = "empty", override = "at_rest", rule = "agy.approve_plan_passive", doorbell = "write", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -182,7 +183,7 @@ state = "approve_plan_passive_draft"
 vt = "rex-agy-draft.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "permission", msg = "Approve plan", app = "antigravity" }
-expect = { box = "draft", override = "at_rest", rule = "agy.approve_plan_passive", doorbell = "draft_in_box", close = "draft", startup = "" }
+expect = { box = "draft", override = "at_rest", rule = "agy.approve_plan_passive", doorbell = "draft_in_box", close = "draft", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "agy"
@@ -191,7 +192,7 @@ vt = "synthetic-agy-plan-review.ansi"
 provenance = "synthetic"
 note = "the full-screen /artifact viewer: no ruled box"
 status = { state = "blocked", kind = "permission", msg = "Approve plan", app = "antigravity" }
-expect = { box = "missing", rule = "no_box", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "missing", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
 
 [[fixture]]
 harness = "agy"
@@ -199,7 +200,7 @@ state = "permission"
 vt = "rex-agy-empty.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "permission", msg = "Approve bash: rm -rf build", app = "antigravity" }
-expect = { box = "empty", rule = "agy.box", doorbell = "agent_blocked", close = "blocked", startup = "blocked" }
+expect = { box = "empty", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
 
 [[fixture]]
 harness = "pi"
@@ -208,7 +209,7 @@ vt = "pi-empty.ansi"
 provenance = "synthetic"
 note = "a Herdr capture (herdr-projects), not a Rex one"
 status = { state = "idle", app = "pi" }
-expect = { box = "empty", rule = "pi.box", close = "at_rest", startup = "" }
+expect = { box = "empty", rule = "pi.box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "pi"
@@ -217,7 +218,7 @@ vt = "pi-draft.ansi"
 provenance = "synthetic"
 note = "a Herdr capture (herdr-projects), not a Rex one"
 status = { state = "idle", app = "pi" }
-expect = { box = "draft", rule = "pi.box", close = "at_rest", startup = "" }
+expect = { box = "draft", rule = "pi.box", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "pi"
@@ -226,7 +227,7 @@ vt = "pi-empty.ansi"
 provenance = "synthetic"
 note = "a Herdr capture (herdr-projects), not a Rex one"
 status = { state = "working", app = "pi" }
-expect = { box = "empty", rule = "pi.box", close = "working", startup = "" }
+expect = { box = "empty", rule = "pi.box", close = "working", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "pi"
@@ -235,7 +236,7 @@ vt = ""
 provenance = "synthetic"
 note = "absent VT: the status alone"
 status = { state = "idle", app = "pi" }
-expect = { box = "missing", rule = "no_screen", close = "at_rest", startup = "" }
+expect = { box = "missing", rule = "no_screen", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "shell"

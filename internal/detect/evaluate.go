@@ -59,9 +59,18 @@ func (p *profile) evaluate(in Input) Verdict {
 			return v
 		}
 	}
+	blocked := in.Status.State == statusBlocked
+	switch {
+	case blocked:
+		v.Blocker = blockerOf(in.Status.Kind)
+	case v.Dialog.Kind == DialogPermissionCountdown:
+		v.Blocker = BlockerPermission
+	}
 	switch {
 	case v.Dialog.Kind != DialogNone:
 		v.RuleID = v.Dialog.Rule
+	case blocked:
+		v.RuleID = RuleUnmatchedOSCBlocked
 	case v.Box != BoxMissing:
 		v.RuleID = p.box.ID
 	case !in.Captured:
@@ -71,6 +80,9 @@ func (p *profile) evaluate(in Input) Verdict {
 	}
 	return v
 }
+
+// statusBlocked is the OSC state of an agent waiting on the user.
+const statusBlocked = "blocked"
 
 func (o override) statusMatches(st Status) bool {
 	return st.State == o.State &&
