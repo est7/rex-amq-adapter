@@ -755,7 +755,7 @@ func TestCloseEpicOpIDPreservesClosedArchiveAcrossCrashAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	req2 := CloseRequest{Session: eLegacyOp.SessionID, Asked: "close legacy op", OpID: "close-legacy-op"}
-	hash, _, err := e.closeHashes(closer{op: Operator{Agent: &meRec}, me: ep}, req2)
+	hash, err := e.closeHash(closer{op: Operator{Agent: &meRec}, me: ep}, req2)
 	if err != nil {
 		t.Fatal(err)
 	}

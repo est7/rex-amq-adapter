@@ -407,8 +407,8 @@ yourself is yours to close.
 Both commands take `--op-id ID` (at most 256 bytes, no control characters),
 which makes a retry safe, from whichever Operator of the same Hub retries it
 (the request is identified by its Hub, or with none the personal agent's
-session; an op recorded by a version before 0.27 still replays, once, and is
-rewritten). `epic open --op-id` records itself, with the sessions
+session; an op recorded by a version before 0.27 named its caller instead,
+so its retry is refused, `op_id_reused`, with no effect: use a new op id). `epic open --op-id` records itself, with the sessions
 Rex has, before it asks Rex for the new one, and the new session and its
 lead's block before it waits for the lead, so running the same command again
 after a timeout or a crash never starts a second Epic: it finds the session

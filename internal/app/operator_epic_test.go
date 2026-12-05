@@ -163,7 +163,7 @@ func TestTheUserClosesAnEpic(t *testing.T) {
 // records, which the unlink leaves alone.
 func TestTheUsersCloseRecoversAfterTheUnlink(t *testing.T) {
 	e, term, hub := operatorCloseWorld(t)
-	hash, _, err := e.closeHashes(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
+	hash, err := e.closeHash(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,80 +184,13 @@ func TestTheUsersCloseRecoversAfterTheUnlink(t *testing.T) {
 	}
 }
 
-// An op id recorded before v0.27, under the identity that named the
-// personal agent (or the user) who asked, is the same request for the
-// caller that could have made it: it replays, and its record takes the new
-// hash. The legacy hashes are the ones 25e3349 computed, pinned here.
-func TestLegacyOpHashesReplayAndAreRewritten(t *testing.T) {
-	const (
-		legacyOpen          = "sha256:565b519955c333edb3127589c21678812ee84c7d2eb0cdfce3a55dfbb93e73e4"
-		legacyCloseHub      = "sha256:9828cab0726f339375fd3726190623bdd2a3e27dffa78e6b00929a6cc6c6d933"
-		legacyRevivePersona = "sha256:0a56341e8e51b20268d917bf4c594b0fbad862a857cdd5955a9814dd567cf969"
-		legacyReviveHuman   = "sha256:16895ca8e8e030077055f8822e5d36088c44ae86c76c3a43e6968f7648dd6ef1"
-	)
-	p := core.SessionKey{Server: fakeServer, SessionID: "session:me"}
-	if got := requestHash(legacyOpenIdentity{Personal: p, Name: "login", Dir: "/tmp/app", Goal: "/tmp/goal.md", Asked: "run it", Crew: "pair"}); got != legacyOpen {
-		t.Errorf("legacy open hash %s", got)
-	}
-	if got := requestHash(legacyCloseIdentityOf(core.Endpoint{Handle: "claude-01", Hub: core.NewHubKey(fakeServer, "/tmp/hub")}, CloseRequest{Session: "session:epic", Force: true})); got != legacyCloseHub {
-		t.Errorf("legacy close hash %s", got)
-	}
-	if got := requestHash(legacyReviveIdentity{Session: "session:epic", Personal: p}); got != legacyRevivePersona {
-		t.Errorf("legacy revive hash %s", got)
-	}
-	if got := requestHash(legacyReviveIdentity{Session: "session:epic", Human: true}); got != legacyReviveHuman {
-		t.Errorf("legacy human revive hash %s", got)
-	}
-
-	// A personal agent of a Hub: its open recorded under the legacy hash
-	// (which named its session, not its Hub) replays. One of no Hub has the
-	// same hash either way.
-	e, _, loc, goal := openEpicWorld(t)
-	if err := e.Store.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyHub, SessionID: "session:me", Server: fakeServer, HubKey: core.NewHubKey(fakeServer, physical(t, t.TempDir()))}); err != nil {
-		t.Fatal(err)
-	}
-	adoptPane(t, e, "block:epic-1-1", "claude-03", implementerRole)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req := EpicRequest{Name: "login", Dir: filepath.Dir(goal), Goal: goal, Asked: "run it", OpID: "legacy-open"}
-	first, err := e.OpenEpic(ctx, loc, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec, _, _ := e.Store.EpicOp(store.EpicOpOpen, "legacy-open")
-	newHash := rec.RequestHash
-	caller := recordOf(t, e, "claude-01")
-	rec.RequestHash = requestHash(legacyOpenIdentity{Personal: caller.Endpoint().Session(), Name: "login", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "run it"})
-	if rec.RequestHash == newHash {
-		t.Fatal("setup: the legacy and new open hashes are the same")
-	}
-	if err := e.Store.PutEpicOp(rec); err != nil {
-		t.Fatal(err)
-	}
-	again, err := e.OpenEpic(ctx, loc, req)
-	if err != nil || !again.Replayed || again.SessionID != first.SessionID {
-		t.Fatalf("legacy replay: %+v %v", again, err)
-	}
-	if rec, _, _ := e.Store.EpicOp(store.EpicOpOpen, "legacy-open"); rec.RequestHash != newHash {
-		t.Errorf("the legacy record kept %s, want %s", rec.RequestHash, newHash)
-	}
-	// The user could not have recorded a personal agent's open.
-	rec.RequestHash = requestHash(legacyOpenIdentity{Personal: caller.Endpoint().Session(), Name: "login", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "run it"})
-	if err := e.Store.PutEpicOp(rec); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.OpenEpicFor(ctx, theUser, req); !isCode(err, fault.Conflict) {
-		t.Errorf("the user replaying a personal agent's legacy op: %v", err)
-	}
-}
-
 // A retry of a close the user recorded and that died part way honours the
 // request it is: --dry-run reports what the retry would do and does none of
 // it, and a --hub the Epic is not of is refused, before anything is killed
 // or its record touched.
 func TestTheUsersCloseReplayHonoursDryRunAndHub(t *testing.T) {
 	e, term, hub := operatorCloseWorld(t)
-	hash, _, err := e.closeHashes(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
+	hash, err := e.closeHash(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +359,7 @@ func TestACloseRecordsOnlyTheHubsItsEpicIsOf(t *testing.T) {
 func TestACloseReplayKeepsTheHubThatAdmittedIt(t *testing.T) {
 	e, term, _ := closeWorld(t)
 	hub := physical(t, t.TempDir())
-	hash, _, err := e.closeHashes(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
+	hash, err := e.closeHash(closer{op: theUser}, CloseRequest{Session: "session:epic", Force: true})
 	if err != nil {
 		t.Fatal(err)
 	}

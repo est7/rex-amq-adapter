@@ -119,23 +119,23 @@ type closer struct {
 
 func (c closer) personal() bool { return c.op.Personal() }
 
-// closeHashes is the closeIdentity hash of r for c, read before any lock: a personal
-// agent's Hub (its session without one), or for any other Operator the Hub
-// the Epic's lifecycle records, which only its open writes; legacy is the
-// hash the same request had before v0.27, "" when c could not have made it.
-func (e Env) closeHashes(c closer, r CloseRequest) (hash, legacy string, err error) {
+// closeHash is the closeIdentity hash of r for c, read before any lock: a
+// personal agent's Hub (its session without one), or for any other Operator
+// the Hub the Epic's lifecycle records, which only its open writes.
+func (e Env) closeHash(c closer, r CloseRequest) (string, error) {
 	id := closeIdentity{Session: r.Session, Force: r.Force}
 	if c.personal() {
 		id.HubDir = c.me.Hub.Dir()
 		if c.me.Hub == "" {
 			id.Personal = c.me.Session()
 		}
-		return requestHash(id), requestHash(legacyCloseIdentityOf(c.me, r)), nil
+		return requestHash(id), nil
 	}
+	var err error
 	if id.HubDir, err = e.epicHubDir(r.Session); err != nil {
-		return "", "", err
+		return "", err
 	}
-	return requestHash(id), "", nil
+	return requestHash(id), nil
 }
 
 // closeSettle is what a close may settle once its locks are released: the
@@ -186,14 +186,14 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return res, fmt.Errorf("%w: %s does not work in %s", ErrRefused, op.Agent.Handle, r.Hub)
 		}
 	}
-	hash, legacy, err := e.closeHashes(c, r)
+	hash, err := e.closeHash(c, r)
 	if err != nil {
 		return res, err
 	}
 	// A recorded close is looked up before the link: the run that recorded
 	// it may have removed the link before it died.
 	if r.OpID != "" {
-		if out, done, err := e.replayClose(ctx, c, r, hash, legacy, settle); done || err != nil {
+		if out, done, err := e.replayClose(ctx, c, r, hash, settle); done || err != nil {
 			return out, err
 		}
 	}
@@ -207,7 +207,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 		return res, err
 	}
 	defer unlock()
-	if done, err := e.closedAlready(c, r, hash, legacy, &res, settle); done || err != nil {
+	if done, err := e.closedAlready(c, r, hash, &res, settle); done || err != nil {
 		return res, err
 	}
 	epic, err := e.closeTarget(c, r.Session)
@@ -248,9 +248,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return res, err
 		}
 		if found {
-			if same, err := e.opHashMatches(&prev, hash, legacy, false); err != nil {
-				return res, err
-			} else if !same {
+			if !opHashMatches(prev, hash) {
 				return res, errOpConflict(store.EpicOpClose, r.OpID)
 			}
 			rec = &prev // a run of the same close got here meanwhile
@@ -380,24 +378,13 @@ func (e Env) linksToEpic(session string) ([]core.Link, error) {
 	return out, nil
 }
 
-// legacyCloseIdentityOf is the identity a close request r from personal
-// agent me had before v0.27: its Hub key (its session when it has none), the
-// Epic, and --force.
-func legacyCloseIdentityOf(me core.Endpoint, r CloseRequest) legacyCloseIdentity {
-	id := legacyCloseIdentity{Hub: string(me.Hub), Session: r.Session, Force: r.Force}
-	if me.Hub == "" {
-		id.Personal = me.Session()
-	}
-	return id
-}
-
 // closedAlready answers a close of an Epic whose lifecycle is closed (its
 // tombstone) for a caller of the Hub (or the session) that it was linked to:
 // changed false, nothing killed again; with an op id not seen yet it is
 // recorded closed, so its replay answers the same. done is false when the
 // Epic is not closed, or the tombstone names another Hub. The caller holds
 // LockEpicLifecycle and then LockLifecycle.
-func (e Env) closedAlready(c closer, r CloseRequest, hash, legacy string, res *CloseResult, settle *closeSettle) (bool, error) {
+func (e Env) closedAlready(c closer, r CloseRequest, hash string, res *CloseResult, settle *closeSettle) (bool, error) {
 	lc, ok, err := e.Store.EpicLifecycle(r.Session)
 	if err != nil || !ok || lc.State != store.EpicClosed {
 		return false, err
@@ -421,9 +408,7 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash, legacy string, res *C
 		return true, err
 	}
 	if found {
-		if same, err := e.opHashMatches(&prev, hash, legacy, false); err != nil {
-			return true, err
-		} else if !same {
+		if !opHashMatches(prev, hash) {
 			return true, errOpConflict(store.EpicOpClose, r.OpID)
 		}
 		authorized()
@@ -442,7 +427,7 @@ func (e Env) closedAlready(c closer, r CloseRequest, hash, legacy string, res *C
 // is false when there is none, and the close goes on as a new one. The op id
 // of another request (another Hub, another session, another --force) is
 // refused.
-func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash, legacy string, settle *closeSettle) (res CloseResult, done bool, err error) {
+func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash string, settle *closeSettle) (res CloseResult, done bool, err error) {
 	opID := r.OpID
 	unlockEpic, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
@@ -453,9 +438,7 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash, le
 	if err != nil || !found {
 		return res, err != nil, err
 	}
-	if same, err := e.opHashMatches(&op, hash, legacy, r.DryRun); err != nil {
-		return CloseResult{OpID: opID}, true, err
-	} else if !same {
+	if !opHashMatches(op, hash) {
 		return CloseResult{OpID: opID}, true, errOpConflict(store.EpicOpClose, opID)
 	}
 	// --hub holds for a replay too: a Hub the Epic was of when its close
