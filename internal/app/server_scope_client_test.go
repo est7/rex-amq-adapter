@@ -194,3 +194,52 @@ func TestAJobsCallerIsCheckedOnItsRecordsServer(t *testing.T) {
 		t.Fatalf("the job's caller: %+v %v; want %s, as its record's server shows", loc, err, viewBlock)
 	}
 }
+
+// Hub ring, missing client: a personal agent on a server no client reaches
+// is not rung through the caller's server, and nothing panics.
+func TestAHubRingNeverReachesAPersonalAgentThroughAMissingClient(t *testing.T) {
+	hub := physical(t, t.TempDir())
+	e, term := notifyWorld(t)
+	add(t, e, seed{Handle: "claude-77", Kind: core.Claude, Role: core.PersonalRole, Server: otherServer, BlockID: "block:claude-77",
+		SessionID: "session:claude-77", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	if err := e.AMQ.EnsureMailbox(context.Background(), e.Paths.Root(), "claude-77"); err != nil {
+		t.Fatal(err)
+	}
+	e.RexOn = func(server string) Terminal {
+		if server == fakeServer {
+			return term
+		}
+		return nil // no client reaches the other server
+	}
+	panicked := func() (p any) {
+		defer func() { p = recover() }()
+		_, _ = notify(t, e, NotifyRequest{Ref: "inbox:1", EventID: "e-1", Hub: hub})
+		return nil
+	}()
+	if got := unreadMail(t, e, "claude-77"); panicked != nil || len(got) != 0 {
+		t.Fatalf("a ring of the Hub with no client for %s: panic %v, claude-77's mail %d", otherServer, panicked, len(got))
+	}
+}
+
+// Park and tab follow, missing client: a departure on a server no client
+// reaches follows no tab through the caller's server, even where the
+// caller's server has a window of the same id.
+func TestAParkWithNoClientForItsServerFollowsNoTabHere(t *testing.T) {
+	e, term := tabWorld(t, placeholder, "block:a", "block:b")
+	ctx := context.Background()
+	gone := seed{Handle: "pi-77", Kind: core.Pi, Server: otherServer, BlockID: "block:a",
+		SessionID: "session:s", WindowID: "window:1", AgentPID: os.Getpid(), AdoptedAt: e.Now()}
+	add(t, e, gone)
+	add(t, e, seed{Handle: "pi-78", Kind: core.Pi, Server: otherServer, BlockID: "block:b",
+		SessionID: "session:s", WindowID: "window:1", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	e.RexOn = nil // e.Rex is this server; nothing reaches the other
+	if err := e.park(ctx, recordOf(t, e, "pi-77"), "block_gone"); err != nil {
+		t.Fatal(err)
+	}
+	term.mu.Lock()
+	renamed := append([]string(nil), term.renamedTabs...)
+	term.mu.Unlock()
+	if len(renamed) != 0 {
+		t.Fatalf("pi-77's park on %s renamed tabs of %s: %v", otherServer, fakeServer, renamed)
+	}
+}
