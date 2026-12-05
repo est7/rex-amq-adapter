@@ -237,7 +237,7 @@ func (e Env) probeAdoption(ctx context.Context, loc Location, kind core.Kind, in
 		p.holder = &holderVerdict{holder: own, reason: reason, gone: gone}
 	}
 	_, isConsult, cerr := e.consultOfAdoption(in.Consult, p.server, p.blk, kind)
-	if cerr == nil && p.blk.SessionID != "" && needsAdmission(own, hasOwn, p.blk, isConsult) {
+	if cerr == nil && p.blk.SessionID != "" && needsAdmission(own, hasOwn, p.server, p.blk, isConsult) {
 		probeCwd := p.cwd
 		if probeCwd == "" && hasOwn {
 			probeCwd = own.Cwd
@@ -423,7 +423,7 @@ func (e Env) commitAdoption(ctx context.Context, p adoptionProbe, kind core.Kind
 	// it takes now is not the one it was admitted with (a launcher label that
 	// names a role for an agent that had none): that is admitted again, and a
 	// refusal leaves its identity and lease as they were.
-	stays := hasOwn && own.Live() && own.SessionID == blk.SessionID
+	stays := hasOwn && own.Live() && own.sessionKey() == (core.SessionKey{Server: server, SessionID: blk.SessionID})
 	admits := !stays || role != own.Role
 	hubKey := core.HubKey("")
 	// A consult's process is admitted from its launch receipt alone, as its
@@ -748,9 +748,10 @@ func adoptRole(own agent, hasOwn bool, blk rex.Block) string {
 	return core.Role(blk.Label)
 }
 
-// needsAdmission reports whether an adoption in blk will run session admission.
-func needsAdmission(own agent, hasOwn bool, blk rex.Block, isConsult bool) bool {
-	stays := hasOwn && own.Live() && own.SessionID == blk.SessionID
+// needsAdmission reports whether an adoption in blk, on server, will run
+// session admission.
+func needsAdmission(own agent, hasOwn bool, server string, blk rex.Block, isConsult bool) bool {
+	stays := hasOwn && own.Live() && own.sessionKey() == (core.SessionKey{Server: server, SessionID: blk.SessionID})
 	if isConsult {
 		return !stays || own.Role != core.ConsultantRole
 	}
@@ -958,7 +959,7 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 		case reason == core.ReasonPlainSession, reason == core.ReasonNoPersonal && f.Policy != core.HostEpic && !f.Crew:
 			// Refused for the agents that run here, not for what the session
 			// is: name them, and the move that frees the session (OWL-36).
-			notice = core.PersonalRefusalNotice(server, session, blockers(recs, session, h, layout))
+			notice = core.PersonalRefusalNotice(server, session, blockers(recs, core.SessionKey{Server: server, SessionID: session}, h, layout))
 		case reason == core.ReasonNoPersonal:
 			notice = "AMQ: this Rex session is an Epic's, and a personal agent lives only in a Hub session, so this agent got no AMQ identity, mailbox, or lease. Start the personal agent in a Rex session of its own, in the Hub directory."
 		}
@@ -970,14 +971,14 @@ func (e Env) evaluateAdmission(recs []agent, server, session string, h core.Hand
 	return admissionOutcome{role: role, hubKey: key, facts: f}, nil
 }
 
-// blockers are the live agents of session, other than h, that keep a
+// blockers are the live agents of session (on its server), other than h, that keep a
 // newcomer from the personal role there (core.Blocker): plain agents and
 // workers. layout (block -> window, nil when unknown) tells whether each is
 // alone in its window.
-func blockers(recs []agent, session string, h core.Handle, layout map[string]string) []core.Blocker {
+func blockers(recs []agent, session core.SessionKey, h core.Handle, layout map[string]string) []core.Blocker {
 	var out []core.Blocker
 	for _, r := range recs {
-		if !r.Live() || r.Handle == h || r.SessionID != session || !core.RoleCaps(r.Role).Crew() {
+		if !r.Live() || r.Handle == h || r.sessionKey() != session || !core.RoleCaps(r.Role).Crew() {
 			continue
 		}
 		b := core.Blocker{Handle: r.Handle, Role: r.Role, Window: r.WindowID}

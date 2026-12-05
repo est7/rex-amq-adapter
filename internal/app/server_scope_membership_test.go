@@ -107,3 +107,51 @@ func TestReviveIsLinkedOnlyByALinkToItsOwnServer(t *testing.T) {
 		t.Errorf("the Epic %s on %s reads as linked by a link to %s on %s", reviveSess, fakeServer, reviveSess, otherServer)
 	}
 }
+
+// Admission: a personal agent resumed in a pane of this server, from a lease
+// on another server whose block is gone, is admitted here afresh. Its old
+// session had the same id, but it is another session, and a worker runs in
+// this one.
+func TestATakeoverFromAnotherServerIsAdmittedAgain(t *testing.T) {
+	e, term, hub := hubWorld(t)
+	gone := &fakeTerm{gone: true}
+	e.RexOn = func(server string) Terminal {
+		if server == otherServer {
+			return gone
+		}
+		return term
+	}
+	add(t, e, seed{Handle: "codex-11", Kind: core.Codex, Role: implementerRole, Server: fakeServer, BlockID: "block:b",
+		SessionID: "session:s", WindowID: "window:2", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	add(t, e, seed{Handle: "pi-77", Kind: core.Pi, Role: core.PersonalRole, Server: otherServer, BlockID: "block:q",
+		SessionID: "session:s", WindowID: "window:9", AgentPID: os.Getpid(), AgentSessionID: "conv-77", Cwd: hub, AdoptedAt: e.Now()})
+
+	if _, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: "block:a"}, HookInput{SessionID: "conv-77", AgentPID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := e.agentAt("block:a"); err != nil || ok && got.Role == core.PersonalRole {
+		t.Fatalf("the personal agent of %s took over block:a in session:s of %s beside codex-11 without admission: %+v %v %v", otherServer, fakeServer, got.Identity, ok, err)
+	}
+}
+
+// Admission: a personal agent refused for the workers of its session is told
+// the workers of that session on its own server, not those of another
+// server's session of the same id.
+func TestAnAdmissionRefusalNamesOnlyItsOwnServersWorkers(t *testing.T) {
+	e, _, _ := hubWorld(t)
+	add(t, e, seed{Handle: "codex-11", Kind: core.Codex, Role: implementerRole, Server: fakeServer, BlockID: "block:b",
+		SessionID: "session:s", WindowID: "window:2", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	add(t, e, seed{Handle: "codex-77", Kind: core.Codex, Role: implementerRole, Server: otherServer, BlockID: "block:z",
+		SessionID: "session:s", WindowID: "window:9", AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+
+	r, err := e.Hook(context.Background(), EventSessionStart, core.Pi, Location{Block: "block:a"}, HookInput{SessionID: "conv-a", AgentPID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Notice, "codex-11") {
+		t.Fatalf("the refusal does not name the local worker: %q", r.Notice)
+	}
+	if strings.Contains(r.Notice, "codex-77") {
+		t.Errorf("the refusal names codex-77 of %s as a worker of session:s on %s: %q", otherServer, fakeServer, r.Notice)
+	}
+}
