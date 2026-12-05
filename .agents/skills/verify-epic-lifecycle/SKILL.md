@@ -17,7 +17,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 
 ## Coverage & Sync Record
 
-- **Sync commit**: `79c86993d8c96775c1d2cf97c05daa0fe12799c87f9c78dfc5c9d4f57e6373ef96b414f2b`
+- **Sync commit**: `79c86993d8c96775c1d2cf97c05daa0fe12799c8`
 - **Covered Epic lifecycle files & functions**:
   - `internal/store/epic_lifecycle.go`: `EpicLifecycle`, `EpicLifecycle.Advance`, `NoteHandBack`, `NoteHandBackOp`, `LatestHandBack`, `HandBackRef.Accepts`, `EpicOpRecord`, `EpicOpRecord.Advance`, `PutEpicOp`, `DeleteEpicOp`, `EpicOps`, `LockEpicLifecycle`
   - `internal/store/policy.go`: `SessionPolicy` (`OpenOpID`), `SessionPolicy`, `PutSessionPolicy`, `SessionPolicies`
