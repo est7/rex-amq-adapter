@@ -38,42 +38,82 @@ const (
 // Every outcome, including errors, is reported as a progress marker: amq
 // needs one to decide whether to retry.
 func (e Env) Inject(ctx context.Context, r InjectRequest) core.Outcome {
-	o := e.injectLeased(ctx, r)
-	_ = e.Store.RecordInject(r.Handle, o, e.Now()) // the log is diagnostic; the marker is the contract
+	o, rang := e.injectLeased(ctx, r)
+	e.recordInject(ctx, r.Handle, rang, o) // the log is diagnostic; the marker is the contract
 	e.checkUnsupervisedStuck(ctx, r, o)
 	return o
 }
 
+// recordInjectFor bounds taking h's ledger lock to log an attempt, whatever
+// is left of the caller's deadline.
+const recordInjectFor = time.Second
+
+// recordInject logs o in h's inject history under h's ledger lock, which
+// forgetting h takes, and only while h is still the occupant the attempt
+// saw: holding the lease it rang (rang), or, when it found none, running
+// nowhere still. An attempt that outlived its occupant (the handle forgotten
+// meanwhile) leaves nothing for the handle's next holder.
+func (e Env) recordInject(ctx context.Context, h core.Handle, rang *agent, o core.Outcome) {
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordInjectFor)
+	defer cancel()
+	unlock, err := e.Store.LockLedger(lctx, h)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if rang != nil {
+		if held, _ := e.stillLeased(*rang); !held {
+			return
+		}
+	} else if now, ok, err := e.agentOf(h); err != nil || !ok || now.Live() {
+		return
+	}
+	_ = e.Store.RecordInject(h, o, e.Now())
+}
+
+// stillLeased reports whether rec's handle, read again, is live in the
+// lease rec was read with. Writers of an occupant's state that read it
+// before taking its ledger lock check this under that lock, so a write never
+// lands after the handle was forgotten (forgetIdentity) or taken by another.
+func (e Env) stillLeased(rec agent) (bool, error) {
+	now, ok, err := e.agentOf(rec.Handle)
+	if err != nil || !ok {
+		return false, err
+	}
+	return now.Live() && rec.lease != nil && sameLease(*now.lease, *rec.lease), nil
+}
+
 // injectLeased finds the block r's handle runs in from its lease (spec §4.3),
 // and rings the doorbell there under that block's lock. It only reads the
-// lease: a holder found gone is the collector's to release.
-func (e Env) injectLeased(ctx context.Context, r InjectRequest) core.Outcome {
+// lease: a holder found gone is the collector's to release. rang is the
+// record whose lease the attempt used, nil when it found none.
+func (e Env) injectLeased(ctx context.Context, r InjectRequest) (o core.Outcome, rang *agent) {
 	rec, o, ok := e.leasedAgent(r.Handle)
 	if !ok {
-		return o
+		return o, nil
 	}
 	if reason, gone := incarnationGone(rec.Server, rec.lease.Incarnation); gone {
-		return core.Outcome{Progress: core.Failed, Code: "holder_gone", Note: "the lease's process is gone (" + reason + "); collection releases it"}
+		return core.Outcome{Progress: core.Failed, Code: "holder_gone", Note: "the lease's process is gone (" + reason + "); collection releases it"}, &rec
 	}
 	unlock, err := e.Store.LockInject(ctx, rec.BlockID)
 	if err != nil {
-		return deferredErr("inject_locked", err)
+		return deferredErr("inject_locked", err), &rec
 	}
 	defer unlock()
 	// The lease may have moved while this waited for the block: the block
 	// locked is then not the agent's, and the doorbell is rung again there.
 	now, o, ok := e.leasedAgent(r.Handle)
 	if !ok {
-		return o
+		return o, nil
 	}
 	if now.Server != rec.Server || now.BlockID != rec.BlockID {
-		return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}
+		return core.Outcome{Progress: core.Deferred, Code: "lease_moved", Note: "the lease moved from " + rec.BlockID + " to " + now.BlockID}, &now
 	}
 	on := e
 	if e.RexOn != nil && now.Server != "" {
 		on.Rex = e.RexOn(now.Server)
 	}
-	return on.inject(ctx, r, now)
+	return on.inject(ctx, r, now), &now
 }
 
 // leasedAgent is h with its lease; ok is false with the outcome to report
@@ -172,7 +212,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
-		e.markAnnounced(cctx, r.Root, r.Handle, wake)
+		e.markAnnounced(cctx, r.Root, rec, wake)
 	}
 	return o
 }
@@ -395,14 +435,20 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 	return o
 }
 
-// markAnnounced records ids as announced, keeping only ids still unread.
-// Failure to update the ledger only risks a repeated announcement.
-func (e Env) markAnnounced(ctx context.Context, root string, h core.Handle, ids []string) {
+// markAnnounced records ids as announced to rec, keeping only ids still
+// unread, while rec's handle still holds the lease rec was read with
+// (stillLeased). Failure to update the ledger only risks a repeated
+// announcement.
+func (e Env) markAnnounced(ctx context.Context, root string, rec agent, ids []string) {
+	h := rec.Handle
 	unlock, err := e.Store.LockLedger(ctx, h)
 	if err != nil {
 		return
 	}
 	defer unlock()
+	if held, _ := e.stillLeased(rec); !held {
+		return
+	}
 	prior, err := e.Store.Announced(h)
 	if err != nil {
 		return

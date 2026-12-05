@@ -208,7 +208,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if a.Unread > 0 {
 		unread, err := amq.Unread(e.Paths.Root(), string(a.Agent.Handle))
 		if err == nil {
-			e.markAnnounced(ctx, e.Paths.Root(), a.Agent.Handle, unread)
+			e.markAnnounced(ctx, e.Paths.Root(), a.Agent, unread)
 		}
 	}
 	return r, nil

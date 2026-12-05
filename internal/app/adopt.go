@@ -1139,8 +1139,7 @@ func (e Env) noteWindow(ctx context.Context, to agent, note string) error {
 		return err
 	}
 	defer unlock()
-	now, ok, err := e.agentOf(to.Handle)
-	if err != nil || !ok || !now.Live() || to.lease == nil || !sameLease(*now.lease, *to.lease) {
+	if held, err := e.stillLeased(to); err != nil || !held {
 		return err
 	}
 	return e.Store.AddWindowNote(to.Handle, note)
