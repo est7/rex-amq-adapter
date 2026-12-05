@@ -238,8 +238,8 @@ func softWrapped(rows []textRow, width int, text string, w wrapModel) bool {
 }
 
 // brokenCopy reports whether rows are text with only line breaks added, a
-// break swallowing at most one space: what any renderer could draw for text,
-// whatever its geometry.
+// break swallowing any part of the run of spaces it falls in: what any
+// renderer could draw for text, whatever its geometry.
 func brokenCopy(rows []textRow, text string) bool {
 	var from func(i int, rest string) bool
 	from = func(i int, rest string) bool {
@@ -250,10 +250,16 @@ func brokenCopy(rows []textRow, text string) bool {
 			return false
 		}
 		rest = rest[len(rows[i].text):]
-		if i+1 < len(rows) && strings.HasPrefix(rest, " ") && from(i+1, rest[1:]) {
-			return true
+		if i+1 == len(rows) {
+			return rest == ""
 		}
-		return from(i+1, rest)
+		run := len(rest) - len(strings.TrimLeft(rest, " "))
+		for k := run; k >= 0; k-- {
+			if from(i+1, rest[k:]) {
+				return true
+			}
+		}
+		return false
 	}
 	return len(rows) > 0 && from(0, text)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -71,12 +72,16 @@ func TestAnOSCSequenceInAnEmptyAgyBoxTakesTheDoorbell(t *testing.T) {
 }
 
 // wrapTerm draws its fakeTerm's input box as Claude Code does: a ruled box
-// whose text wraps at word boundaries onto indented rows of width cols; a
-// word longer than a row starts on a fresh row and is split at the edge.
+// whose text wraps at word boundaries onto indented rows of width cols,
+// swallowing the run of spaces it breaks at; a word longer than a row
+// starts on a fresh row and is split at the edge.
 type wrapTerm struct {
 	*fakeTerm
 	cols int
 }
+
+// wrapWords splits a line into its words, each with the spaces before it.
+var wrapWords = regexp.MustCompile(`( *)([^ ]+)`)
 
 func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 	if b != block {
@@ -88,15 +93,16 @@ func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 	var rows []string
 	for _, para := range strings.Split(text, "\n") { // a newline the user typed
 		row := ""
-		for i, word := range strings.Split(para, " ") {
+		for i, m := range wrapWords.FindAllStringSubmatch(para, -1) {
+			spaces, word := m[1], m[2]
 			switch {
 			case i == 0:
-				row = word
-			case len(row)+1+len(word) > w.cols:
+				row = spaces + word
+			case len(row)+len(spaces)+len(word) > w.cols:
 				rows = append(rows, row)
 				row = word
 			default:
-				row += " " + word
+				row += spaces + word
 				continue
 			}
 			for len(row) > w.cols {
@@ -104,7 +110,7 @@ func (w *wrapTerm) CaptureVT(ctx context.Context, b string) (string, error) {
 				row = row[w.cols:]
 			}
 		}
-		rows = append(rows, row)
+		rows = append(rows, row+para[len(strings.TrimRight(para, " ")):]) // trailing spaces typed
 	}
 	rule := strings.Repeat("─", w.cols+2)
 	return "\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n❯ " + strings.Join(rows, "\n  ") + "\n\x1b[38;2;136;136;136m" + rule + "\x1b[0m\n  \x1b[38;2;153;153;153m? for shortcuts\x1b[0m\n", nil
@@ -196,10 +202,21 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 // competing rise to working confirms nothing while it may still sit in the
 // box, and its pending record stays.
 func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T) {
-	for _, rises := range []bool{true, false} {
+	for _, tc := range []struct {
+		cols    int
+		selfBin string
+		rises   bool
+	}{
+		{40, "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", true},
+		{40, "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", false},
+		// A wrap swallows both spaces of a run in the path.
+		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/rex-amq-adapter", true},
+		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/rex-amq-adapter", false},
+	} {
+		rises := tc.rises
 		e, term := wrapEnv(t, "", false)
-		term.cols = 40
-		e.SelfBin = "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
+		term.cols = tc.cols
+		e.SelfBin = tc.selfBin
 		if rises {
 			term.wrote = func(string, string) {
 				term.mu.Lock()
@@ -218,7 +235,7 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 			t.Fatal(err)
 		}
 		if o.Progress == core.Accepted || o.Code != "not_submitted" || len(term.keys) != 0 || term.box == "" || !pending {
-			t.Errorf("rise=%v: %+v keys=%v box=%q pending=%v; want not_submitted, nothing erased, pending kept", rises, o, term.keys, term.box, pending)
+			t.Errorf("%d cols, rise=%v: %+v keys=%v box=%q pending=%v; want not_submitted, nothing erased, pending kept", tc.cols, rises, o, term.keys, term.box, pending)
 		}
 	}
 }
