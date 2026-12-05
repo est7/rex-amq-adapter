@@ -361,8 +361,9 @@ an open killed while git-slot assigns leaves it `dispatched`, and a retry
 with the same `--op-id` marks it `uncertain` and never asks for a second
 slot; a retry after the lease was recorded resumes the slot while git-slot
 still holds that lease. An open that fails before Rex created its session
-(an untrusted slot, a refused `session.create`, a hook that failed after
-the slot was attached) releases its slot; when Rex may have created the
+(an untrusted slot, a `--cwd` the slot has no counterpart of, a refused
+`session.create`, a hook that failed after the slot was attached) releases
+its slot; when Rex may have created the
 session, the slot stays with it. A slot git-slot kept (`dirty`,
 `unpushed_commits`) or whose release is unknown stays listed. A design Epic,
 a directory outside git, or `git-slot` not on `PATH` starts the lead in
@@ -376,7 +377,7 @@ git-slot's code (`worktree_<code>`); an open the folder-trust gate refuses
 in `--cwd` asks git-slot for nothing, and a Git lookup that cannot finish
 (cancelled, timed out) is an error, never "not a git repository". The slot
 is not parked when the Epic closes. `epic list` (with no Hub configured too,
-then the caller's own) lists every Epic worktree not yet released, under
+then the caller's own, or all of them for you) lists every Epic worktree not yet released, under
 `slots`: its state (`held`, `kept`, `dispatched`, `uncertain`), slot, path,
 branch, Epic, reason, and the `next_action` that settles it. It links
 the Epic to the personal agent's Hub (or its session, with no Hub), or for
