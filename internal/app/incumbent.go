@@ -126,9 +126,9 @@ func (e Env) holderGone(ctx context.Context, q agent) (reason string, gone bool)
 	if reason, gone := incarnationGone(q.Server, q.lease.Incarnation); gone {
 		return reason, true
 	}
-	on := e
-	if e.RexOn != nil && q.Server != "" {
-		on.Rex = e.RexOn(q.Server)
+	on, err := e.envOn(q.Server)
+	if err != nil {
+		return "", false
 	}
 	if q.lease.ServerInstance != "" {
 		srv, err := on.Rex.Whoami(ctx)

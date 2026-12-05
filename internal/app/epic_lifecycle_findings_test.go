@@ -468,7 +468,7 @@ func TestPutLinkAndCloseEpicForRaceNeverLeavesLiveLinkOnClosedEpic(t *testing.T)
 		inspectEntered := make(chan struct{})
 		releaseInspect := make(chan struct{})
 		var once sync.Once
-		e.Rex = &hookTerm{
+		gated := &hookTerm{
 			Terminal: term,
 			afterInspect: func(session string) {
 				if session == "session:epic" {
@@ -482,6 +482,8 @@ func TestPutLinkAndCloseEpicForRaceNeverLeavesLiveLinkOnClosedEpic(t *testing.T)
 				}
 			},
 		}
+		// The link reaches the Epic through its server's client (rexOf).
+		e.Rex, e.RexOn = gated, func(string) Terminal { return gated }
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

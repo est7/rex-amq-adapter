@@ -295,7 +295,7 @@ func TestAStartingAgyUnderAPassiveApprovePlanIsNotBlocked(t *testing.T) {
 		if err := unplant(e.Store, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		o, err := e.observeStartup(context.Background(), block, "")
+		o, err := e.observeStartup(context.Background(), Location{Server: fakeServer, Block: block}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

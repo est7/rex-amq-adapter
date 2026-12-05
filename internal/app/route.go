@@ -34,20 +34,6 @@ func (e Env) recency(r agent) time.Time {
 	return at
 }
 
-// reachable reports whether personal agent r runs (a valid lease) where
-// Rex still shows its block.
-func (e Env) reachable(ctx context.Context, r agent) bool {
-	if !r.Live() || r.Role != core.PersonalRole || !placed(r) {
-		return false
-	}
-	on := e.Rex
-	if e.RexOn != nil && r.Server != "" {
-		on = e.RexOn(r.Server)
-	}
-	_, err := on.InspectBlock(ctx, r.BlockID)
-	return err == nil
-}
-
 // mostRecent is the candidate of the latest recency, ties going to the
 // lexicographically first handle; ok is false with no candidate.
 func (e Env) mostRecent(cands []agent) (best agent, ok bool) {

@@ -708,7 +708,11 @@ func (e Env) link(ctx context.Context, loc Location, epic string, link, dryRun b
 	if len(held) > 0 {
 		return held[0], false, nil
 	}
-	if err := e.checkLinkableEpic(ctx, e.Rex, epic); err != nil {
+	on, err := e.rexOf(l.Epic.Server)
+	if err != nil {
+		return l, false, err
+	}
+	if err := e.checkLinkableEpic(ctx, on, epic); err != nil {
 		return l, false, err
 	}
 	if dryRun {

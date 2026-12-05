@@ -176,12 +176,16 @@ func (e Env) observeActivity(ctx context.Context, recs []agent, policy ScreenPol
 			continue
 		}
 		at := e.Now().UTC()
-		snap, err := e.assessActivity(ctx, activityRequest{
-			Terminal: e.RexOn(r.Server),
-			Agent:    &r,
-			Block:    r.BlockID,
-			Policy:   policy,
-		})
+		term, err := e.rexOf(r.Server)
+		var snap activitySnapshot
+		if err == nil {
+			snap, err = e.assessActivity(ctx, activityRequest{
+				Terminal: term,
+				Agent:    &r,
+				Block:    r.BlockID,
+				Policy:   policy,
+			})
+		}
 		if err != nil {
 			out[r.Handle] = &core.ActivityObservation{Source: string(core.SignalRexStatus), Err: true, At: at}
 			continue

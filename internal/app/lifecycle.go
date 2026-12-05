@@ -240,11 +240,11 @@ func sameLease(a, b store.Lease) bool {
 func (e Env) settleDeparture(ctx context.Context, left agent) {
 	e.leaveSession(ctx, left)
 	// The tab is on the record's server, which collection may not be on.
-	on := e
-	if e.RexOn != nil && left.Server != "" {
-		on.Rex = e.RexOn(left.Server)
+	if on, err := e.envOn(left.Server); err != nil {
+		fmt.Fprintf(Diagnostics, "follow the tab %s of %s: %v\n", left.WindowID, left.Handle, err)
+	} else {
+		on.followTab(ctx, left.Server, left.SessionID, left.WindowID)
 	}
-	on.followTab(ctx, left.SessionID, left.WindowID)
 	if err := e.finishDeparture(ctx, left); err != nil {
 		fmt.Fprintf(Diagnostics, "finish the departure of %s: %v\n", left.Handle, err)
 	}
@@ -475,8 +475,10 @@ func (e Env) forgetIdentity(ctx context.Context, h core.Handle) error {
 // false when Rex could not say: an unreachable or failing server cannot prove
 // the agent is gone, and the record stands.
 func (e Env) parkIfGone(ctx context.Context, rec agent) (observed bool, err error) {
-	on := e
-	on.Rex = e.RexOn(rec.Server)
+	on, err := e.envOn(rec.Server)
+	if err != nil {
+		return false, nil
+	}
 	b, err := on.observeBinding(ctx, rec)
 	if err != nil {
 		return false, nil

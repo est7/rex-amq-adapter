@@ -127,9 +127,9 @@ func (s Session) tab(w string) string {
 // each follower tab of s to the agent left in it.
 func (e Env) CollectSession(ctx context.Context, s Session) error {
 	err := errors.Join(e.followMoves(ctx, s), e.collect(ctx, s.reconciles))
-	on := e
-	if e.RexOn != nil && s.server != "" {
-		on.Rex = e.RexOn(s.server)
+	on, oerr := e.envOn(s.server)
+	if oerr != nil {
+		return errors.Join(err, oerr)
 	}
 	if fresh, lerr := on.loadSession(ctx, s.server, s.id); lerr == nil {
 		s = fresh

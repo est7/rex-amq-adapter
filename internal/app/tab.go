@@ -17,25 +17,27 @@ import (
 // racing a split, or a user renaming a tab to the very label the adapter
 // would give it, is not told apart.
 
-// followBlockTab follows the tab block is in now (followTab).
-func (e Env) followBlockTab(ctx context.Context, block string) {
+// followBlockTab follows the tab block, on server, is in now (followTab). e
+// is bound to server.
+func (e Env) followBlockTab(ctx context.Context, server, block string) {
 	blk, err := e.Rex.InspectBlock(ctx, block)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "read the tab of %s: %v\n", block, err)
 		return
 	}
-	e.followTab(ctx, blk.SessionID, blk.WindowID)
+	e.followTab(ctx, server, blk.SessionID, blk.WindowID)
 }
 
-// followTab brings window, a tab of session, to the pane label of the one
-// agent in it, beside any panes without an agent, when it is a follower tab
-// (core.FollowTab). Like a pane label
-// it is advice: a failure is reported, and nothing else depends on it.
-func (e Env) followTab(ctx context.Context, session, window string) {
+// followTab brings window, a tab of session on server, to the pane label of
+// the one agent of that server in it, beside any panes without an agent,
+// when it is a follower tab (core.FollowTab). e is bound to server. Like a
+// pane label it is advice: a failure is reported, and nothing else depends
+// on it.
+func (e Env) followTab(ctx context.Context, server, session, window string) {
 	if session == "" || window == "" {
 		return
 	}
-	s, err := e.loadSession(ctx, "", session)
+	s, err := e.loadSession(ctx, server, session)
 	if err == nil {
 		err = e.followTabs(ctx, s, window)
 	}
@@ -80,7 +82,7 @@ func (e Env) followTabIn(ctx context.Context, s Session, window string, recs []a
 	}
 	want, agents := "", 0
 	for _, r := range recs {
-		if !r.Live() || (s.server != "" && r.Server != s.server) || !slices.Contains(blocks, r.BlockID) {
+		if !r.Live() || r.Server != s.server || !slices.Contains(blocks, r.BlockID) {
 			continue
 		}
 		agents++

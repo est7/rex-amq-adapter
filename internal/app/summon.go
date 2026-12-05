@@ -944,13 +944,14 @@ func (e Env) launch(ctx context.Context, caller agent, s Session, split bool, la
 	if split {
 		return e.Rex.NewSplit(ctx, s.id, caller.BlockID, label, cwd, cmd)
 	}
-	return e.openTab(ctx, s.id, label, cwd, cmd)
+	return e.openTab(ctx, core.SessionKey{Server: s.server, SessionID: s.id}, label, cwd, cmd)
 }
 
 // openTab opens a tab of its own in session, in the background, running
 // cmd in a block labelled label, and records the tab as one that follows
-// its agent's pane label (core.FollowTab).
-func (e Env) openTab(ctx context.Context, session, label, cwd string, cmd []string) (string, error) {
+// its agent's pane label (core.FollowTab). e is bound to session's server.
+func (e Env) openTab(ctx context.Context, key core.SessionKey, label, cwd string, cmd []string) (string, error) {
+	session := key.SessionID
 	window, block, err := e.Rex.NewWindow(ctx, session, label, label, cwd, cmd)
 	if err != nil {
 		return "", err
@@ -961,7 +962,7 @@ func (e Env) openTab(ctx context.Context, session, label, cwd string, cmd []stri
 	// The agent runs from the moment the tab opens: an adoption that
 	// followed the tab before it was recorded found a named tab it does not
 	// own and left it, so follow it once more now that it is.
-	e.followTab(ctx, session, window)
+	e.followTab(ctx, key.Server, session, window)
 	return block, nil
 }
 

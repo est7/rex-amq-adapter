@@ -90,7 +90,11 @@ func (e Env) sessionRecord(ctx context.Context, kind core.Kind, session string) 
 		}
 		switch {
 		case isJob && hasRec:
-			if shown, err := e.showsJob(ctx, rec.BlockID, rec, job); err != nil || !shown {
+			on, err := e.envOn(rec.Server)
+			if err != nil {
+				return agent{}, err
+			}
+			if shown, err := on.showsJob(ctx, rec.BlockID, rec, job); err != nil || !shown {
 				return agent{}, fmt.Errorf("%w now (it was last in %s), so it has no AMQ identity until one does", ErrJobNotShown, rec.BlockID)
 			}
 		case isJob:
