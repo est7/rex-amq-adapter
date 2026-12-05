@@ -569,12 +569,11 @@ CommitDepart ==
 
 \* An occupant leaves state named for its handle while it runs: window notes,
 \* activity recency (a personal agent's prompt), its ledger, inject log,
-\* titles, and turn. The live guard is atomic with the write because the
-\* writers that read h before writing (noteWindow, adopt.go; recordInject
-\* and markAnnounced, inject.go) recheck under h's ledger lock that h still
-\* holds the lease they read (stillLeased), and forgetting takes that lock
-\* (forgetIdentity, lifecycle.go): a write read for an occupant since
-\* forgotten never lands.
+\* titles, and turn. The live guard is atomic with the write because every
+\* writer of that state rechecks under h's ledger lock that h still holds
+\* the lease it read, acquired at the same time (stillLeased and
+\* writeOccupied, inject.go), and forgetting takes that lock (forgetIdentity,
+\* lifecycle.go): a write read for an occupant since forgotten never lands.
 OccupantWrites(h) ==
     /\ leases[h].live
     /\ ~occupant[h]

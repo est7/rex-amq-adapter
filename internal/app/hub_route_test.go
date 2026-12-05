@@ -76,7 +76,7 @@ func TestHubNotifyMostRecent(t *testing.T) {
 	if res, err := notify(t, e, NotifyRequest{Ref: "inbox:1", EventID: "ev-tie", Hub: root}); err != nil || res.To != "claude-01" {
 		t.Fatalf("a tie: %+v %v", res, err)
 	}
-	e.touchActivity(recordNamed(t, e, "codex-03"))
+	e.touchActivity(context.Background(), recordNamed(t, e, "codex-03"))
 	for _, c := range []struct {
 		r    NotifyRequest
 		want core.Handle

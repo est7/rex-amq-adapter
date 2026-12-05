@@ -57,6 +57,9 @@ func (e Env) syncTitle(ctx context.Context, kind core.Kind, event string, rec ag
 		return ""
 	}
 	defer unlock()
+	if held, err := e.stillLeased(rec); err != nil || !held {
+		return ""
+	}
 	given := ""
 	shown, err := e.Store.TitlesShown(rec.Handle)
 	if err == nil && carried && shown[session] != want {
@@ -81,14 +84,13 @@ func (e Env) syncTitle(ctx context.Context, kind core.Kind, event string, rec ag
 func (e Env) refreshTitle(ctx context.Context, rec agent) {
 	want, err := e.conversationTitle(ctx, rec)
 	if err == nil {
-		var unlock func()
-		if unlock, err = e.Store.LockLedger(ctx, rec.Handle); err == nil {
-			defer unlock()
-			var shown map[string]string
-			if shown, err = e.Store.TitlesShown(rec.Handle); err == nil {
-				err = e.Store.SetTitleState(rec.Handle, core.TrackTitle(rec.Kind, want, shown[rec.Session()]))
+		err = e.writeOccupied(ctx, rec, func() error {
+			shown, err := e.Store.TitlesShown(rec.Handle)
+			if err != nil {
+				return err
 			}
-		}
+			return e.Store.SetTitleState(rec.Handle, core.TrackTitle(rec.Kind, want, shown[rec.Session()]))
+		})
 	}
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "title of %s: %v\n", rec.Handle, err)
@@ -128,6 +130,9 @@ func (e Env) askTask(ctx context.Context, kind core.Kind, event string, rec agen
 		return ""
 	}
 	defer unlock()
+	if held, err := e.stillLeased(rec); err != nil || !held {
+		return ""
+	}
 	asked, err := e.Store.TaskAsked(rec.Handle)
 	if err == nil && asked != session {
 		if err = e.Store.SetTaskAsked(rec.Handle, session); err == nil && rec.Task == "" {

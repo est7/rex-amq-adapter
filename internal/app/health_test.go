@@ -263,7 +263,7 @@ func TestClaudeStopFailureReportsOnceAndMarksTheAgentRun(t *testing.T) {
 		t.Fatalf("a new turn left the mark: %+v", m)
 	}
 	// So does time, when the agent never takes another turn.
-	if err := e.markTurnError(rec); err != nil || !e.flagged(rec) {
+	if err := e.markTurnError(context.Background(), rec); err != nil || !e.flagged(rec) {
 		t.Fatalf("re-mark: %v", err)
 	}
 	*now = now.Add(core.StalledFor + time.Minute)
@@ -715,7 +715,7 @@ func TestTurnErrorHooksFromAnotherAgentInThePaneAreIgnored(t *testing.T) {
 		term.fgs = map[string]rex.Process{}
 	}
 	term.fgs["block:c"] = rex.Process{PID: live.Process.Pid, Name: "claude"}
-	if err := e.markTurnError(rec); err != nil {
+	if err := e.markTurnError(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	loc := Location{Server: "unix:///fake.sock", Block: "block:c"}
@@ -750,7 +750,7 @@ func TestTurnErrorRoutingThroughTheHook(t *testing.T) {
 
 	e, _, orch, _, _, desktop := healthWorld(t)
 	claude04(t, e)
-	if err := e.markTurnError(orch); err != nil {
+	if err := e.markTurnError(context.Background(), orch); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Hook(context.Background(), EventStopFailure, core.Claude, loc, failure); err != nil {
@@ -822,7 +822,7 @@ func TestTurnErrorHooksNamingNoSessionFromAnotherProcessAreIgnored(t *testing.T)
 		term.fgs = map[string]rex.Process{}
 	}
 	term.fgs["block:c"] = rex.Process{PID: live.Process.Pid, Name: "claude"}
-	if err := e.markTurnError(rec); err != nil {
+	if err := e.markTurnError(context.Background(), rec); err != nil {
 		t.Fatal(err)
 	}
 	marked, _, err := e.Store.TurnError("claude-04")
