@@ -95,6 +95,10 @@ type cockpitScope struct {
 	personal core.Handle     // --personal: a filter
 	named    []core.Endpoint // the endpoint --personal names, for a session-keyed link
 	self     *agent          // the personal caller or the one matched
+	// agentSession is the caller's own session when it is an agent
+	// (personal or standalone), "" for the user: the Epic worktrees opened
+	// with no Hub it may see are those opened from it (scopeSlots).
+	agentSession string
 }
 
 // matches reports whether link l is in the scope.
@@ -141,6 +145,9 @@ func (e Env) ReadCockpitView(ctx context.Context, getenv func(string) string, re
 		}
 	}
 	scope, err := e.cockpitScope(op, req)
+	if err == nil && op.Agent != nil {
+		scope.agentSession = op.Agent.SessionID
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -255,9 +262,9 @@ type EpicSlot struct {
 }
 
 // scopeSlots are the Epic worktrees not yet released of scope's Hub, and
-// those opened with no Hub: a personal agent's own, or, for the user (a
-// caller that is no agent), every one, so none is left unlisted when the
-// personal agent that opened it is gone.
+// those opened with no Hub: an agent's own (the session it opened them
+// from), or, for the user (a caller that is no agent), every one, so none
+// is left unlisted when the agent that opened it is gone.
 func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {
@@ -273,9 +280,9 @@ func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
 			if a.Hub != scope.hubDir {
 				continue
 			}
-		case scope.self != nil:
-			// An Epic opened with no Hub: its personal agent's.
-			if a.PersonalSessionID != scope.self.SessionID {
+		case scope.agentSession != "":
+			// An Epic opened with no Hub is the agent's that opened it.
+			if a.OpenerSessionID != scope.agentSession {
 				continue
 			}
 		}

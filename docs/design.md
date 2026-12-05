@@ -2406,8 +2406,9 @@ writes nothing (not even a trust grant under a root) and a replay of an
 opened Epic reconciles it whatever git-slot can do now; it lists Rex's
 sessions for `PriorSessions` under that lock just before asking, as
 before. `--dry-run` follows the same order without writing: the op record
-(refused, or previewed as a replay), then the checks, then the op's
-acquisition.
+(refused, or previewed as a replay, also when its first run created a
+session it did not record and `adoptCreated` would find it, decided by
+`createdSession`), then the checks, then the op's acquisition.
 
 Ownership is git-slot's lease alone. `releaseSlot` runs `git-slot park
 <slot> --lease <lease>` (detached from the caller's context, 40 s) and
@@ -2867,9 +2868,9 @@ linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `hand_back`,
 `has_view`). A closed Epic is unlinked, so it leaves the summary. `slots`
 (`EpicSlot`, `scopeSlots`) lists every Epic worktree of the scope's Hub not
 yet released (`held`, `dispatched`, `kept`, `uncertain`), with its reason and
-`next_action`, and every one made with no Hub: a personal agent sees its
-own, and a caller that is no agent (the user) sees them all, so one whose
-personal agent is gone stays listed.
+`next_action`, and those made with no Hub: an agent (personal or
+standalone) sees the ones opened from its own session, and a caller that is
+no agent (the user) sees them all, so one whose agent is gone stays listed.
 
 `epic show [S]` inside Rex reads `ReadSessionView` instead (`viewReader`), and
 ignores `--hub` and `--personal`: the session's lead reads its

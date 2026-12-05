@@ -410,7 +410,10 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		hash = o.hash(id)
 	}
-	by := acquirer{hub: o.hub.Dir(), personalSession: o.personalSession(), server: o.server, hash: hash}
+	by := acquirer{hub: o.hub.Dir(), server: o.server, hash: hash}
+	if op.Agent != nil {
+		by.session = op.Agent.SessionID
+	}
 	if r.DryRun {
 		// The open's checks in its order, writing nothing: the op id's
 		// record first, then what an allocation needs.
@@ -425,7 +428,14 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 				if err := sameOpenOp(prev, hash, o.server); err != nil {
 					return EpicResult{OpID: r.OpID}, err
 				}
-				if prev.SessionID != "" {
+				session := prev.SessionID
+				if session == "" {
+					// What the retry would find its first run created.
+					if session, _, err = e.createdSession(ctx, prev, name); err != nil {
+						return EpicResult{OpID: r.OpID}, err
+					}
+				}
+				if session != "" {
 					// The retry reconciles the Epic its first run opened.
 					preview.Replayed = true
 					return preview, nil
