@@ -18,8 +18,8 @@
  *
  * The box is modelled as "empty", "ours" or "user_draft", and OursInBox as
  * telling "ours" from "user_draft" exactly. Since OWL-37 goal 02 the Go check
- * is wrap-aware rather than whitespace-blind: rows must be verbatim runs of
- * the doorbell broken only where the box's drawn width forces a wrap, so a
+ * is wrap-aware rather than whitespace-blind: one row must be the doorbell
+ * verbatim, or several rows what every plausible layout of it draws, so a
  * respaced or re-broken copy is "user_draft", as the model assumes.
  *   - internal/app/hook.go        (Hook, announce, recordTurn, recordTurnIdleAt)
  *   - internal/app/title.go       (PaneTitle, healTurnIdle, healTurnIdleCAS)
