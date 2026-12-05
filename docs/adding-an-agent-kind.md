@@ -155,24 +155,39 @@ Make the changes in this order; each step has tests before the next.
 1. **Kind & activity profile** — `internal/core/identity.go`: add the constant, accept it in
    `ParseKind`, include it in `InProcess` if section 3 chose in-process, and in
    `Notifies` if the user's notification hooks reach it. Extend `TestParseKind`.
-   Add its `HarnessProfile` in `internal/core/activity.go` (`OSCWorkingIsTurn`:
-   whether OSC 7501 `working` strictly implies a foreground turn rather than
-   background tasks, `MaxQuiet`, passive-banner rules, and self-denying
-   countdown support); all production activity reads go through
-   `internal/app/activity.go` (`assessActivity`) rather than calling
-   `ProgramStatus` directly.
+   Add its detection profile `internal/detect/profiles/<kind>.toml` and its
+   kind to `supported` in `internal/detect/profile.go` (`[harness]`: the OSC
+   app names that identify an unlaunched pane, `osc_working_is_turn` (whether
+   OSC 7501 `working` strictly implies a foreground turn rather than
+   background tasks) and `max_quiet`; `[[status_overrides]]` for a passive
+   banner, `[[dialogs]]` for its trust and self-denying dialogs, and
+   `[[states]]` for every state it can show). The profile is validated
+   strictly when the binary starts; every rule id starts with `<kind>.`. All
+   production reads of a pane (`ProgramStatus`, `CaptureVT`) and of a screen
+   (`detect.Evaluate`, `detect.PlainText`) go through
+   `internal/app/activity.go`, the observation adapter (its guard test is
+   `TestObservationConfinedToTheAdapter`).
    Add its configuration directory to `core.Dirs` / `core.HarnessDirs` in
    `internal/core/harness.go`, its transcript reader (`Read`, `Cwd`) in
    `internal/transcript/transcript.go` if transcripts are stored on disk, and
    include it in `askTask` in `internal/app/title.go` if its start hook fires
    before the user's first prompt.
-2. **Input box** (typed-doorbell kinds) — `internal/screen/promptbox.go`,
-   `inputBox`: add a case. Reuse `ruledBox` when the layout is a glyph under a
-   rule (Claude, agy); follow the Codex case when wrapped rows share a
-   background. Add the captures from 2.2 to `internal/screen/testdata/` as
-   `rex-<kind>-*.ansi` (replace account emails, user names, and home paths with
-   equal-length neutral text) and assert empty, typed, `BoxHolds` on the
-   wrapped draft, and the cleared box in `internal/screen/rex_test.go`.
+2. **Input box and fixtures** — the profile's `[prompt_box]` names one of
+   detect's recognizers: `ruled` for a glyph under a rule (Claude, agy),
+   `glyph_bg_continuation` when wrapped rows share a background (Codex),
+   `between_rules` (Pi). A layout none of them reads needs a new recognizer
+   in `internal/detect/evaluate.go`, with fixtures, not a new profile
+   feature; it must report the box's drawn width, since a doorbell is ours
+   only as the renderer wraps it there. Add the captures from 2.2 to
+   `internal/detect/testdata/` as `rex-<kind>-*.ansi` (replace account
+   emails, user names, and home paths with equal-length neutral text), and
+   one `[[fixture]]` per declared state to `testdata/fixtures.toml`
+   (provenance `rex-captured` or `synthetic`, the OSC status beside it, and
+   what detect and each consumer should conclude): a declared state without
+   one fails `TestEveryDeclaredStateHasItsFixture`, and
+   `TestEachCoverageFixtureDrivesItsConsumers` runs each through the
+   doorbell, startup, close and blocked-look paths. Include a wrapped draft
+   of the doorbell captured at a narrow width.
 3. **Hook input** — `internal/app/env.go` `HookInput` and
    `internal/app/hook.go` `normalize`: map the agent's field names onto
    `SessionID` and `StopHookActive`. Add the tool-shell session variable from

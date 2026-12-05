@@ -665,6 +665,7 @@ Inspect state:
 rex-amq-adapter agent list          # agents in this Rex session: handle, kind, role, tab, state, unread
 rex-amq-adapter agent list --all    # also this session's departed agents reserved for a resume, and the personal agents ordinary views leave out
 rex-amq-adapter agent list --fields handle,agent_session_id,cwd,delivery   # any field of an agent, as JSON off a terminal
+rex-amq-adapter agent list --fields handle,activity   # looks at each pane: its state, and the detect rule behind it
 rex-amq-adapter epic show --fields lifecycle,obligations,hand_back   # a session's view (its watcher writes it; its lead and a linked personal agent read it)
 rex-amq-adapter stream events       # stream this session's agents and mail as NDJSON (read-only; --tab, --session S, --all: every session, offline handles included)
 rex-amq-adapter stream panel        # (you, not an agent) events of this session plus its panel: label, crew, attention, view, cockpit
@@ -822,8 +823,11 @@ resolves the Hub directories, `internal/blob` caps message bodies,
 `internal/guide` embeds the agent guide's topics, `internal/trust` carries
 folder trust, `internal/install` writes the hooks and settings, and
 `internal/transcript` reads each harness's own transcript.
-`internal/screen` is the input-box classifier ported from
-[herdr-amq-adapter](https://github.com/est7/herdr-amq-adapter).
+`internal/detect` judges a pane's status and screen by its harness's
+embedded profile (input box, trust and countdown dialogs, status overrides,
+the shell prompt revive types at); its box recognizers and dialog rules are
+ported in part from the classifier of
+[herdr-amq-adapter](https://github.com/est7/herdr-amq-adapter) and herdr-projects.
 `docs/design.md` §9 lists every package.
 
 Run one test suite at a time: e2e hooks that exceed their budget under
@@ -861,4 +865,4 @@ duties, the code to change, and the end-to-end checks to pass.
 
 ## License
 
-MIT. `internal/screen` is ported from herdr-projects (MIT); see `internal/screen/testdata/NOTICE.md`.
+MIT. Parts of `internal/detect` are ported from herdr-projects (MIT); see `internal/detect/testdata/NOTICE.md`.

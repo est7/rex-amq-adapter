@@ -1,5 +1,16 @@
 # Formal & Fuzz Verification Findings (`fix/s3-doorbell-screen-watchdog`)
 
+> **Since OWL-37 goal 02 (detect boundary):** `internal/screen` is gone. Its
+> box, trust and countdown logic lives in `internal/detect` (`evaluate.go`,
+> the `profiles/*.toml`), judged through `detect.Evaluate`; `Inspect`,
+> `Check`, `BoxHolds` and `TrustScreen` are one `Verdict` (`Box`,
+> `OursInBox`, `Dialog`, `Override`, `Blocker`, `RuleID`), `HarnessProfile`
+> is the profile's `Tuning`, and `inspectSurface` is `inspectBox`. The
+> findings below cite the symbols as they were when each was fixed; their
+> regression cases moved to `internal/detect/*_test.go` with the fixtures.
+> `OursInBox` is now wrap-aware (S7): a respaced or re-broken doorbell is a
+> user draft and is never erased.
+
 Sync commit audited: `f431e7bf9eb7ffc067b0c5c254eeb621385ccf79` (prior baseline audited at `f7382c1505acc9a7f3ee5de73959371fe91d3a10`)
 
 ## Summary
