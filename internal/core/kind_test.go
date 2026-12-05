@@ -1,12 +1,15 @@
 package core
 
 import (
+	"fmt"
 	"go/ast"
+	"go/constant"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,47 +67,69 @@ func TestKindInventoryCoreContracts(t *testing.T) {
 	}
 }
 
-// Kinds lists exactly the Kind constants the package declares, read from its
-// source apart from the list, so a declared harness cannot be left out of the
-// inventory and every contract test over it.
-func TestKindsListsEveryDeclaredKind(t *testing.T) {
+// declaredKinds are the Kind constants the package declares, whatever their
+// spelling: its non-test files, plus extra sources, type-checked, with every
+// package-level constant of type Kind read from the type scope.
+func declaredKinds(t testing.TB, extra ...string) []Kind {
+	t.Helper()
+	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var declared []Kind
+	var parsed []*ast.File
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)
+		pf, err := parser.ParseFile(fset, f, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			v, ok := n.(*ast.ValueSpec)
-			if !ok {
-				return true
-			}
-			if id, ok := v.Type.(*ast.Ident); !ok || id.Name != "Kind" {
-				return true
-			}
-			for _, val := range v.Values {
-				if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					s, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					declared = append(declared, Kind(s))
-				}
-			}
-			return true
-		})
+		parsed = append(parsed, pf)
 	}
-	slices.Sort(declared)
+	for i, src := range extra {
+		pf, err := parser.ParseFile(fset, fmt.Sprintf("extra%d.go", i), src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, pf)
+	}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	pkg, err := conf.Check("github.com/est7/rex-amq-adapter/internal/core", fset, parsed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := pkg.Scope().Lookup("Kind").Type()
+	var out []Kind
+	for _, name := range pkg.Scope().Names() {
+		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), kind) {
+			if k := Kind(constant.StringVal(c.Val())); !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Kinds lists exactly the Kind constants the package declares, read from its
+// type-checked source apart from the list, so a declared harness cannot be
+// left out of the inventory and every contract test over it; the check fails
+// on a declared kind the list omits, however it is spelled.
+func TestKindsListsEveryDeclaredKind(t *testing.T) {
 	listed := Kinds()
 	slices.Sort(listed)
-	if len(declared) == 0 || !slices.Equal(declared, listed) {
+	if declared := declaredKinds(t); len(declared) == 0 || !slices.Equal(declared, listed) {
 		t.Errorf("declared kinds %q, Kinds() %q", declared, listed)
+	}
+	for _, decl := range []string{
+		`const Gemini Kind = "gemini"`,
+		`const Gemini = Kind("gemini")`,
+		`const Gemini Kind = "gem" + "ini"`,
+	} {
+		if declared := declaredKinds(t, "package core\n\n"+decl+"\n"); slices.Equal(declared, listed) || !slices.Contains(declared, Kind("gemini")) {
+			t.Errorf("%s: a declared kind missing from Kinds() passed: %q", decl, declared)
+		}
 	}
 }
