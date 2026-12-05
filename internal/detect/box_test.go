@@ -346,29 +346,37 @@ func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
 	for _, tc := range []struct {
 		name, vt, doorbell      string
 		fresh, fill, unmeasured bool
+		// broken: the rows are the text with line breaks only, so the box
+		// may hold the doorbell under some geometry.
+		broken bool
 	}{
-		{"one row", one(doorbell), doorbell, true, true, true},
-		{"wrapped at a space", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), doorbell, true, true, true},
-		{"a row filled to the edge", box("AMQ doorbell: 1 unread msgs,", "for agy-01"), exact, true, true, true},
-		{"a newline typed where a narrower box would wrap", box("AMQ doorbell: 1 unread", "msgs, for agy-01"), exact, false, false, false},
-		{"a long word started on a fresh row", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq-ad", "apter/bin/x now"), long, true, false, false},
-		{"a long word started where the row ends", box("AMQ doorbell: 1 unread, do /", "opt/homebrew/opt/rex-amq-ada", "pter/bin/x now"), long, false, true, false},
-		{"a long word split short of the edge", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq", "-adapter/bin/x now"), long, false, false, false},
-		{"a short word split", box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), doorbell, false, false, false},
-		{"a blank row at the bottom", box("AMQ doorbell: 1 unread", "message(s) for agy-01", ""), doorbell, false, false, false},
-		{"a space left at the break", box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), doorbell, false, false, false},
-		{"broken where the word fits", box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), doorbell, false, false, false},
-		{"a broken line", box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), doorbell, false, false, false},
-		{"an extra indent", box("AMQ doorbell: 1 unread", " message(s) for agy-01"), doorbell, false, false, false},
-		{"a trailing space", box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), doorbell, false, false, false},
-		{"a no-break space for a space", one("AMQ doorbell: 1 unread message(s)\u00a0for agy-01"), doorbell, false, false, false},
-		{"a doubled space", one("AMQ doorbell:  1 unread message(s) for agy-01"), doorbell, false, false, false},
-		{"a dropped space", one("AMQ doorbell:1 unread message(s) for agy-01"), doorbell, false, false, false},
-		{"a word joined", one("AMQ doorbell: 1 unreadmessage(s) for agy-01"), doorbell, false, false, false},
-		{"a trailing addition", one(doorbell + " please"), doorbell, false, false, false},
+		{"one row", one(doorbell), doorbell, true, true, true, false},
+		{"wrapped at a space", box("AMQ doorbell: 1 unread", "message(s) for agy-01"), doorbell, true, true, true, false},
+		{"a row filled to the edge", box("AMQ doorbell: 1 unread msgs,", "for agy-01"), exact, true, true, true, false},
+		{"a newline typed where a narrower box would wrap", box("AMQ doorbell: 1 unread", "msgs, for agy-01"), exact, false, false, false, true},
+		{"a long word started on a fresh row", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq-ad", "apter/bin/x now"), long, true, false, false, false},
+		{"a long word started where the row ends", box("AMQ doorbell: 1 unread, do /", "opt/homebrew/opt/rex-amq-ada", "pter/bin/x now"), long, false, true, false, false},
+		{"a long word split short of the edge", box("AMQ doorbell: 1 unread, do", "/opt/homebrew/opt/rex-amq", "-adapter/bin/x now"), long, false, false, false, true},
+		{"a short word split", box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), doorbell, false, false, false, true},
+		{"a blank row at the bottom", box("AMQ doorbell: 1 unread", "message(s) for agy-01", ""), doorbell, false, false, false, false},
+		{"a space left at the break", box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), doorbell, false, false, false, true},
+		{"broken where the word fits", box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), doorbell, false, false, false, true},
+		{"a broken line", box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), doorbell, false, false, false, false},
+		{"an extra indent", box("AMQ doorbell: 1 unread", " message(s) for agy-01"), doorbell, false, false, false, true},
+		{"a trailing space", box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), doorbell, false, false, false, false},
+		{"a no-break space for a space", one("AMQ doorbell: 1 unread message(s)\u00a0for agy-01"), doorbell, false, false, false, false},
+		{"a doubled space", one("AMQ doorbell:  1 unread message(s) for agy-01"), doorbell, false, false, false, false},
+		{"a dropped space", one("AMQ doorbell:1 unread message(s) for agy-01"), doorbell, false, false, false, false},
+		{"a word joined", one("AMQ doorbell: 1 unreadmessage(s) for agy-01"), doorbell, false, false, false, false},
+		{"a trailing addition", one(doorbell + " please"), doorbell, false, false, false, false},
 	} {
 		if v := judge(t, "agy", tc.vt, tc.doorbell); v.Box != BoxDraft || v.OursInBox != tc.unmeasured {
 			t.Errorf("%s under agy's profile: %+v, want ours=%v", tc.name, v, tc.unmeasured)
+		}
+		// Whatever the geometry, a box that may hold the doorbell is never
+		// read as empty of it: only a typed edit of its text is.
+		if v := judge(t, "agy", tc.vt, tc.doorbell); v.MayHoldDoorbell != (tc.fresh || tc.fill || tc.unmeasured || tc.broken) {
+			t.Errorf("%s: MayHoldDoorbell=%v", tc.name, v.MayHoldDoorbell)
 		}
 		if got := oursUnder(t, "agy", tc.vt, tc.doorbell, fresh); got != tc.fresh {
 			t.Errorf("%s under a fresh-row renderer: ours=%v, want %v", tc.name, got, tc.fresh)

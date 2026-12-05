@@ -49,7 +49,9 @@ func (p *profile) evaluate(in Input) Verdict {
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
-			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell, p.wrap())
+			rows := p.textRows(box)
+			v.OursInBox = softWrapped(rows, box.width, in.Doorbell, p.wrap())
+			v.MayHoldDoorbell = v.OursInBox || brokenCopy(rows, in.Doorbell)
 		}
 	}
 	for _, o := range p.override {
@@ -233,6 +235,27 @@ func softWrapped(rows []textRow, width int, text string, w wrapModel) bool {
 		}
 	}
 	return plausible > 0
+}
+
+// brokenCopy reports whether rows are text with only line breaks added, a
+// break swallowing at most one space: what any renderer could draw for text,
+// whatever its geometry.
+func brokenCopy(rows []textRow, text string) bool {
+	var from func(i int, rest string) bool
+	from = func(i int, rest string) bool {
+		if i == len(rows) {
+			return rest == ""
+		}
+		if rows[i].text == "" || !strings.HasPrefix(rest, rows[i].text) {
+			return false
+		}
+		rest = rest[len(rows[i].text):]
+		if i+1 < len(rows) && strings.HasPrefix(rest, " ") && from(i+1, rest[1:]) {
+			return true
+		}
+		return from(i+1, rest)
+	}
+	return len(rows) > 0 && from(0, text)
 }
 
 // wrapUnit is a run of spaces and the segment after it, up to the next

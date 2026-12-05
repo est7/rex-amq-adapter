@@ -252,8 +252,12 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 	if !ok {
 		return core.Outcome{}, true
 	}
-	if _, _, o, ok := e.eraseIfOurs(ctx, rec, pending); !ok {
+	erased, s, o, ok := e.eraseIfOurs(ctx, rec, pending)
+	if !ok {
 		return o, false
+	}
+	if !erased && s.Box == detect.BoxDraft && s.MayHoldDoorbell {
+		return core.Outcome{}, true // it may still be there: its record stays
 	}
 	if err := e.Store.ClearPending(rec.BlockID); err != nil {
 		return deferredErr("state_unwritable", err), false
@@ -321,13 +325,12 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		// the edge unpromoted so Pending stays intact if the box stays unreadable.
 		if tr := e.readTurn(rec); tr != nil && tr.Seq > c.PreTurnSeq {
 			if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
-				if surf.Box == detect.BoxDraft && surf.OursInBox {
-					c.Box = surf.Box
-					c.OursInBox = true
+				if surf.Box == detect.BoxDraft && surf.MayHoldDoorbell {
+					c.Box, c.OursInBox, c.MayRemain = surf.Box, surf.OursInBox, true
 				} else {
 					c.PostTurnSeq = tr.Seq
 					c.Box = detect.BoxMissing
-					c.OursInBox = false
+					c.OursInBox, c.MayRemain = false, false
 					break
 				}
 			}
@@ -337,13 +340,12 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 		if snap, err := e.assessActivity(ctx, activityRequest{Agent: &rec, Block: rec.BlockID, Policy: NoScreen}); err == nil {
 			if snap.External.Present() && snap.External.State == core.StateWorking && !c.PreOSCWorking {
 				if surf, err := e.inspectBox(ctx, e.Rex, rec.Kind, rec.BlockID, doorbell); err == nil {
-					if surf.Box == detect.BoxDraft && surf.OursInBox {
-						c.Box = surf.Box
-						c.OursInBox = true
+					if surf.Box == detect.BoxDraft && surf.MayHoldDoorbell {
+						c.Box, c.OursInBox, c.MayRemain = surf.Box, surf.OursInBox, true
 					} else {
 						c.PostOSCWorking = true
 						c.Box = detect.BoxMissing
-						c.OursInBox = false
+						c.OursInBox, c.MayRemain = false, false
 						break
 					}
 				}
@@ -366,7 +368,7 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 			return rexOutcome(err) // pending stays: the next attempt clears it
 		}
 		c.Box = surf.Box
-		c.OursInBox = surf.OursInBox
+		c.OursInBox, c.MayRemain = surf.OursInBox, surf.MayHoldDoorbell
 	}
 	o, cleanup := core.DecideConfirm(c)
 	if cleanup == core.ClearOurText {
@@ -381,9 +383,12 @@ func (e Env) confirm(ctx context.Context, rec agent, doorbell string, pre confir
 			// promoting any pre-timeout EmptiedTwice count.
 			c.EmptiedTwice = false
 			c.Box = fresh.Box
-			c.OursInBox = fresh.OursInBox
-			o, _ = core.DecideConfirm(c)
+			c.OursInBox, c.MayRemain = fresh.OursInBox, fresh.MayHoldDoorbell
+			o, cleanup = core.DecideConfirm(c)
 		}
+	}
+	if cleanup == core.KeepPending {
+		return o // the doorbell may still be in the box: its record stays
 	}
 	// Here the doorbell was submitted, erased, or is not in the box.
 	_ = e.Store.ClearPending(rec.BlockID) // a stale pending only costs one extra screen check
