@@ -226,3 +226,64 @@ func TestAStaleJoinNoteIsNotLeftForTheNextHolder(t *testing.T) {
 		t.Fatalf("the next holder of %s got the old occupant's notes: %q (%v)", target.Handle, notes, err)
 	}
 }
+
+// foregroundAfter runs after, then reports the block gone, when an
+// injector asks what runs in the block.
+type foregroundAfter struct {
+	Terminal
+	after func()
+}
+
+func (r foregroundAfter) Foreground(context.Context, string) (rex.Process, bool, error) {
+	r.after()
+	return rex.Process{}, false, rex.ErrNotFound
+}
+
+// An injector still ringing when its occupant's Epic is force-closed and
+// the handle forgotten logs nothing afterwards: the next holder of the
+// handle starts with no doorbell history.
+func TestALateInjectionLeavesNoHistoryForTheNextHolder(t *testing.T) {
+	ctx := context.Background()
+	e, term, operator := closeWorld(t)
+	term.windows["block:inject"] = "window:w"
+	const h = core.Handle("codex-05")
+	add(t, e, seed{Handle: h, Kind: core.Codex, Server: fakeServer, BlockID: "block:inject", SessionID: "session:epic", WindowID: "window:w", AdoptedAt: e.Now()})
+	injector := e
+	injector.RexOn = func(string) Terminal {
+		return foregroundAfter{Terminal: term, after: func() {
+			res, err := closeEpic(e, operator, CloseRequest{Session: "session:epic", Force: true, Asked: "close the test epic"})
+			if err != nil || !res.Changed || hasIdentity(e, h) {
+				t.Fatalf("setup: close the Epic: %+v %v", res, err)
+			}
+		}}
+	}
+	if o := injector.Inject(ctx, InjectRequest{Handle: h, Root: e.Paths.Root()}); o.Code != core.CodeBlockGone {
+		t.Fatalf("setup: the injection's outcome %+v, want block_gone", o)
+	}
+	if left := occupantFiles(t, e, h); len(left) != 0 {
+		t.Fatalf("a late injection outlived the forget: %v", left)
+	}
+	add(t, e, seed{Handle: h, Kind: core.Codex, Server: fakeServer, BlockID: "block:new", SessionID: "session:other", WindowID: "window:new", AdoptedAt: e.Now()})
+	if history, err := e.Store.InjectHistory(h); err != nil || len(history) != 0 {
+		t.Fatalf("the next holder of %s got the old occupant's doorbell history: %+v (%v)", h, history, err)
+	}
+}
+
+// An announcement confirmed after its occupant left and was forgotten (the
+// doorbell's confirmation outlived the close) writes no ledger for the
+// handle's next holder.
+func TestAStaleAnnouncementLeavesNoLedgerForTheNextHolder(t *testing.T) {
+	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
+	ctx := context.Background()
+	add(t, e, seed{Handle: "codex-05", Kind: core.Codex, Server: fakeServer, BlockID: "block:codex-05", SessionID: "session:s", WindowID: "window:1", AdoptedAt: time.Now()})
+	stale := recordOf(t, e, "codex-05")
+	past := time.Now()
+	add(t, e, seed{Handle: "codex-05", Kind: core.Codex, Server: fakeServer, BlockID: "block:codex-05", SessionID: "session:s", WindowID: "window:1", AdoptedAt: past, DepartedAt: &past, DepartReason: store.DepartEpicClosed})
+	if err := e.Store.ForgetIdentity("codex-05"); err != nil {
+		t.Fatal(err)
+	}
+	e.markAnnounced(ctx, e.Paths.Root(), stale, []string{"m1"})
+	if left := occupantFiles(t, e, "codex-05"); len(left) != 0 {
+		t.Fatalf("a stale announcement outlived the forget: %v", left)
+	}
+}

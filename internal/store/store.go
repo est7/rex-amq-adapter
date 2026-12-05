@@ -140,9 +140,9 @@ func (s Store) injectLog(h core.Handle) string {
 }
 
 // RecordInject appends an injector outcome to the handle's log. Its writers
-// (the handle's waker and the lead's watchdog) both run the injector
-// under the block's inject lock (Env.Inject), which also covers this write
-// and its trim.
+// (the handle's waker and the lead's watchdog, through Env.Inject) hold the
+// handle's ledger lock, which also covers this write and its trim, and
+// which forgetting the handle takes.
 func (s Store) RecordInject(h core.Handle, o core.Outcome, at time.Time) error {
 	if err := os.MkdirAll(s.P.injects(), 0o700); err != nil {
 		return err
