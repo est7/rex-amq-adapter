@@ -38,7 +38,7 @@ uses them so that typing is the last resort, not the only channel.
 |---|---|---|
 | OSC 7501 program status, read with `rex block call -b B program_status` | The agent's own report of `idle` / `working` / `done` / `blocked` (+ `kind`, `msg`, `owner.pid`) | executed: Claude reports `app=claude-code`, Codex `app=codex`; Claude ends a turn in `done`, Codex in `idle`; Claude reports `blocked kind=question` with the question text while AskUserQuestion is open |
 | `rex block call -b B process` | Foreground pid, name, argv, cwd of the block | executed |
-| `rex capture --format=vt` | Screen with SGR styling; a gap between words is a cursor-forward move (`ESC[1C`), not a space | executed: herdr's `screen.Check` classifies it unchanged (`empty` for placeholder text, `typed` for a draft); text matching must read the moves as gaps (`screen.TrustScreen`) |
+| `rex capture --format=vt` | Screen with SGR styling; a gap between words is a cursor-forward move (`ESC[1C`), not a space | executed: detect's decoder reads the moves as spaces (bounded), so its box recognizers see placeholder text as `empty` and a draft as `draft`, and its dialog rules match text with the gaps in place |
 | `rex block call -b B write {"data":…}` / `rex send` | Raw bytes to the pty; no bracketed paste is added | executed |
 | `REX_SESSION`, `REX_BLOCK`, `REX_SERVER` | Set in every Rex terminal; hooks and tools must inherit the pane's environment | executed; Codex shared-server exception below |
 | Codex `--no-daemon` | Keeps hooks and tools under the terminal-launched Codex process | executed with Codex 0.164.0 (2026-10-25): the shared server was parented by launchd and tool shells lacked `REX_BLOCK` / `REX_SESSION`; a separate Rex probe with `--no-daemon` inherited both, tools were descendants of its Codex process, and adapter `env` returned the assigned handle. This probe verified identity, not a full AMQ round trip |
@@ -53,7 +53,7 @@ uses them so that typing is the last resort, not the only channel.
 | Codex `SessionEnd` timeout | Clamped to 3 s | executed (startup warning) |
 | Codex approval dialog | Program status `blocked` with no `kind`; the screen classifier reads the box as `typed`; both defer a doorbell | reproduced (independent review, hook-less Codex in a scratch tab) |
 | Antigravity (`agy` 1.4.2–1.5.18) program status | `app=antigravity`; `working` / `done` / `idle`, and `blocked kind=permission` with the command while it asks to run one (or a passive `"Approve plan"` banner while the `>` prompt box remains interactive). In `agy` 1.5.18, OSC 7501 stays frozen at `working` after a turn finishes whenever a non-daemon background command or schedule timer remains active (`antigravity-cli#1915`), so `OSCWorkingIsTurn` is false for agy and the hook turn ledger owns turn activity | executed (`agy` 1.4.2, 1.5.18) |
-| Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain `Profile.MaxQuiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` on `executionNum=1` after `{"decision":"continue"}` in both `-p` and interactive `-i` modes, so the adapter keeps `StopHookActive = true` as the safe loop guard | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, Stop continuation, and Esc + `title` callback executed on `agy` 1.5.18 |
+| Antigravity hooks & title command | `~/.gemini/config/hooks.json` (or a project's `.agents/hooks.json`) maps a hook name to events `SessionStart`, `PreInvocation` (before each model call, with `invocationNum` starting at 0 each turn), `PostToolUse`, `Stop`; camelCase JSON in and out; `injectSteps` adds context, Stop `{"decision":"continue","reason":…}` keeps the turn going; no `SessionEnd`. Live probing on `agy` 1.5.18 (2026-11-26) showed: (a) cancelling a turn with Esc while a schedule timer is active fires no `Stop` hook, while the `"title"` command (`__internal pane-title --agent agy`) still transitions `agent_state` to `"idle"` with `conversation_id`, which heals stale `TurnWorking` -> `TurnIdle` immediately when the adapter's title command is enabled in `~/.gemini/antigravity-cli/settings.json` (installations with `/title off` or a foreign title command kept by `install setup` retain the profile's `max_quiet` watchdog visibility); (b) `Stop`'s `continuationActive` remained `false` on `executionNum=1` after `{"decision":"continue"}` in both `-p` and interactive `-i` modes, so the adapter keeps `StopHookActive = true` as the safe loop guard | located (`agy-customizations/docs/hooks.md`); SessionStart, PreInvocation, Stop continuation, and Esc + `title` callback executed on `agy` 1.5.18 |
 | Pi (0.84.2) extensions | A JavaScript or TypeScript file in `~/.pi/agent/extensions/` (or `pi -e <file>`) runs in Pi's process: `pi.on("session_start" / "before_agent_start" / "agent_start" / "agent_before_settle" / "agent_settled" / "session_shutdown")`, `before_agent_start` may return a `message` that joins the starting run, `pi.sendMessage(msg, { triggerTurn })` starts a turn when idle, `{ deliverAs: "steer" }` lands in a running turn, `agent_before_settle` may return `{ entries, continue: true }`; `session_shutdown.reason` is `quit`, `reload`, `new`, `resume`, or `fork`; Pi reports OSC 7501 (`app=pi`) | located (bundled docs and `types.d.ts`); every path the adapter uses executed |
 | Antigravity input box | `>` under a rule, continued to the next rule (Claude's layout with another glyph); `ctrl+u` clears it; bracketed paste + CR submits | executed |
 
@@ -108,7 +108,7 @@ The agent's reported state chooses the channel:
 | `working`, between tool calls | `PostToolUse` hook adds a notice as `additionalContext` (Antigravity: `PreInvocation` injects an ephemeral step before the next model call) | The notice is in the model context |
 | `working`, about to end its turn | `Stop` hook returns `decision: block` with the notice | Same; the agent keeps working |
 | user submits a prompt | `UserPromptSubmit` hook adds the notice as `additionalContext` | Same |
-| `idle` / `done` / `error` at its prompt (assessed by `core.AssessActivity` from the hook turn ledger + external status + `screen.Inspect`) | Injector types a doorbell (section 5) | Causal post-write edge: turn-ledger `Seq` rises, external status rises from non-working to `working`, or (when external status is absent or already frozen `working`) two consecutive empty-box polls (`EmptiedTwice`), fenced against our doorbell still sitting in the box |
+| `idle` / `done` / `error` at its prompt (assessed by `core.AssessActivity` from the hook turn ledger + external status + detect's `Verdict`) | Injector types a doorbell (section 5) | Causal post-write edge: turn-ledger `Seq` rises, external status rises from non-working to `working`, or (when external status is absent or already frozen `working`) two consecutive empty-box polls (`EmptiedTwice`), fenced against our doorbell still sitting in the box |
 | `blocked` (question, permission, auth) | Nothing; wait | — |
 | not running | Mail waits; the next `SessionStart` announces it | Same as hooks |
 | Pi, any state | Its extension watches the inbox and calls `pi.sendMessage`: a turn of its own when idle, `steer` into a running turn; `agent_before_settle` continues a run that would end with mail unread | The notice is in the model context; nothing is typed |
@@ -1115,7 +1115,7 @@ failing look is logged and swallowed, so it never stops the watcher.
    deferred with the same reason for 30 s (`core.Stuck`). Only a run of
    ledger- or supervisor-backed `agent_working` is exempt: a working agent hears
    of mail through its own hooks and drains it when its step ends, and a
-   ledger-backed turn that stays quiet past `Profile.MaxQuiet` (15 m) degrades
+   ledger-backed turn that stays quiet past its profile's `max_quiet` (15 m) degrades
    to `Unknown` (`stale_quiet`, deferred as `agent_state_unknown`) so it still
    enters watchdog visibility and transcript stall detection. Unbacked external
    working defers as `working_unconfirmed`, which is subject to `StuckFor` so a
@@ -1180,7 +1180,7 @@ failing look is logged and swallowed, so it never stops the watcher.
    keeps once in the Epic's Hub inbox (an `attention` entry) and rings the
    Hub's personal agent for. The episode ends when the prompt is gone. A Claude Code agent's permission dialog in an
    unattended session blocks the request itself when its clock runs out, so
-   it is no episode (`screen.SelfDenyingCountdown`): the dialog's footer is
+   it is no episode (the claude profile's `claude.permission_countdown` dialog, `self_denying`): the dialog's footer is
    the last one near the bottom with only the pane's chrome below it, and
    its countdown warning ("Claude Code will automatically block this request
    in M:SS, to avoid holding up an unattended session") starts on a line of
@@ -1267,9 +1267,13 @@ cannot change what happens to an agent. The same projection
   with `--json` or off a terminal they stay off stderr (the run's warnings).
 - Local state is read every second (identities and leases only when their
   directories changed), Rex every two seconds (the layout and each live agent's program
-  status). A new sample of an unchanged state is no change: `observed_at` and
-  `source` are left out of the comparison, so polling alone emits only
-  heartbeats. A failed look is reported and retried; only a failed write ends
+  status). An agent's `activity` also names the detect rule behind it
+  (`rule`: a profile's rule id such as `claude.box`, or detect's own
+  `unmatched_osc_blocked`, `no_box`, `no_screen`, `unidentified`), so a
+  misdetection names the rule that produced it. A new sample of an unchanged
+  state is no change: `observed_at`, `source` and `rule` (which depends on
+  whether that look captured the screen) are left out of the comparison, so
+  polling alone emits only heartbeats. A failed look is reported and retried; only a failed write ends
   the stream. SIGINT or SIGTERM ends it with status 130 (`interrupted`) or 143
   (`terminated`) after the frames already written.
 - Events are told once and only after the stream starts: the injector log is
@@ -1358,14 +1362,18 @@ lease is collection's.
 2. **Activity & input box (`internal/app/activity.go`, `core.AssessActivity`).**
    One unified observation boundary reads Claude's job supervisor or Rex's
    `program_status`, reads the incarnation-fenced hook turn ledger
-   (`turn/<handle>.json`, lock-free), and inspects the VT screen via
-   `screen.Inspect` (`BoxEmpty` / `BoxDraft` / `BoxMissing`, `OursInBox`,
-   `TrustPhrase`, `SelfDenyingCountdown`). Precedence: supervisor and modal
-   blocked (except agy's passive `"Approve plan"` banner over an interactive
-   empty or draft box) and trust screens outrank working; `TurnWorking` →
+   (`turn/<handle>.json`, lock-free), and has `internal/detect` judge the
+   status and the VT screen by the harness's profile (`detect.Evaluate` →
+   `Verdict`: `Box` empty / draft / missing, `OursInBox`, `Dialog` trust or
+   self-denying countdown, `Override` at rest, `Blocker`, and the `RuleID`
+   that decided it). Precedence: supervisor and modal blocked (except a
+   profile's status override, agy's passive `"Approve plan"` banner over an
+   interactive empty or draft box) and trust screens outrank working; a
+   blocked status that no override or dialog explains stays blocked
+   (`unmatched_osc_blocked`); `TurnWorking` →
    `InTurn{Backed:true}` (`agent_working`, healed by strictly newer at-rest
    external status and degraded to `Unknown(stale_quiet)` past `MaxQuiet`);
-   `TurnIdle` → `AtPrompt` (unless `Profile.OSCWorkingIsTurn` is true and
+   `TurnIdle` → `AtPrompt` (unless the profile's `osc_working_is_turn` is true and
    external `working` is strictly newer than `Turn.At`, yielding unbacked
    `working_unconfirmed`); nil ledger falls back to external status with
    `Backed:false`. Only `AtPrompt{BoxEmpty}` or `Unknown(no_signal, BoxEmpty)`
@@ -1379,8 +1387,13 @@ lease is collection's.
    `(!PreOSCReports || PreOSCWorking) && EmptiedTwice` — never on a pre-existing
    frozen `working` level, and never while `OursInBox` is still observed in the
    input box. Otherwise capture the box: if it holds
-   exactly our notice (`screen.BoxHolds`: the box only, whitespace ignored,
-   never the transcript), clear it with `ctrl+u` and report `deferred`; if it
+   exactly our notice (`Verdict.OursInBox`: the box only, never the
+   transcript; one row that is the notice verbatim, or rows that every
+   layout of the notice the profile's wrap geometry leaves open (its
+   `wrap_margin`, whether a word too long for a row starts on a fresh row)
+   draws the same; so a spacing edit, an early line break or a typed
+   trailing newline is the user's draft, and so is anything a geometry the
+   profile has not measured could also explain), clear it with `ctrl+u` and report `deferred`; if it
    holds anything else, leave it and report `deferred`. An unconfirmed write is
    never `failed`: amq does not retry a failed cohort until new mail arrives,
    and an idle agent fires no hook, so failing would strand the mail.
@@ -2554,7 +2567,7 @@ in their own blocks:
 5. Place. When the agent's block is still in the session, `paneFree` decides
    whether it may be typed into: no other handle leases it, its foreground is
    a shell (`isShell`), and its screen is a fresh shell's empty prompt it
-   positively recognises (`screen.ShellPromptEmpty`): exactly one prompt glyph
+   positively recognises (detect's `shell` profile, recognizer `shell_prompt`): exactly one prompt glyph
    on the whole screen, ending its last non-blank line, after a prompt text of
    a shape it knows with a glyph that shape draws (`promptShapes`: a theme's
    glyph alone, `user@host:path$`, fish's `user@host path>`, Fedora's
@@ -2796,7 +2809,7 @@ internal/crew/         crew and role prompt lookup across project, user, and bui
 internal/fsutil/       flock and atomic replace
 internal/rex/          rex CLI client: process, program_status, capture, write, block and window labels, whoami, block list, new window
 internal/amq/          wake check/start/repair/retire, mailbox registration, inbox listing (ported); read-only mailbox, header, and receipt readers
-internal/screen/       input-box classifier (ported from herdr-amq-adapter)
+internal/detect/       pure detection: a bounded VT decoder, one embedded TOML profile per harness (claude, codex, agy, pi, shell) with box recognizers, status overrides and dialogs, Evaluate -> Verdict with its rule id; fixtures.toml is the per-state coverage contract (ported in part from herdr-projects)
 internal/store/        identities and leases (invariants I1-I4), ledger, inject log, window notes, reservations, locks; the gateway's Hub- and session-keyed links, provenance, and quarantine; session policy, crew, view, grant, hand-back, artifacts, and Epic lifecycle; consult launch receipts; hub notify's dedup records; personal-agent activity (route)
 internal/hub/          the Hub directories: ME_HUB, else config.toml hub_dirs (hub add, hub remove), else ~/me, symlinks resolved
 internal/blob/         bounds a read's message bodies; the rest spills to cache/blobs/<sha256>.txt (0600)

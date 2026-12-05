@@ -12,20 +12,40 @@
  *   - internal/core/watchdog.go   (Stuck, MayMove, Delivered, Episode)
  *   - internal/app/watchdog.go    (watchdog, watchPeer, stepPeer, observe, report, watchStuckDelivery, checkUnsupervisedStuck)
  *   - internal/core/gateway.go    (Stealth)
- *   - internal/core/activity.go   (HarnessProfile, AssessActivity)
- *   - internal/app/activity.go    (assessActivity, readTurn, inspectSurface)
+ *   - internal/core/activity.go   (AssessActivity, fed detect's Verdict and the profile's Tuning)
+ *   - internal/app/activity.go    (assessActivity, readTurn, inspectBox)
+ *   - internal/detect/evaluate.go (Evaluate: Verdict.Box, OursInBox, MayHoldDoorbell)
  *   - internal/app/hook.go        (Hook, announce, recordTurn, recordTurnIdleAt)
  *   - internal/app/title.go       (PaneTitle, healTurnIdle, healTurnIdleCAS)
  *
+ * Oracle assumption. The box is modelled as "empty", "ours" or "user_draft",
+ * and one exact OursInBox check tells "ours" from "user_draft". Since OWL-37
+ * goal 02 the Go code splits that check in two:
+ *   - where the model fences (confirm's turn-ledger and OSC edges, the
+ *     timeout outcome, keeping Pending), Go reads MayHoldDoorbell, which
+ *     holds for every box whose rows are the doorbell's text with only line
+ *     breaks added, each break swallowing any part of the run of spaces it
+ *     falls in: whatever the renderer's geometry, whenever the model's box
+ *     is "ours" the fence holds;
+ *   - where the model erases (eraseIfOurs before ctrl+u), Go reads
+ *     OursInBox, which holds only when every plausible layout of the
+ *     doorbell draws the rows: never for "user_draft" (short of an
+ *     identical screen), and not for an "ours" wrapped where the profile's
+ *     geometry cannot tell it from an edit. That case is left in the box,
+ *     reported not_submitted, with Pending kept.
+ * So Go's runs are the model's with some erases withheld: the safety
+ * invariants carry over, and cleanup liveness is claimed only for
+ * unambiguous layouts.
+ *
  * Indivisible RPC / step boundaries modeled faithfully:
  *   - clearLeftover calls eraseIfOurs (inject.go:233-286):
- *       1) inspectSurface(CaptureVT) + OursInBox (InjClearLeftoverCapture)
+ *       1) inspectBox(CaptureVT) + OursInBox (InjClearLeftoverCapture)
  *       2) SendKeys("ctrl+u") (InjEraseSendKeys) — derives erasedUserDraft from actual box at keypress
  *       3) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail -> rex_error /
  *          InjEraseVerifyInterrupted -> cleanup_unverified) — clears Pending only when box verified empty
- *   - confirm-timeout cleanup calls inspectSurface -> DecideConfirm -> eraseIfOurs (inject.go:349-375):
- *       1) timeout inspectSurface + DecideConfirm (InjConfirmTimeoutCapture -> pre_erase_timeout)
- *       2) immediate pre-erase inspectSurface + OursInBox (InjPreEraseTimeoutCapture -> erase_timeout,
+ *   - confirm-timeout cleanup calls inspectBox -> DecideConfirm -> eraseIfOurs (inject.go:349-375):
+ *       1) timeout inspectBox + DecideConfirm (InjConfirmTimeoutCapture -> pre_erase_timeout)
+ *       2) immediate pre-erase inspectBox + OursInBox (InjPreEraseTimeoutCapture -> erase_timeout,
  *          or abort without ctrl+u and re-classify if user typed or box emptied)
  *       3) SendKeys("ctrl+u") (InjEraseSendKeys)
  *       4) CaptureVT verification (InjEraseVerify / InjEraseVerifyCaptureFail / InjEraseVerifyInterrupted)
@@ -329,7 +349,7 @@ InjEraseSendKeysFail ==
        >>
 
 \* Step 3 of eraseIfOurs — internal/app/inject.go:278-286, 244, 375 (CaptureVT verification + ClearPending).
-\* Only clears Pending if screen.Check == Empty; otherwise returns deferred/cleanup_unverified with Pending kept.
+\* Only clears Pending if detect's Verdict.Box == BoxEmpty; otherwise returns deferred/cleanup_unverified with Pending kept.
 InjEraseVerify ==
     /\ injPC \in {"verify_erase_leftover", "verify_erase_timeout"}
     /\ IF box = "empty" THEN

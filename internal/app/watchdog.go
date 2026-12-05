@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
@@ -578,20 +577,6 @@ func notifyDesktop(title, text string) {
 	}
 	script := fmt.Sprintf("display notification %q with title %q", text, title)
 	_ = exec.Command("osascript", "-e", script).Run()
-}
-
-// lastLines are the last n non-empty plain lines of a screen.
-func lastLines(vt string, n int) []string {
-	var out []string
-	for _, l := range strings.Split(detect.PlainText(vt), "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			out = append(out, l)
-		}
-	}
-	if len(out) > n {
-		out = out[len(out)-n:]
-	}
-	return out
 }
 
 // wdLog appends one JSON line per step to logs/watchdog.log: who looked,

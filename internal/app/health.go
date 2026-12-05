@@ -89,14 +89,6 @@ func (e Env) tellFindings(ctx context.Context, orch agent, s Session, rec agent,
 	return desktop, nil
 }
 
-func (e Env) screenLines(ctx context.Context, rec agent) []string {
-	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
-	if err != nil {
-		return nil
-	}
-	return lastLines(vt, core.ReportLines)
-}
-
 // healthNotice mails the finding in rec's name to the lead; a finding
 // about the lead itself goes to a live agent of another model family,
 // or, when there is none, to the user's desktop: it returns that text for the

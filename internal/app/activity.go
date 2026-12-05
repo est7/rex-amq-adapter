@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
@@ -171,4 +172,28 @@ func (e Env) inspectBox(ctx context.Context, term Terminal, kind core.Kind, bloc
 		return detect.Verdict{}, err
 	}
 	return detect.Evaluate(string(kind), detect.Input{Captured: true, VT: vt, Doorbell: ours})
+}
+
+// screenLines is the last lines of rec's screen for a report (health
+// findings), nil when the capture fails. Display only: no decision reads it.
+func (e Env) screenLines(ctx context.Context, rec agent) []string {
+	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
+	if err != nil {
+		return nil
+	}
+	return lastLines(vt, core.ReportLines)
+}
+
+// lastLines are the last n non-empty plain lines of a screen, for reports.
+func lastLines(vt string, n int) []string {
+	var out []string
+	for _, l := range strings.Split(detect.PlainText(vt), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out
 }

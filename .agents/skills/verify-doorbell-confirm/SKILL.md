@@ -2,7 +2,7 @@
 name: verify-doorbell-confirm
 description: >
   Formally verify rex-amq-adapter's Doorbell Inject, Hook Turn Ledger, and Watchdog Confirmation
-  protocol (TLA+ safety and liveness under fairness) plus internal/screen parser fuzz invariants.
+  protocol (TLA+ safety and liveness under fairness) plus internal/detect evaluator fuzz invariants.
   Use before or after changing doorbell injection, confirmation polling, pending-doorbell cleanup,
   turn-ledger updates/CAS healing, activity assessment, watchdog stuck detection, or VT screen
   prompt-box/countdown/trust parsing.
@@ -16,8 +16,8 @@ This project-local verification skill pairs two complementary checks:
    Doorbell Inject, Hook Turn Ledger, `PaneTitle` CAS heal, concurrent mailbox drain, `eraseIfOurs`
    pre-erase check, and Watchdog/Inject stuck-delivery escalation protocol at Go's real RPC and role
    boundaries, verifying both safety invariants and temporal liveness under fairness.
-2. **Go native fuzzing (`internal/screen/fuzz_test.go`)** runs directly against the real Go VT
-   screen parser to catch panics, cross-parser contradictions, user-draft misclassifications, and
+2. **Go native fuzzing (`internal/detect/fuzz_test.go`)** runs directly against the real Go VT
+   decoder and evaluator to catch panics, cross-parser contradictions, user-draft misclassifications, and
    active permission-countdown misclassifications.
 
 ## Coverage & Sync Metadata
@@ -33,7 +33,7 @@ This project-local verification skill pairs two complementary checks:
   - `formal/doorbell-confirm/check.sh` (reproducible TLC runner)
   - `formal/doorbell-confirm/FINDINGS.md` (resolved defects and documented external Rex RPC boundary)
 - **Code-level fuzz suite**:
-  - `internal/screen/fuzz_test.go`
+  - `internal/detect/fuzz_test.go`
 - **Covered production files and functions**:
   - `internal/core/inject.go`: `DecideWrite`, `decideWriteBox`, `Confirmation.Confirmed`, `DecideConfirm`
   - `internal/app/inject.go`: `Inject`, `injectLeased`, `inject`, `clearLeftover`, `eraseIfOurs`, `confirm`
@@ -41,11 +41,11 @@ This project-local verification skill pairs two complementary checks:
   - `internal/core/watchdog.go`: `Stuck`, `MayMove`, `Delivered`, `Episode`
   - `internal/app/watchdog.go`: `watchdog`, `watchPeer`, `stepPeer`, `observe`, `report`, `checkUnsupervisedStuck`, `shouldEscalateFromInject`, `watchStuckDelivery`, `recordStuckDeliveryReport`, `clearStuckDeliveryEpisode`
   - `internal/core/role.go`: `RoleCaps`, `Stealth`
-  - `internal/core/activity.go`: `HarnessProfile`, `AssessActivity`
-  - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectSurface`
+  - `internal/core/activity.go`: `AssessActivity` (fed `detect.Verdict` and `detect.Tuning`)
+  - `internal/app/activity.go`: `assessActivity`, `readTurn`, `inspectBox`
   - `internal/app/hook.go`: `Hook`, `announce`, `recordTurn`, `recordTurnIdleAt`
   - `internal/app/title.go`: `PaneTitle`, `healTurnIdle`, `healTurnIdleCAS`
-  - `internal/screen/promptbox.go`, `internal/screen/inspect.go`, `internal/screen/countdown.go`, `internal/screen/trust.go`, `internal/screen/shellprompt.go`: `Inspect`, `Check`, `BoxHolds`, `TrustScreen`, `PlainText`, `SelfDenyingCountdown`, `ShellPromptEmpty`, `ruledBox`, `hasActiveDialogBelow`
+  - `internal/detect/evaluate.go`, `internal/detect/decode.go`, `internal/detect/profiles/*.toml`: `Evaluate`, `PlainText`, `inputBox`, `ruledBox`, `dialogBelow`, `textRows`, `softWrapped`, `shellPromptEmpty`, and the claude profile's `claude.permission_countdown` dialog
 
 Check whether your change touches any covered file since the sync commit:
 
@@ -61,7 +61,7 @@ git diff --name-only a2aa4ffdb19d6a206ff1d4ae72c29eb64f04d490..HEAD -- \
   internal/app/activity.go \
   internal/app/hook.go \
   internal/app/title.go \
-  internal/screen/
+  internal/detect/
 ```
 
 Only advance the **Sync commit** line in this skill and in `formal/doorbell-confirm/DoorbellConfirm.tla`
@@ -99,19 +99,23 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
    - *Property*: Whenever unread mail waits and OSC 7501 stays frozen at `working` (whether the turn ledger is absent, from a dead incarnation, stuck quiet in `TurnWorking` past `MaxQuiet`, or settled in `TurnIdle` on `agy` or `codex`, and whether deferrals repeat one code or alternate across non-working deferral codes), the mail eventually resolves for **both** supervised non-stealth workers (`role = "worker"`) and Stealth/unsupervised handles (`role = "stealth"`, `narrator` / `personal` / `consultant`): drained concurrently, legitimately `Accepted` (including `Accepted/nothing_unread`), or surfaced via Watchdog / `watchStuckDelivery`.
    - *Harm if broken*: Mail stalls forever in silence (`antigravity-cli#1915` / frozen external status), leaving the peer or stealth assistant idle and nobody notified.
 
-### Go Native Fuzz Invariants (`internal/screen/fuzz_test.go`)
+### Go Native Fuzz Invariants (`internal/detect/fuzz_test.go`)
 
-7. **Parser panic-freedom and cross-API agreement (`FuzzInspectAndParsersNoPanic`)**
-   - *Property*: Arbitrary raw VT/ANSI/UTF-8 bytes never panic any exported `internal/screen` function, and `Inspect`, `Check`, `BoxHolds`, `TrustScreen`, and `SelfDenyingCountdown` always agree.
-   - *Harm if broken*: Malformed terminal output crashes the injector or causes conflicting safety verdicts.
+7. **Evaluator panic-freedom and verdict consistency (`FuzzEvaluateNoPanic`)**
+   - *Property*: Arbitrary raw VT/ANSI/UTF-8 bytes never panic `detect.Evaluate` or `detect.PlainText` for any harness, and a `Verdict` is self-consistent (`OursInBox` only on a draft with an expected doorbell).
+   - *Harm if broken*: Malformed terminal output crashes the injector or yields a verdict no consumer can trust.
 
 8. **User drafts are never misclassified as `BoxEmpty` (`FuzzDraftNeverBoxEmpty`, `FuzzShellPromptEmptyRejectsDrafts`)**
    - *Property*: Non-blank user drafts in any supported harness box (with non-dim, non-hint styling) or after a recognized shell prompt are never classified as empty and never match a distinct doorbell as `OursInBox`.
    - *Harm if broken*: The injector types a doorbell + Enter over the user's half-written prompt or shell command.
 
 9. **Active Claude permission countdown dialogs are never misclassified as `BoxEmpty` (`FuzzCountdownNeverBoxEmpty`)**
-   - *Property*: A screen with an active bottom-anchored Claude Code self-denying permission countdown (`SelfDenyingCountdown == true`) is never classified as `BoxEmpty`, even when an empty ruled box sits earlier in scrollback, and `core.AssessActivity` blocks `DecideWrite` even when OSC 7501 is absent or stale at-rest.
+   - *Property*: A screen with an active bottom-anchored Claude Code self-denying permission countdown (the `claude.permission_countdown` dialog) is never classified as `BoxEmpty`, even when an empty ruled box sits earlier in scrollback, and `core.AssessActivity` blocks `DecideWrite` even when OSC 7501 is absent or stale at-rest.
    - *Harm if broken*: If OSC `blocked` is absent or delayed, the injector treats the dialog as an empty prompt and sends Enter into the highlighted `1. Yes` option, auto-approving an unattended dangerous action.
+
+10. **Only the renderer's own wrap of the doorbell is ours (`FuzzARespacedDoorbellIsNeverOurs`, `FuzzOnlyTheRenderersWrapIsOurs`)**
+   - *Property*: The doorbell laid out by a renderer of known geometry at any box width is ours under that geometry; a copy respaced, re-broken early where the next word fits, broken inside a word that fits a row, given a trailing blank row, a space typed inside a word, or newlines where a narrower box wraps, is ours neither under that geometry nor under a profile whose geometry is unmeasured (`wrap_margin`, long-word start), where a layout is ours only when every plausible geometry draws it the same.
+   - *Harm if broken*: `eraseIfOurs` sends `ctrl+u` over a draft the user edited.
 
 ## How to Run
 
@@ -151,19 +155,19 @@ to render the passing statechart diagram:
   `formal/doorbell-confirm/DoorbellConfirm.view.mjs` (writing output to a scratch folder outside the
   repo) to render the complete passing Mermaid statechart.
 
-### 3. Run the `internal/screen` Go native fuzz suite
+### 3. Run the `internal/detect` Go native fuzz suite
 
 Run the seed corpus with the race detector:
 
 ```bash
-go test -race -v ./internal/screen -run '^Fuzz'
+go test -race -v ./internal/detect -run '^Fuzz'
 ```
 
 Run bounded fuzzing across every `Fuzz*` target:
 
 ```bash
-for fn in $(go test -list '^Fuzz' ./internal/screen | grep '^Fuzz'); do
-  go test ./internal/screen -run='^$' -fuzz="^${fn}\$" -fuzztime=3s || exit 1
+for fn in $(go test -list '^Fuzz' ./internal/detect | grep '^Fuzz'); do
+  go test ./internal/detect -run='^$' -fuzz="^${fn}\$" -fuzztime=3s || exit 1
 done
 ```
 
@@ -176,7 +180,7 @@ When a check fails, do **not** weaken the property to make it pass:
 1. **Read the trace in code terms**: use `/statechart` to get the shortest numbered step sequence for
    TLA+ failures, or inspect the failing input reported by `go test -fuzz`.
 2. **Replay against the real Go code**: map each step in the trace to the exact `file:line` in
-   `internal/core/`, `internal/app/`, `internal/store/`, or `internal/screen/`, and run a
+   `internal/core/`, `internal/app/`, `internal/store/`, or `internal/detect/`, and run a
    race-enabled Go reproducer against the real functions.
    - If the real Go code reproduces the bad outcome, you found a **real product bug**. Keep the
      property intact, record the counterexample, `file:line`, and harm in
