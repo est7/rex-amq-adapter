@@ -293,34 +293,45 @@ func TestCodexWrappedBox(t *testing.T) {
 	}
 }
 
-// The doorbell is ours only as the renderer wraps it: at a word boundary or
-// inside a word, with the continuation's indent. Spacing the user changed,
-// or a line they broke, makes the box theirs (S7).
+// The doorbell is ours only as the renderer wraps it: at a word boundary,
+// or inside a word too long for a row of its own once the row is full, with
+// the continuation's indent. Spacing the user changed, a line they broke, or
+// a short word split, makes the box theirs (S7).
 func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
 	// A 30-column box: rows of text start at column 2.
 	rule := strings.Repeat("─", 30)
 	box := func(rows ...string) string { return rule + "\n> " + strings.Join(rows, "\n  ") + "\n" + rule + "\n" }
 	wide := strings.Repeat("─", 60)
 	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01"
+	// Its path is longer than a row (28 cells), so a renderer splits it.
+	const long = "AMQ doorbell: run /opt/homebrew/opt/rex-amq-adapter/bin/x now"
 	for name, tc := range map[string]struct {
-		vt   string
-		ours bool
+		vt, doorbell string
+		ours         bool
 	}{
-		"one row":                    {wide + "\n> " + doorbell + "\n" + wide + "\n", true},
-		"wrapped at a space":         {box("AMQ doorbell: 1 unread", "message(s) for agy-01"), true},
-		"wrapped in a word":          {box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), true},
-		"a space left at the break":  {box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), false},
-		"broken where the word fits": {box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), false},
-		"broken early in a word":     {box("AMQ doorbell: 1 unr", "ead message(s) for agy-01"), false},
-		"a doubled space":            {wide + "\n> AMQ doorbell:  1 unread message(s) for agy-01\n" + wide + "\n", false},
-		"a dropped space":            {wide + "\n> AMQ doorbell:1 unread message(s) for agy-01\n" + wide + "\n", false},
-		"a broken line":              {box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), false},
-		"an extra indent":            {box("AMQ doorbell: 1 unread", " message(s) for agy-01"), false},
-		"a trailing space":           {box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), false},
-		"a word joined":              {wide + "\n> AMQ doorbell: 1 unreadmessage(s) for agy-01\n" + wide + "\n", false},
-		"a trailing addition":        {wide + "\n> " + doorbell + " please\n" + wide + "\n", false},
+		"one row":                             {wide + "\n> " + doorbell + "\n" + wide + "\n", "", true},
+		"wrapped at a space":                  {box("AMQ doorbell: 1 unread", "message(s) for agy-01"), "", true},
+		"a long word split at the edge":       {box("AMQ doorbell: run /opt/homeb", "rew/opt/rex-amq-adapter/bin/", "x now"), long, true},
+		"a long word split on its own row":    {box("AMQ doorbell: run", "/opt/homebrew/opt/rex-amq-ad", "apter/bin/x now"), long, true},
+		"a long word split short of the edge": {box("AMQ doorbell: run /opt/ho", "mebrew/opt/rex-amq-adapter/b", "in/x now"), long, false},
+		"a short word split":                  {box("AMQ doorbell: 1 unread messa", "ge(s) for agy-01"), "", false},
+		"a blank row at the bottom":           {box("AMQ doorbell: 1 unread", "message(s) for agy-01", ""), "", false},
+		"a space left at the break":           {box("AMQ doorbell: 1 unread ", "message(s) for agy-01"), "", false},
+		"broken where the word fits":          {box("AMQ doorbell:", "1 unread message(s) for", "agy-01"), "", false},
+		"broken early in a word":              {box("AMQ doorbell: 1 unr", "ead message(s) for agy-01"), "", false},
+		"a doubled space":                     {wide + "\n> AMQ doorbell:  1 unread message(s) for agy-01\n" + wide + "\n", "", false},
+		"a dropped space":                     {wide + "\n> AMQ doorbell:1 unread message(s) for agy-01\n" + wide + "\n", "", false},
+		"a broken line":                       {box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), "", false},
+		"an extra indent":                     {box("AMQ doorbell: 1 unread", " message(s) for agy-01"), "", false},
+		"a trailing space":                    {box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), "", false},
+		"a word joined":                       {wide + "\n> AMQ doorbell: 1 unreadmessage(s) for agy-01\n" + wide + "\n", "", false},
+		"a trailing addition":                 {wide + "\n> " + doorbell + " please\n" + wide + "\n", "", false},
 	} {
-		if v := judge(t, "agy", tc.vt, doorbell); v.Box != BoxDraft || v.OursInBox != tc.ours {
+		want := doorbell
+		if tc.doorbell != "" {
+			want = tc.doorbell
+		}
+		if v := judge(t, "agy", tc.vt, want); v.Box != BoxDraft || v.OursInBox != tc.ours {
 			t.Errorf("%s: %+v, want ours=%v", name, v, tc.ours)
 		}
 	}

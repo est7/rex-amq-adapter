@@ -15,6 +15,8 @@ id = "codex.box"
 recognizer = "glyph_bg_continuation"
 glyph = "›"
 ignore_dim = true
+# rex-codex-wrapped-draft wraps after "/Users/dev1/" and "--include-".
+break_after = "/-"
 
 # Codex's trust menu uses the same `›` for its selection, so the box reads as a
 # draft there and the phrase decides.

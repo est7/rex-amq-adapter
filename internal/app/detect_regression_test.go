@@ -116,19 +116,27 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 
 // The doorbell is ours only as the renderer wraps it. A doorbell whose
 // spacing the user edited (a doubled space, a line broken early where the
-// next word fits, a trailing space) is their draft: nothing erases it,
-// whether it is a dead attempt's leftover or the doorbell just pasted. A
-// doorbell left soft-wrapped in the box, by either path, is ours and erased.
+// next word fits, a trailing space or newline, a short word split) is their
+// draft: nothing erases it, whether it is a dead attempt's leftover or the
+// doorbell just pasted. A doorbell left soft-wrapped in the box, by either
+// path and at either width, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 	left := core.Doorbell(1, "codex", "/opt/homebrew/bin/rex-amq-adapter")
-	edits := map[string]func(string) string{
-		"a doubled space":  func(s string) string { return strings.Replace(s, "message(s) for", "message(s)  for", 1) },
-		"an early break":   func(s string) string { return strings.Replace(s, "doorbell: ", "doorbell:\n", 1) },
-		"a trailing space": func(s string) string { return s + " " },
+	edits := map[string]struct {
+		cols int
+		edit func(string) string
+	}{
+		"a doubled space":    {60, func(s string) string { return strings.Replace(s, "message(s) for", "message(s)  for", 1) }},
+		"an early break":     {60, func(s string) string { return strings.Replace(s, "doorbell: ", "doorbell:\n", 1) }},
+		"a trailing space":   {60, func(s string) string { return s + " " }},
+		"a trailing newline": {60, func(s string) string { return s + "\n" }},
+		"a short word split": {40, func(s string) string { return strings.Replace(s, "for codex", "for c\nodex", 1) }},
 	}
-	for name, edit := range edits {
+	for name, tc := range edits {
+		edit := tc.edit
 		edited := edit(left)
 		e, term := wrapEnv(t, edited, true)
+		term.cols = tc.cols
 		if err := e.Store.SetPending(block, left); err != nil {
 			t.Fatal(err)
 		}
@@ -138,6 +146,7 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		}
 
 		e, term = wrapEnv(t, "", false)
+		term.cols = tc.cols
 		term.wrote = func(string, string) {
 			term.mu.Lock()
 			term.box = edit(term.box)
@@ -149,17 +158,21 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		}
 	}
 
-	e, term := wrapEnv(t, left, true)
-	if err := e.Store.SetPending(block, left); err != nil {
-		t.Fatal(err)
-	}
-	if o := inject(e); o.Progress != core.Accepted || strings.Join(term.keys, ",") != "ctrl+u" || len(term.writes) != 1 {
-		t.Errorf("a soft-wrapped leftover: %+v keys=%v writes=%d", o, term.keys, len(term.writes))
-	}
+	for _, cols := range []int{40, 60} {
+		e, term := wrapEnv(t, left, true)
+		term.cols = cols
+		if err := e.Store.SetPending(block, left); err != nil {
+			t.Fatal(err)
+		}
+		if o := inject(e); o.Progress != core.Accepted || strings.Join(term.keys, ",") != "ctrl+u" || len(term.writes) != 1 {
+			t.Errorf("a soft-wrapped leftover at %d columns: %+v keys=%v writes=%d", cols, o, term.keys, len(term.writes))
+		}
 
-	e, term = wrapEnv(t, "", false)
-	if o := inject(e); o.Code != "not_submitted" || strings.Join(term.keys, ",") != "ctrl+u" || term.box != "" {
-		t.Errorf("an unsubmitted soft-wrapped doorbell: %+v keys=%v box=%q", o, term.keys, term.box)
+		e, term = wrapEnv(t, "", false)
+		term.cols = cols
+		if o := inject(e); o.Code != "not_submitted" || strings.Join(term.keys, ",") != "ctrl+u" || term.box != "" {
+			t.Errorf("an unsubmitted soft-wrapped doorbell at %d columns: %+v keys=%v box=%q", cols, o, term.keys, term.box)
+		}
 	}
 }
 

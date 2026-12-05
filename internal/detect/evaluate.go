@@ -49,7 +49,7 @@ func (p *profile) evaluate(in Input) Verdict {
 			break
 		}
 		if v.Box == BoxDraft && in.Doorbell != "" {
-			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell)
+			v.OursInBox = softWrapped(p.textRows(box), box.width, in.Doorbell, p.box.BreakAfter)
 		}
 	}
 	for _, o := range p.override {
@@ -121,7 +121,9 @@ type textRow struct {
 // after the prompt glyph, the continuation rows' indent (as deep as the
 // first row's text), and trailing cells of padding (painted background),
 // cursor (reverse video) or hint ink. A space the capture carries beyond
-// those is typed. Blank rows at the bottom are the box's padding.
+// those is typed. A blank row at the bottom is the box's padding only when
+// the harness painted it (every cell presentation); an unpainted one is a
+// line the user typed.
 func (p *profile) textRows(b drawnBox) []textRow {
 	var out []textRow
 	indent := 0
@@ -145,10 +147,20 @@ func (p *profile) textRows(b drawnBox) []textRow {
 		}
 		out = append(out, textRow{text: string(t[from:to]), start: col + from, end: col + to})
 	}
-	for len(out) > 0 && strings.TrimSpace(out[len(out)-1].text) == "" {
+	for len(out) > 1 && out[len(out)-1].text == "" && p.painted(b.rows[len(out)-1]) {
 		out = out[:len(out)-1]
 	}
 	return out
+}
+
+// painted reports a row with cells that are all the harness's presentation.
+func (p *profile) painted(row line) bool {
+	for _, c := range row {
+		if !p.presentation(c) {
+			return false
+		}
+	}
+	return len(row) > 0
 }
 
 // presentation reports a cell the harness paints around typed text.
@@ -162,11 +174,37 @@ const wrapSlack = 2
 
 // softWrapped reports whether rows are exactly text as the renderer wraps it
 // at width: each row a verbatim run of text, and each break one the renderer
-// makes there, because the rest of text's next word (after the space a wrap
-// swallows) would not fit on the row. A break where that word fits, a space
-// left visible at a break, spacing the user changed, or a blank row, is
-// someone's edit.
-func softWrapped(rows []textRow, width int, text string) bool {
+// makes there. It breaks at a space (which the wrap swallows) or after one of
+// breakAfter's characters (which stays on the row) only because the next
+// segment, up to the next such opportunity, would not fit on the row. Inside
+// a segment it breaks only one too long for a row of its own, and only once
+// the row is full. A break anywhere else, a space left visible at a break,
+// spacing the user changed, or a blank row, is someone's edit.
+func softWrapped(rows []textRow, width int, text, breakAfter string) bool {
+	// segment is s up to its first opportunity: a space (excluded) or one of
+	// breakAfter's characters (included).
+	segment := func(s string) string {
+		for i, r := range s {
+			if r == ' ' {
+				return s[:i]
+			}
+			if strings.ContainsRune(breakAfter, r) {
+				return s[:i+utf8.RuneLen(r)]
+			}
+		}
+		return s
+	}
+	// lastSegment is the end of s after its last opportunity.
+	lastSegment := func(s string) string {
+		for i := len(s); i > 0; {
+			r, n := utf8.DecodeLastRuneInString(s[:i])
+			if r == ' ' || strings.ContainsRune(breakAfter, r) {
+				return s[i:]
+			}
+			i -= n
+		}
+		return s
+	}
 	if len(rows) == 0 || (len(rows) > 1 && width == 0) {
 		return false
 	}
@@ -186,8 +224,17 @@ func softWrapped(rows []textRow, width int, text string) bool {
 		if strings.HasPrefix(rest, " ") {
 			rest, need = rest[1:], 1
 		}
-		word, _, _ := strings.Cut(rest, " ")
-		if row.end+need+utf8.RuneCountInString(word) <= width-wrapSlack {
+		last, _ := utf8.DecodeLastRuneInString(row.text)
+		if need == 1 || strings.ContainsRune(breakAfter, last) {
+			if row.end+need+utf8.RuneCountInString(segment(rest)) <= width-wrapSlack {
+				return false // the next segment fits where the break is
+			}
+			continue
+		}
+		// A hard split inside one segment: the row must be full, and the
+		// segment must not fit on a fresh row either.
+		seg := utf8.RuneCountInString(lastSegment(row.text)) + utf8.RuneCountInString(segment(rest))
+		if row.end < width-wrapSlack || seg <= width-rows[i+1].start {
 			return false
 		}
 	}
