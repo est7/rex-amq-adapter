@@ -423,12 +423,15 @@ func wordWrap(text string, width int) []string {
 
 // FuzzOnlyTheRenderersWrapIsOurs: a doorbell laid out as the renderer wraps
 // it at any width is ours; the same rows with one row broken early where
-// the next word fits, or the text respaced and rewrapped, are not.
+// the next word fits, the text respaced and rewrapped, a line broken inside
+// a word that fits a row, or a blank row added at the bottom, are not.
 func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
 	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01 (you are agy-01 in Rex; skill: rex-amq-adapter). Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body, then act on each message."
 	f.Add(uint8(40), uint8(0), uint8(3))
 	f.Add(uint8(17), uint8(2), uint8(70))
 	f.Add(uint8(90), uint8(1), uint8(9))
+	f.Add(uint8(24), uint8(3), uint8(40))
+	f.Add(uint8(24), uint8(4), uint8(0))
 	f.Fuzz(func(t *testing.T, w, edit, at uint8) {
 		width := 16 + int(w)%120
 		rule := strings.Repeat("─", width)
@@ -438,7 +441,7 @@ func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
 			t.Fatalf("width %d: the renderer's own wrap %q is not ours", width, rows)
 		}
 		var edited []string
-		switch edit % 3 {
+		switch edit % 5 {
 		case 0: // break a row early, where the rest of it would have fit
 			r := int(at) % len(rows)
 			words := strings.Split(rows[r], " ")
@@ -465,12 +468,28 @@ func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
 			}
 			i += int(at) % len(doorbell)
 			edited = wordWrap(doorbell[:i]+doorbell[i+1:], width)
+		case 3: // a newline typed inside a word that fits on a row
+			i := 1 + int(at)%(len(doorbell)-1)
+			if doorbell[i-1] == ' ' || doorbell[i] == ' ' {
+				return
+			}
+			from := strings.LastIndex(doorbell[:i], " ") + 1
+			to := strings.Index(doorbell[i:], " ")
+			if to < 0 {
+				to = len(doorbell) - i
+			}
+			if i+to-from > width-2 {
+				return // a word longer than a row: the renderer splits it too
+			}
+			edited = append(wordWrap(doorbell[:i], width), wordWrap(doorbell[i:], width)...)
+		case 4: // a newline typed at the end
+			edited = append(append([]string{}, rows...), "")
 		}
 		if slices.Equal(edited, rows) {
 			return // the edit fell where a long word is split: the screen is the same
 		}
 		if v := judge(t, "agy", vt(edited), doorbell); v.Box != BoxDraft || v.OursInBox {
-			t.Fatalf("width %d, edit %d: %q read as ours", width, edit%3, edited)
+			t.Fatalf("width %d, edit %d: %q read as ours", width, edit%5, edited)
 		}
 	})
 }
