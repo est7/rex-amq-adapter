@@ -20,7 +20,7 @@ import (
 func openedWithSlot(t *testing.T) (Env, *gitSlotStub, string, stubSlot) {
 	t.Helper()
 	e, _, loc, goal, stub := worktreeWorld(t)
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-open"}, 3*time.Second)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-open"}, slotOpenBudget)
 	if res.SessionID == "" || res.Worktree == nil {
 		t.Fatalf("the open: %+v %v", res, err)
 	}

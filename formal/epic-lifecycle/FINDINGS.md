@@ -66,6 +66,7 @@ Every bound below is checked by `./formal/epic-lifecycle/check.sh` with zero err
 | `EpicLifecycleMultiOpen.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg` | All 7 invariants + `NoDeadlock` (2 competing open ops `o1`/`o2`, stranger sessions `AllowStranger=TRUE`, unkeyed close, manual link) | 2,661,114 | 7,500,991 | 34 | Pass (~10s) |
 | `EpicLifecycleHandBackSeq3.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg` | All 7 invariants + `NoDeadlock` (`MaxSeq=3`, 2 hand-back op-ids `h1`/`h2`, 2 digests, 1 session, 1 link, keyed close) | 98,200 | 316,881 | 24 | Pass (~1s) |
 | `EpicLifecycleChart.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleChart.cfg` | All 7 invariants + `NoDeadlock` (compact single-session chart model) | 382 | 976 | 15 | Pass (<1s) |
+| `EpicLifecycleSlots.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleSlots.cfg` | All 7 invariants + `SlotOccupancyListed` + `SlotRulesHold` + `NoDeadlock` (`ModelSlots=TRUE`, `MaxLeases=3`, 1 open op, 2 sessions, strangers, keyed close, successor assigns, user parks; OWL-37 04) | 2,037,773 | 7,030,772 | 37 | Pass (~10s) |
 
 Across all checked-in bounds above, TLC exhaustively verified:
 

@@ -58,10 +58,13 @@ const (
 // SlotAcquisition is one git-slot assign an `epic open` asked for, and what
 // became of the slot.
 type SlotAcquisition struct {
-	ID    string `json:"id"`
-	OpID  string `json:"op_id,omitempty"`
-	Name  string `json:"name"`
-	State string `json:"state"`
+	ID   string `json:"id"`
+	OpID string `json:"op_id,omitempty"`
+	// RequestHash is the op's request hash (with OpID): a retry uses this
+	// acquisition only when its own request hash is the same.
+	RequestHash string `json:"request_hash,omitempty"`
+	Name        string `json:"name"`
+	State       string `json:"state"`
 	// Hub is the Hub directory the Epic was opened for, "" for none; with
 	// none, PersonalSessionID is the personal agent's session that opened
 	// it, if a personal agent did. epic list shows an acquisition only to

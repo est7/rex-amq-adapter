@@ -17,7 +17,7 @@ This project-local verification skill guards two high-cost concurrency and crash
 
 ## Coverage & Sync Record
 
-- **Sync commit**: `f50fa2ed428eecf251419fe2f0f6faead47860fc`
+- **Sync commit**: `caf6d162426fc758e77b204d25a2d8efa0b65f58`
 - **Covered Epic lifecycle files & functions**:
   - `internal/store/epic_lifecycle.go`: `EpicLifecycle`, `EpicLifecycle.Advance`, `NoteHandBack`, `NoteHandBackOp`, `LatestHandBack`, `HandBackRef.Accepts`, `EpicOpRecord`, `EpicOpRecord.Advance`, `PutEpicOp`, `DeleteEpicOp`, `EpicOps`, `LockEpicLifecycle`
   - `internal/store/policy.go`: `SessionPolicy` (`OpenOpID`), `SessionPolicy`, `PutSessionPolicy`, `SessionPolicies`
@@ -27,13 +27,15 @@ This project-local verification skill guards two high-cost concurrency and crash
   - `internal/app/handback.go`: `RecordHandBackWith`, `recordHandBack`, `storeHandBack`
   - `internal/app/close.go`: `CloseEpicFor`, `closeEpic`, `closeTarget`, `closedAlready`, `replayClose`
   - `internal/app/revive.go`: `ReviveEpic`, `launchRevived`, `dropPendingRevives`
+  - `internal/app/worktree.go`: `acquireWorktree`, `resumeAcquisition`, `leadOrRelease`, `releaseSlot`, `GitSlot.assign`, `GitSlot.park` (the Epic's git-slot slot; `EpicLifecycleSlots.cfg`)
+  - `internal/store/epic_slot.go`: `SlotAcquisition`, `PutSlotAcquisition`, `DeleteSlotAcquisition`
 - **Covered lock-order surface**:
   - Every non-test `.go` file under `cmd/` and `internal/`, including all 22 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 21 logical lock domains (plus guards rejecting direct `syscall.Flock` / `unix.Flock` outside `internal/fsutil`, escaped `fsutil.Flock*` function-value aliases across typed and build-tagged files including interpreted and raw imports, unresolved indirect calls returning `func()`, unresolved calls inside returned lock-cleanup closures, and untransferred live locks escaping a function).
 
 Before relying on a pass, check whether covered files changed since the sync commit:
 
 ```sh
-git diff f50fa2ed428eecf251419fe2f0f6faead47860fc -- \
+git diff caf6d162426fc758e77b204d25a2d8efa0b65f58 -- \
   internal/store/epic_lifecycle.go \
   internal/store/policy.go \
   internal/app/epic.go \
@@ -41,7 +43,9 @@ git diff f50fa2ed428eecf251419fe2f0f6faead47860fc -- \
   internal/app/gateway.go \
   internal/app/handback.go \
   internal/app/close.go \
-  internal/app/revive.go
+  internal/app/revive.go \
+  internal/app/worktree.go \
+  internal/store/epic_slot.go
 ```
 
 If any of those files changed, inspect the diff and confirm that `formal/epic-lifecycle/EpicLifecycle.tla` still models every indivisible Go step and crash window faithfully. Move the sync commit forward **only** after confirming the model describes the code at the new commit.
@@ -58,11 +62,13 @@ If any of those files changed, inspect the diff and confirm that `formal/epic-li
 | `CloseReviveMutualExclusion` | Close and Revive never overlap in their lock-protected sections, and Revive never launches agents into a closed or killed session. | Revive types resume commands into a session being killed or already closed, leaking orphan processes or reviving a closed Epic. |
 | `ClosedLinksPreserved` | Every Hub/personal link effective when `finishClose` enters its unlink phase is preserved in `lifecycle.json`'s `ClosedLinks`. | After a mid-unlink crash and retry or racing unkeyed close, the closed tombstone loses its grants and `epic list --include-closed` permanently denies archive access. |
 | `ClosedHasNoActiveLinks` | Once `lifecycle.json` is `closed`, `links/` holds no active link to that Epic (`linkEpic` and `Env.link` check `EpicLifecycle != EpicClosed` and `Rex.InspectSession` under `LockEpicLifecycle` before `PutLink`). | A late `PutLink` racing with `CloseEpicFor` leaves a surviving live link pointing at a closed tombstone. |
+| `SlotOccupancyListed` | While git-slot holds an occupancy an assign of an open op made, the op's acquisition holds that lease (held, kept, or an uncertain release) or is listed (dispatched, uncertain), across kills at every point of the assign-to-receipt gap, successors, and the user's own parks. | A slot the adapter took is owned by nothing and listed nowhere: a worktree, possibly with work, nobody releases or sees. |
+| `SlotRulesHold` | A park never frees another occupancy (`fence`); no second assign while one may have run or a slot is held (`double`); a failed open releases only when no session of it is alive (`live`); a close releases only after its tombstone (`early`, with the close side). | A successor's slot is parked under it, an op takes two slots, or a lead's slot is parked while it works. |
 | `TestFlockLockOrderAcyclic` | Every production `fsutil.Flock*` call site is classified into a lock domain and all nested `L_outer → L_inner` lock edges form a strict DAG (no self-deadlock and no multi-lock cycle). | Concurrent hooks, watchers, or Epic commands deadlock permanently on non-reentrant POSIX `flock`. |
 
-## Status at Sync Commit `f50fa2ed428eecf251419fe2f0f6faead47860fc`
+## Status at Sync Commit `caf6d162426fc758e77b204d25a2d8efa0b65f58`
 
-All 7 TLA+ invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, and `ClosedHasNoActiveLinks`) plus deadlock freedom pass exhaustively across all four checked-in TLC configurations, and `TestFlockLockOrderAcyclic` passes with 0 cycles across 22 flock sites (21 domains, 38 edges).
+All 7 TLA+ invariants (`MonotonicAndClosedIrreversible`, `CloseOpImpliesClosedTombstone`, `AtMostOneSessionPerOpenOp`, `HandBackSafety`, `CloseReviveMutualExclusion`, `ClosedLinksPreserved`, and `ClosedHasNoActiveLinks`) plus deadlock freedom pass exhaustively across all five checked-in TLC configurations, `SlotOccupancyListed` and `SlotRulesHold` pass on `EpicLifecycleSlots.cfg` (mutations that let a keyed open assign again after a dispatch, park without the lease fence, skip the dispatch record, or let a refusal change a slot each violate one), and `TestFlockLockOrderAcyclic` passes with 0 cycles across 22 flock sites (21 domains, 38 edges).
 
 Finding 1 (`AtMostOneSessionPerOpenOp`), Finding 2 (`ClosedLinksPreserved`), and the concurrent `PutLink`/`CloseEpicFor` race were all resolved in `6fd93284d3c8cb9ad16b073f4aa72487fea4eaea` and guarded by `-race` Go regression tests in `internal/app/epic_lifecycle_findings_test.go` and `internal/store/policy_test.go`. See `formal/epic-lifecycle/FINDINGS.md` for full resolution records and state counts.
 
@@ -74,12 +80,13 @@ Finding 1 (`AtMostOneSessionPerOpenOp`), Finding 2 (`ClosedLinksPreserved`), and
 ./formal/epic-lifecycle/check.sh
 ```
 
-With no arguments, `check.sh` runs all four checked-in configurations in sequence and exits 0 only when every configuration completes with zero errors:
+With no arguments, `check.sh` runs all five checked-in configurations in sequence and exits 0 only when every configuration completes with zero errors:
 
 - `formal/epic-lifecycle/EpicLifecycle.cfg`: all 7 invariants + deadlock over Open + `--op-id` (`SessionPolicy.OpenOpID`, separate `PutEpicOp`/`PutEpicLifecycle` writes, crash windows, `recordedSessionForOpenOp`, `creatingOpenForClose`/`bindCreatingOpen`), HandBack (`MaxSeq = 2`, 2 digests, absent-lifecycle first report, backfill & crash recovery), Revive, manual & open linking, and Close (`--op-id` + unkeyed, pre-unlink `lifecycle.json` materialization, `replayClose` link merge) (`25,766` distinct states, <1s).
 - `formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg`: all 7 invariants + deadlock on 2 competing open `--op-id`s + unrelated stranger Rex sessions (`AllowStranger = TRUE`), unkeyed close, and manual links (`2,661,114` distinct states, ~10s).
 - `formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg`: all 7 invariants + deadlock on deeper hand-back numbering (`MaxSeq = 3`, 2 hand-back op-ids, 2 digests, single session, keyed close; `98,200` distinct states, ~1s).
 - `formal/epic-lifecycle/EpicLifecycleChart.cfg`: compact `382`-state single-session model checking all 7 invariants + deadlock, sized for drawing the full lifecycle statechart.
+- `formal/epic-lifecycle/EpicLifecycleSlots.cfg`: `ModelSlots = TRUE`, the Epic's git-slot slot (`MaxLeases = 3`): all 7 invariants + `SlotOccupancyListed` + `SlotRulesHold` + deadlock, one open op, 2 sessions, strangers, keyed close, successor assigns and user parks (`2,037,773` distinct states, ~10s). The other configs set `ModelSlots = FALSE`.
 
 To run one specific config, pass its path as an argument (for example `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycle.cfg`).
 

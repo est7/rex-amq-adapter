@@ -60,7 +60,7 @@ func TestKilledOpenChild(t *testing.T) {
 	if err := os.WriteFile(os.Getenv(killInfoEnv), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: info.Repo, Goal: goal, Asked: "go", OpID: os.Getenv(killOpEnv)}, 5*time.Second)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: info.Repo, Goal: goal, Asked: "go", OpID: os.Getenv(killOpEnv)}, slotOpenBudget)
 	t.Fatalf("the open was not killed at %s: %+v %v", point, res, err)
 }
 
@@ -116,7 +116,7 @@ func TestAKilledOpenLeavesNoSlotUnownedOrUnlisted(t *testing.T) {
 					return
 				}
 				// The keyed retry never asks for a second slot.
-				res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: info.Repo, Goal: info.Goal, Asked: "go", OpID: opID}, time.Second)
+				res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: info.Repo, Goal: info.Goal, Asked: "go", OpID: opID}, slotOpenBudget)
 				if got := stub.verbs("assign"); len(got) != 1 {
 					t.Fatalf("the retry asked git-slot %q", got)
 				}

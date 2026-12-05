@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -124,6 +125,9 @@ type slotAssign struct {
 	Attached            bool
 	Slot, Path, Lease   string
 	Code, Message, Hint string
+	// Changed is git-slot's word that the failed assign changed something
+	// (a checkout it switched before failing to write its lease mark).
+	Changed bool
 }
 
 // assign runs `git-slot assign <branch> --new-branch --from <from>`, with
@@ -147,7 +151,7 @@ func (g GitSlot) assign(ctx context.Context, repo, branch, from string) (slotAss
 			return slotAssign{}, fmt.Errorf("git-slot assign %s: its data: %w", branch, err)
 		}
 	}
-	a := slotAssign{Attached: d.Attached && d.Lease != "" && d.SlotID != "" && d.Path != "", Slot: d.SlotID, Path: d.Path, Lease: d.Lease}
+	a := slotAssign{Attached: d.Attached && d.Lease != "" && d.SlotID != "" && d.Path != "", Slot: d.SlotID, Path: d.Path, Lease: d.Lease, Changed: env.Changed}
 	if !env.OK {
 		a.Code, a.Message, a.Hint = env.Error.Code, env.Error.Message, env.Error.Hint
 	} else if !a.Attached {
@@ -295,20 +299,25 @@ func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePl
 }
 
 // acquirer is who an acquisition is recorded for: the open's Hub (or its
-// personal agent's session with none) and Rex server.
-type acquirer struct{ hub, personalSession, server string }
+// personal agent's session with none) and Rex server, and with an op id
+// the op's request hash, which a retry must match to use it.
+type acquirer struct{ hub, personalSession, server, hash string }
 
 // acquireWorktree takes the slot the lead of an Epic named name starts in,
 // on plan, for dir (physical), and returns it with its acquisition. The
 // acquisition is recorded before git-slot is asked (dispatched), and holds
-// git-slot's lease once its answer names it (held); an answer that came
-// back with none attached removes it. With opID its id is the op's, so a
-// retry finds it: a held one is taken again only while git-slot still
-// holds its lease (`ls`), and one whose assign may have run with no receipt
-// is uncertain, never asked again. An assign that attached the slot and
-// then failed (exit 7) is released at once. The caller holds opID's op
-// lock.
-func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan, name, dir, opID string) (*EpicWorktree, *store.SlotAcquisition, error) {
+// git-slot's lease once its answer names it (held); only an answer that
+// says it changed nothing removes it, and one that changed something with
+// no lease is uncertain. With opID its id is the op's, so a retry finds
+// it, once its request hash and Rex server match: a held one is taken
+// again only while git-slot still holds its lease (`ls`), and one whose
+// assign may have run with no receipt is uncertain, never asked again; a
+// plan with no worktree still refuses while the op's slot is not
+// released. An assign that attached the slot and then failed (exit 7), or
+// whose slot has no counterpart of dir, is released at once. dry checks
+// all of it and writes, releases, and assigns nothing. The caller holds
+// opID's op lock.
+func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan, name, dir, opID string, dry bool) (*EpicWorktree, *store.SlotAcquisition, error) {
 	id, err := store.AcquisitionID(opID)
 	if err != nil {
 		return nil, nil, err
@@ -319,17 +328,33 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 			return nil, nil, err
 		}
 		if found {
-			if wt, err, retry := e.resumeAcquisition(ctx, &prev, plan.top, dir); !retry {
+			if prev.RequestHash != by.hash {
+				return nil, nil, errOpConflict(store.EpicOpOpen, opID)
+			}
+			if prev.Server != "" && by.server != "" && prev.Server != by.server {
+				return nil, nil, refusal(fault.Conflict, "op_id_other_server", "--op-id %q took its Epic's worktree for the Rex server %s, and this run reaches %s: retry it with REX_SERVER=%s", opID, prev.Server, by.server, prev.Server)
+			}
+			if plan.none != "" {
+				if prev.Open() {
+					return nil, nil, fault.New(fault.Conflict, "--op-id %q: its first run's worktree %s is %s, and this run cannot ask git-slot about it (%s); nothing was started: settle it on `epic list`, or retry where git-slot is installed", opID, prev.Branch, prev.State, plan.none).
+						With("reason", "worktree_"+prev.State).With("acquisition", prev.ID)
+				}
+				return nil, nil, nil
+			}
+			if wt, err, retry := e.resumeAcquisition(ctx, &prev, plan.top, dir, dry); !retry {
 				return wt, &prev, err
 			}
 		}
+	}
+	if plan.none != "" || dry {
+		return nil, nil, nil
 	}
 	branch, err := epicBranch(name, opID)
 	if err != nil {
 		return nil, nil, err
 	}
 	now := e.Now().UTC()
-	a := store.SlotAcquisition{ID: id, OpID: opID, Name: name, State: store.AcqDispatched, Hub: by.hub, Server: by.server,
+	a := store.SlotAcquisition{ID: id, OpID: opID, RequestHash: by.hash, Name: name, State: store.AcqDispatched, Hub: by.hub, Server: by.server,
 		Repo: plan.top, Branch: branch, Base: plan.base, CreatedAt: now, UpdatedAt: now}
 	if by.hub == "" {
 		a.PersonalSessionID = by.personalSession
@@ -347,8 +372,19 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 		return nil, &a, fault.New(fault.Conflict, "the Epic's worktree: git-slot gave no answer to assigning %s, so whether it took a slot is unknown; it is listed on `epic list` and never asked for again: %v", branch, err).
 			With("reason", "worktree_uncertain").With("acquisition", a.ID)
 	}
+	if !ans.Attached && (ans.Changed || ans.Slot != "") {
+		// It changed a slot (a checkout switched, its lease mark never
+		// written) with no lease to prove the occupancy: uncertain, with
+		// the slot it named, never parked or asked again from here.
+		a.State, a.Slot, a.Path, a.Reason, a.Detail, a.UpdatedAt = store.AcqUncertain, ans.Slot, ans.Path, ans.Code, ans.Message, e.Now().UTC()
+		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
+			fmt.Fprintf(Diagnostics, "record the uncertain acquisition %s: %v\n", a.ID, perr)
+		}
+		return nil, &a, fault.New(fault.Conflict, "the Epic's worktree: %v; git-slot changed %s without a lease, so whether it holds an occupancy of this open is unknown; it is listed on `epic list` and never asked for again", slotRefusal(ans), cmp.Or(ans.Slot, "a slot")).
+			With("reason", "worktree_uncertain").With("acquisition", a.ID)
+	}
 	if !ans.Attached {
-		// No slot holds this occupancy: nothing to own.
+		// git-slot changed nothing: nothing to own.
 		if err := e.Store.DeleteSlotAcquisition(a.ID); err != nil {
 			fmt.Fprintf(Diagnostics, "remove the acquisition %s that git-slot attached nothing for: %v\n", a.ID, err)
 		}
@@ -364,15 +400,26 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 		rel := e.releaseSlot(ctx, &a)
 		return nil, &a, fmt.Errorf("%w; its slot %s: %s", slotRefusal(ans), a.Slot, rel.Outcome)
 	}
-	wt, err := leadWorktree(a, plan.top, dir)
-	return wt, &a, err
+	return e.leadOrRelease(ctx, &a, plan.top, dir, false)
+}
+
+// leadOrRelease is the lead's directory in a's held slot; when the slot
+// has none (leadWorktree), the slot is released, since no lead can start
+// in it (dry: only reported).
+func (e Env) leadOrRelease(ctx context.Context, a *store.SlotAcquisition, top, dir string, dry bool) (*EpicWorktree, *store.SlotAcquisition, error) {
+	wt, err := leadWorktree(*a, top, dir)
+	if err != nil && !dry {
+		rel := e.releaseSlot(ctx, a)
+		err = fmt.Errorf("%w (its slot %s: %s)", err, a.Slot, rel.Outcome)
+	}
+	return wt, a, err
 }
 
 // resumeAcquisition is a keyed retry's look at the acquisition its first
 // run recorded. retry is true when that occupancy is over (released or
 // ended) and a new assign may be asked; otherwise the held slot is the
 // lead's again while git-slot holds its lease, and anything else refuses.
-func (e Env) resumeAcquisition(ctx context.Context, a *store.SlotAcquisition, top, dir string) (wt *EpicWorktree, err error, retry bool) {
+func (e Env) resumeAcquisition(ctx context.Context, a *store.SlotAcquisition, top, dir string, dry bool) (wt *EpicWorktree, err error, retry bool) {
 	switch a.State {
 	case store.AcqReleased, store.AcqEnded:
 		return nil, nil, true
@@ -380,8 +427,11 @@ func (e Env) resumeAcquisition(ctx context.Context, a *store.SlotAcquisition, to
 		if a.Partial {
 			// An exit-7 assign's lease authorizes releasing the slot, never
 			// starting a lead in it.
-			rel := e.releaseSlot(ctx, a)
-			return nil, fault.New(fault.FailedPrecondition, "--op-id %q: its first run's assign of %s failed after attaching %s (%s); the slot is %s, and no lead is started in it: open under a new op id", a.OpID, a.Branch, a.Slot, a.Reason, rel.Outcome).
+			outcome := "to be released"
+			if !dry {
+				outcome = e.releaseSlot(ctx, a).Outcome
+			}
+			return nil, fault.New(fault.FailedPrecondition, "--op-id %q: its first run's assign of %s failed after attaching %s (%s); the slot is %s, and no lead is started in it: open under a new op id", a.OpID, a.Branch, a.Slot, a.Reason, outcome).
 				With("reason", "worktree_partial").With("acquisition", a.ID), false
 		}
 		reason, err := e.Slots.holds(ctx, a.Repo, a.Slot, a.Lease)
@@ -392,11 +442,14 @@ func (e Env) resumeAcquisition(ctx context.Context, a *store.SlotAcquisition, to
 			return nil, fault.New(fault.Conflict, "--op-id %q: its first run's slot %s no longer holds that occupancy (%s); nothing was assigned again: open under a new op id", a.OpID, a.Slot, reason).
 				With("reason", reason).With("acquisition", a.ID), false
 		}
-		wt, err := leadWorktree(*a, top, dir)
+		wt, _, err := e.leadOrRelease(ctx, a, top, dir, dry)
 		return wt, err, false
 	case store.AcqDispatched:
 		a.State, a.Reason, a.UpdatedAt = store.AcqUncertain, "assign_unanswered", e.Now().UTC()
 		a.Detail = "the run that asked git-slot to assign " + a.Branch + " ended before recording its answer"
+		if dry {
+			break
+		}
 		if err := e.Store.PutSlotAcquisition(*a); err != nil {
 			return nil, err, false
 		}

@@ -24,6 +24,12 @@ import (
 
 const gitSlotStubEnv = "REX_AMQ_TEST_GIT_SLOT_STUB"
 
+// slotOpenBudget bounds an open over a git-slot (the stub, a race-built
+// re-exec of this binary, or the real one) and Git: a loaded machine runs
+// several of their calls in it. An open whose lead is never adopted (the
+// fake Rex) spends all of it.
+const slotOpenBudget = 3 * time.Second
+
 // allCapabilities are those 642fa86 publishes.
 var allCapabilities = []string{"lease_fence", "exclusive_assign", "committed_phase", "exact_delivery", "local_release"}
 
@@ -41,9 +47,11 @@ type stubState struct {
 	Branches     []string   `json:"branches"` // branches that exist
 	Slots        []stubSlot `json:"slots"`
 	// Assign: "" assigns; "fail:<code>" refuses with nothing attached;
-	// "partial:<code>" attaches, then fails (exit 7); "kill-before" kills
-	// the caller before acting, "kill-after" right after attaching;
-	// "die" exits with no envelope after attaching.
+	// "partial:<code>" attaches, then fails (exit 7); "unleased:<code>"
+	// switches the slot's checkout, then fails to write its lease mark
+	// (changed, not attached, no lease); "kill-before" kills the caller
+	// before acting, "kill-after" right after attaching; "die" exits with
+	// no envelope after attaching.
 	Assign string `json:"assign"`
 	// Park: "" releases; "refuse:<code>" refuses, changing nothing;
 	// "partial:<code>" releases, then fails (exit 7); "die" exits with no
@@ -68,7 +76,11 @@ func stubEnvelope(ok bool, exit int, changed bool, data any, code, msg string, d
 		env["data"] = data
 	}
 	if !ok {
-		env["error"] = map[string]any{"code": code, "message": msg, "retryable": false, "details": details}
+		e := map[string]any{"code": code, "message": msg, "retryable": false, "details": details}
+		if code == "hook_unapproved" {
+			e["hint"] = "git-slot hook approve --confirm abc"
+		}
+		env["error"] = e
 	}
 	b, _ := json.Marshal(env)
 	return b
@@ -147,6 +159,12 @@ func runGitSlotStub(dir string, args []string) int {
 		}
 		if err := os.MkdirAll(s.Path, 0o700); err != nil {
 			return 1
+		}
+		if code, ok := strings.CutPrefix(mode, "unleased:"); ok {
+			s.State, s.Branch, s.Lease = "attached", branch, ""
+			st.Branches = append(st.Branches, branch)
+			save()
+			return out(1, stubEnvelope(false, 1, true, map[string]any{"slot": s.N, "slot_id": fmt.Sprintf("slot-%02d", s.N), "path": s.Path, "branch": branch, "attached": false}, code, "write worktree lock: rename: file exists", nil))
 		}
 		lease := make([]byte, 16)
 		_, _ = rand.Read(lease)

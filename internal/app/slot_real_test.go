@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/install"
 )
@@ -105,7 +104,7 @@ func TestTheRealGitSlotOwnsAndReleasesAnOpensSlot(t *testing.T) {
 				e, term, loc, goal, bin := realWorld(t, origin)
 				repo := physical(t, filepath.Dir(goal))
 				req := EpicRequest{Name: "real", Dir: repo, Goal: goal, Asked: "go", OpID: opID}
-				res, err := openWithin(e, loc, req, time.Second)
+				res, err := openWithin(e, loc, req, slotOpenBudget)
 				if res.SessionID == "" || res.Worktree == nil || res.Worktree.Dir != repo+".slots/slot-01" {
 					t.Fatalf("the open: %+v %v", res, err)
 				}
@@ -123,7 +122,7 @@ func TestTheRealGitSlotOwnsAndReleasesAnOpensSlot(t *testing.T) {
 				if opID == "" {
 					req.OpID = ""
 				}
-				if _, err := openWithin(e, loc, req, time.Second); err == nil {
+				if _, err := openWithin(e, loc, req, slotOpenBudget); err == nil {
 					t.Fatal("the failing open succeeded")
 				}
 				rows = realSlots(t, bin, repo)
@@ -146,7 +145,7 @@ func TestTheRealGitSlotsExit7AssignIsReleased(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("GIT_SLOT_STATE_DIR"), "config.toml"), []byte("post-assign = \"exit 42\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := openWithin(e, loc, EpicRequest{Name: "hook", Dir: repo, Goal: goal, Asked: "go"}, time.Second)
+	_, err := openWithin(e, loc, EpicRequest{Name: "hook", Dir: repo, Goal: goal, Asked: "go"}, slotOpenBudget)
 	if !hasReason(err, "worktree_hook_failed") || len(term.sessions_) != 0 {
 		t.Fatalf("the open: %v; sessions %d", err, len(term.sessions_))
 	}
@@ -185,7 +184,7 @@ func TestTheRealGitSlotReleasesAClosedEpicsSlot(t *testing.T) {
 		open := func(t *testing.T) (Env, string, string, string) {
 			e, _, loc, goal, bin := realWorld(t, origin)
 			repo := physical(t, filepath.Dir(goal))
-			res, err := openWithin(e, loc, EpicRequest{Name: "real", Dir: repo, Goal: goal, Asked: "go"}, 3*time.Second)
+			res, err := openWithin(e, loc, EpicRequest{Name: "real", Dir: repo, Goal: goal, Asked: "go"}, slotOpenBudget)
 			if res.SessionID == "" || res.Worktree == nil {
 				t.Fatalf("the open: %+v %v", res, err)
 			}

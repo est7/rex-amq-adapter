@@ -68,7 +68,7 @@ func TestAFailedOpenReleasesItsSlot(t *testing.T) {
 				} else {
 					term.newSessionErr = errors.New("rex: session.create refused")
 				}
-				_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", OpID: opID, Harness: "agy"}, time.Second)
+				_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", OpID: opID, Harness: "agy"}, slotOpenBudget)
 				if err == nil || len(term.sessions_) != 0 {
 					t.Fatalf("the open: %v; sessions %d", err, len(term.sessions_))
 				}
@@ -97,12 +97,12 @@ func TestAFailedOpenListsTheSlotGitSlotKept(t *testing.T) {
 			e, term, loc, goal, stub := worktreeWorld(t)
 			term.newSessionErr = errors.New("rex: session.create refused")
 			stub.set(func(s *stubState) { s.Park = "refuse:" + code })
-			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, time.Second)
+			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, slotOpenBudget)
 			if err == nil || len(stub.attached()) != 1 || len(parkedWith(stub)) != 1 {
 				t.Fatalf("the open: %v; attached %+v; parks %q", err, stub.attached(), parkedWith(stub))
 			}
 			slots := listedSlots(t, e)
-			if len(slots) != 1 || slots[0]["state"] != "kept" || slots[0]["reason"] != code || slots[0]["slot"] != "slot-01" || slots[0]["path"] != stub.attached()[0].Path || !strings.Contains(slots[0]["next_action"].(string), "--lease "+stub.attached()[0].Lease) {
+			if len(slots) != 1 || slots[0]["state"] != "kept" || slots[0]["reason"] != code || slots[0]["slot"] != "slot-01" || slots[0]["path"] != stub.attached()[0].Path || !strings.Contains(slots[0]["next_action"].(string), "--lease '"+stub.attached()[0].Lease+"'") {
 				t.Fatalf("the kept slot is listed as %+v", slots)
 			}
 		})
@@ -115,7 +115,7 @@ func TestAFailedOpenListsTheSlotGitSlotKept(t *testing.T) {
 func TestAnAmbiguousRexCreationKeepsItsSlotListed(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
 	term.createThenFail = errors.New("rex: timeout after the server finished")
-	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, time.Second)
+	_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go"}, slotOpenBudget)
 	if err == nil || len(parkedWith(stub)) != 0 || len(stub.attached()) != 1 {
 		t.Fatalf("the open: %v; parks %q; attached %+v", err, parkedWith(stub), stub.attached())
 	}
@@ -133,7 +133,7 @@ func TestAnExit7AssignIsReleasedNotLaunched(t *testing.T) {
 		t.Run("op="+opID, func(t *testing.T) {
 			e, term, loc, goal, stub := worktreeWorld(t)
 			stub.set(func(s *stubState) { s.Assign = "partial:hook_failed" })
-			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", OpID: opID}, time.Second)
+			_, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", OpID: opID}, slotOpenBudget)
 			if !hasReason(err, "worktree_hook_failed") || len(term.sessions_) != 0 {
 				t.Fatalf("the open: %v; sessions %d", err, len(term.sessions_))
 			}
@@ -162,7 +162,7 @@ func TestAGitSlotLackingACapabilityRefusesTheOpen(t *testing.T) {
 				s.Capabilities = slices.DeleteFunc(s.Capabilities, func(c string) bool { return c == lack })
 			})
 			for _, dry := range []bool{true, false} {
-				res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", DryRun: dry}, time.Second)
+				res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: filepath.Dir(goal), Goal: goal, Asked: "go", DryRun: dry}, slotOpenBudget)
 				refused := err != nil && (lack == "no answer" || hasReason(err, "worktree_git_slot_outdated") && strings.Contains(err.Error(), lack) && strings.Contains(err.Error(), stub.bin))
 				if !refused || res.SessionID != "" || res.Plan != nil || len(term.sessions_) != 0 || len(stub.verbs("assign")) != 0 {
 					t.Fatalf("dry run %v: %+v %v; sessions %d; git-slot calls %q", dry, res, err, len(term.sessions_), stub.calls())
@@ -231,7 +231,7 @@ func TestADryRunRefusesWhatTheOpenWould(t *testing.T) {
 				term.sessionsErr = errors.New("rex: list sessions failed")
 			}
 			try := func(dry bool) (EpicResult, error) {
-				return openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: dry}, time.Second)
+				return openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: dry}, slotOpenBudget)
 			}
 			dryRes, dryErr := try(true)
 			realRes, realErr := try(false)
@@ -258,7 +258,7 @@ func TestADryRunUnderATrustRootGrantsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := stateFiles(t, e)
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: true}, time.Second)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: dir, Goal: goal, Asked: "go", DryRun: true}, slotOpenBudget)
 	if err != nil || res.Plan == nil || res.Plan.NoWorktree != "" {
 		t.Fatalf("the dry run: %+v %v", res, err)
 	}
@@ -301,7 +301,7 @@ func TestAnOldSlotClaimRefusesWithNoEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := stub.state()
-	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, Asked: "go", OpID: opID}, time.Second)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal, Asked: "go", OpID: opID}, slotOpenBudget)
 	if !hasReason(err, "worktree_branch_exists") || res.SessionID != "" || len(term.sessions_) != 0 {
 		t.Fatalf("the retry on an old claim: %+v %v; sessions %d", res, err, len(term.sessions_))
 	}

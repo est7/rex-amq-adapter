@@ -2384,16 +2384,30 @@ hash of the op id, or `anon-` and random bytes): it is written `dispatched`
 with the branch and base before `git-slot assign <branch> --new-branch
 --from <base> --no-cd` runs, and `held` with git-slot's `slot`, `path`, and
 `lease` once its answer is read. No envelope (killed, timed out) records it
-`uncertain` and refuses `worktree_uncertain`; a refusal with nothing attached
-removes the record and refuses `worktree_<code>`; an exit-7 answer that
-attached the slot (a post-assign hook failed) is recorded held and released
-at once. A keyed retry reads the record first: `held` resumes the slot when
+`uncertain` and refuses `worktree_uncertain`; only a refusal that says it
+changed nothing (`changed: false`) removes the record and refuses
+`worktree_<code>`, and one that changed a slot with no lease (a checkout
+switched, its lease mark never written) is recorded `uncertain` with the
+slot it names; an exit-7 answer that attached the slot (a post-assign hook
+failed), or a slot with no counterpart of `--cwd` (`worktree_dir_missing`),
+is recorded held and released at once. A keyed acquisition records the
+op's request hash and Rex server, and a retry of another request is refused
+(`op_id_reused`, `op_id_other_server`) before its slot is read; a keyed
+retry whose plan has no worktree (git-slot gone) still refuses while the
+op's slot is not released. A keyed retry reads the record first: `held` resumes the slot when
 `git-slot ls` still shows its lease attached (`worktree_lease_lost` or
 `worktree_slot_broken` otherwise), `dispatched` becomes `uncertain`, an
 `uncertain` or `kept` one refuses, and only a `released` or `ended` one asks
 for a new slot. So once an assign may have run without a receipt, nothing
 assigns for that op again. The keyed open holds `LockEpicLifecycle` across
 all of it, as before; git-slot runs under no other lock of the adapter's.
+The open runs these checks after the op id's look-up, so a refused request
+writes nothing (not even a trust grant under a root) and a replay of an
+opened Epic reconciles it whatever git-slot can do now; it lists Rex's
+sessions for `PriorSessions` under that lock just before asking, as
+before. `--dry-run` follows the same order without writing: the op record
+(refused, or previewed as a replay), then the checks, then the op's
+acquisition.
 
 Ownership is git-slot's lease alone. `releaseSlot` runs `git-slot park
 <slot> --lease <lease>` (detached from the caller's context, 40 s) and
@@ -2866,8 +2880,9 @@ linked Epic (`session_id`, `name`, `dir`, `lifecycle`, `hand_back`,
 `has_view`). A closed Epic is unlinked, so it leaves the summary. `slots`
 (`EpicSlot`, `scopeSlots`) lists every Epic worktree of the scope's Hub not
 yet released (`held`, `dispatched`, `kept`, `uncertain`), with its reason and
-`next_action`; with no Hub, those an open made with no Hub, by the caller's
-personal agent, or with none, by a caller with no personal agent.
+`next_action`, and every one made with no Hub: a personal agent sees its
+own, and a caller that is no agent (the user) sees them all, so one whose
+personal agent is gone stays listed.
 
 `epic show [S]` inside Rex reads `ReadSessionView` instead (`viewReader`), and
 ignores `--hub` and `--personal`: the session's lead reads its

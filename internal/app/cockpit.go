@@ -255,9 +255,10 @@ type EpicSlot struct {
 	Record string `json:"record"`
 }
 
-// scopeSlots are the Epic worktrees not yet released of scope's Hub; with
-// no Hub, those opened unlinked by the caller itself (its personal
-// session's, or with none an Operator's of no personal agent).
+// scopeSlots are the Epic worktrees not yet released of scope's Hub, and
+// those opened with no Hub: a personal agent's own, or, for the user (a
+// caller that is no agent), every one, so none is left unlisted when the
+// personal agent that opened it is gone.
 func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
 	all, err := e.Store.SlotAcquisitions()
 	if err != nil {
@@ -269,18 +270,15 @@ func (e Env) scopeSlots(scope cockpitScope) ([]EpicSlot, error) {
 			continue
 		}
 		switch {
-		case scope.hubDir != "":
+		case a.Hub != "":
 			if a.Hub != scope.hubDir {
 				continue
 			}
-		case a.Hub != "":
-			continue
 		case scope.self != nil:
+			// An Epic opened with no Hub: its personal agent's.
 			if a.PersonalSessionID != scope.self.SessionID {
 				continue
 			}
-		case a.PersonalSessionID != "":
-			continue
 		}
 		out = append(out, e.epicSlot(a))
 	}
@@ -301,20 +299,23 @@ func (e Env) epicSlot(a store.SlotAcquisition) EpicSlot {
 // slotNext is the operator's next action for an Epic worktree not yet
 // released.
 func slotNext(a store.SlotAcquisition, record string) string {
-	park := "git-slot -C " + a.Repo + " park " + a.Slot + " --lease " + a.Lease
+	repo := shellQuote(a.Repo)
+	park := "git-slot -C " + repo + " park " + shellQuote(a.Slot) + " --lease " + shellQuote(a.Lease)
 	switch {
 	case a.State == store.AcqHeld && a.SessionID != "":
 		return "`rex-amq-adapter epic close " + a.SessionID + "` releases it with the Epic (again, if the Epic is closed already)"
 	case a.State == store.AcqHeld:
-		return "its open ended before recording a session: once no Epic works in " + a.Path + ", `" + park + "` releases it"
+		return "its open ended before recording a session: once no Epic works in " + shellQuote(a.Path) + ", `" + park + "` releases it"
 	case a.State == store.AcqKept && a.SessionID != "":
-		return "git-slot kept it (" + a.Reason + "): settle " + a.Path + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + "` or run `" + park + "`"
+		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + "` or run `" + park + "`"
 	case a.State == store.AcqKept:
-		return "git-slot kept it (" + a.Reason + "): settle " + a.Path + " (commit and push, or approve the hook), then `" + park + "`"
+		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then `" + park + "`"
 	case a.Lease != "":
-		return "whether it was released is unknown (" + a.Reason + "): `git-slot -C " + a.Repo + " ls` shows it; `" + park + "` releases it only if it is still this occupancy"
+		return "whether it was released is unknown (" + a.Reason + "): `git-slot -C " + repo + " ls` shows it; `" + park + "` releases it only if it is still this occupancy"
+	case a.Slot != "":
+		return "git-slot changed " + a.Slot + " (" + shellQuote(a.Path) + ") for " + a.Branch + " with no lease (" + a.Reason + "), so nothing proves it is this Epic's: check `git-slot -C " + repo + " ls`, release that slot yourself if it is, then remove " + shellQuote(record)
 	}
-	return "git-slot may have assigned " + a.Branch + " with no answer recorded, so no lease proves which slot is this Epic's: check `git-slot -C " + a.Repo + " ls`, release that slot yourself if it is, then remove " + record
+	return "git-slot may have assigned " + a.Branch + " with no answer recorded, so no lease proves which slot is this Epic's: check `git-slot -C " + repo + " ls`, release that slot yourself if it is, then remove " + shellQuote(record)
 }
 
 type archivedClosedEpic struct {
