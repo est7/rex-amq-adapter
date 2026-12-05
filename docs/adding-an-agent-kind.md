@@ -178,7 +178,9 @@ Make the changes in this order; each step has tests before the next.
    `between_rules` (Pi). A layout none of them reads needs a new recognizer
    in `internal/detect/evaluate.go`, with fixtures, not a new profile
    feature; it must report the box's drawn width, since a doorbell is ours
-   only as the renderer wraps it there. Add the captures from 2.2 to
+   only as the renderer wraps it there. When a wrapped capture shows the
+   renderer breaking after a character other than a space (Codex wraps after
+   `/` and `-`), list it in `[prompt_box] break_after`. Add the captures from 2.2 to
    `internal/detect/testdata/` as `rex-<kind>-*.ansi` (replace account
    emails, user names, and home paths with equal-length neutral text), and
    one `[[fixture]]` per declared state to `testdata/fixtures.toml`

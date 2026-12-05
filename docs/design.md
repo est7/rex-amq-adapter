@@ -1389,7 +1389,9 @@ lease is collection's.
    input box. Otherwise capture the box: if it holds
    exactly our notice (`Verdict.OursInBox`: the box only, never the
    transcript; each row a verbatim run of the notice, broken only where the
-   box's drawn width forces a wrap, so a spacing edit or an early line break
+   box's drawn width forces a wrap: at a space or a measured break character
+   when the next segment does not fit, inside a segment only one too long for
+   a row; so a spacing edit, an early line break or a typed trailing newline
    is the user's draft), clear it with `ctrl+u` and report `deferred`; if it
    holds anything else, leave it and report `deferred`. An unconfirmed write is
    never `failed`: amq does not retry a failed cohort until new mail arrives,
