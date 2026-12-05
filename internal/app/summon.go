@@ -891,8 +891,12 @@ func (e Env) installed(kind core.Kind) bool {
 // folder-trust dialog, granting a project under a declared root). refusal
 // is the unapproved_hooks or untrusted_folder reason, or a directory that
 // no longer exists; err is a failure to decide, which starts nothing
-// either.
+// either. A harness the adapter has no start command for is refused first,
+// since the trust preflight may record a grant (MAINT-1).
 func (e Env) preflight(ctx context.Context, cwd string, kind core.Kind) (refusal string, err error) {
+	if startCommand(kind, "") == nil {
+		return fmt.Sprintf("the adapter cannot start %s, so no agent was started", kind), nil
+	}
 	if cwd == "" {
 		if cwd, err = os.Getwd(); err != nil {
 			return "", err

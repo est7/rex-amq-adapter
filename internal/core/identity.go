@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -33,13 +34,29 @@ func (k Kind) InProcess() bool { return k == Pi }
 // Code and Codex have the notification hooks that carry its last message.
 func (k Kind) Notifies() bool { return k == Claude || k == Codex }
 
-// ParseKind accepts the --agent value hooks are installed with.
+// kinds is the one inventory of supported harnesses (Kinds).
+var kinds = []Kind{Claude, Codex, Agy, Pi}
+
+// Kinds lists every harness the adapter supports: the kind inventory. Each
+// per-kind contract (the launch and resume commands, the hook vocabulary,
+// the transcript reader, the folder-trust rule, in-process delivery, and the
+// detection profile) supplies, for every kind here, a behavior or a
+// documented unsupported outcome, and its test checks every kind here; a
+// kind outside it authorizes nothing. docs/adding-an-agent-kind.md lists
+// where each contract lives.
+func Kinds() []Kind { return slices.Clone(kinds) }
+
+// ParseKind accepts the --agent value hooks are installed with: a kind of
+// the inventory (Kinds).
 func ParseKind(s string) (Kind, error) {
-	switch k := Kind(s); k {
-	case Claude, Codex, Agy, Pi:
+	if k := Kind(s); slices.Contains(kinds, k) {
 		return k, nil
 	}
-	return "", fmt.Errorf("unsupported agent kind %q (want claude, codex, agy, or pi)", s)
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = string(k)
+	}
+	return "", fmt.Errorf("unsupported agent kind %q (want %s, or %s)", s, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 }
 
 // KindOf is the harness h names when NameHandle made it (<kind>-<NN>), ""
