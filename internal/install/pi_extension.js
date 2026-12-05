@@ -42,10 +42,13 @@ export default function (pi) {
 
 	const input = (extra) => ({ session_id: sessionId, agent_pid: process.pid, ...extra });
 	// ask runs a hook and shows the title it carries (the agent's pane label)
-	// as this session's name. The adapter sends one only when it changed.
+	// as this session's name. The adapter sends one only when it changed. A
+	// reply that names the inbox adopted this session: at its start, or at a
+	// later hook once a refusal no longer holds; the watch starts from it.
 	const ask = async (event, extra) => {
 		const r = await hook(event, input(extra));
 		if (r.title && typeof pi.setSessionName === "function") pi.setSessionName(r.title);
+		if (r.inbox) arm(r.inbox);
 		return r;
 	};
 
@@ -67,7 +70,19 @@ export default function (pi) {
 		if (watcher) watcher.close();
 		watcher = undefined;
 		clearInterval(rescan);
+		rescan = undefined;
 		clearTimeout(debounce);
+	};
+	// arm watches inbox for mail, once (ask).
+	const arm = (inbox) => {
+		if (rescan !== undefined) return;
+		try {
+			watcher = fs.watch(inbox, schedule);
+		} catch {
+			// the rescan still delivers
+		}
+		rescan = setInterval(deliver, RESCAN_MS);
+		schedule(); // mail that arrived before the watch began
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
@@ -75,14 +90,6 @@ export default function (pi) {
 		sessionId = ctx.sessionManager.getSessionId();
 		const r = await ask("session-start", {});
 		if (r.notice) pi.sendMessage({ customType: "amq", content: r.notice, display: false });
-		if (!r.inbox) return;
-		try {
-			watcher = fs.watch(r.inbox, schedule);
-		} catch {
-			// the rescan still delivers
-		}
-		rescan = setInterval(deliver, RESCAN_MS);
-		schedule(); // mail that arrived before the watch began
 	});
 
 	// A run is starting from a prompt: news meant for the next prompt (an agent

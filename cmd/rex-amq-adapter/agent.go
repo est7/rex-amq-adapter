@@ -150,22 +150,17 @@ func agentEnvData(c *cli.Ctx) (map[string]any, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	data := map[string]any{"AM_ROOT": se.AMRoot, "AM_ME": se.AMMe, "ME_UNATTENDED": se.Unattended, "role": se.Role, "REX_BLOCK": loc.Block, "REX_SESSION": c.Getenv("REX_SESSION")}
-	if loc.Block != c.Getenv("REX_BLOCK") || c.Getenv("REX_SESSION") == "" {
-		ctx, cancel := within(c, 10*time.Second)
-		defer cancel()
-		rexOut, err := env.RexExports(ctx, loc.Block)
-		if err != nil {
-			return nil, "", err
-		}
-		session, err := env.SessionOfBlock(ctx, loc.Block)
-		if err != nil {
-			return nil, "", err
-		}
-		data["REX_SESSION"] = session
-		exports += rexOut
+	// The session is the block's as Rex places it now: an inherited
+	// REX_SESSION goes stale when the operator moves the pane's window to
+	// another session, so it is never read for placement.
+	ctx, cancel := within(c, 10*time.Second)
+	defer cancel()
+	rexOut, session, err := env.RexExports(ctx, loc.Block)
+	if err != nil {
+		return nil, "", err
 	}
-	return data, exports, nil
+	data := map[string]any{"AM_ROOT": se.AMRoot, "AM_ME": se.AMMe, "ME_UNATTENDED": se.Unattended, "role": se.Role, "REX_BLOCK": loc.Block, "REX_SESSION": session}
+	return data, exports + rexOut, nil
 }
 
 func agentTitle(c *cli.Ctx, in cli.Input) (cli.Result, error) {

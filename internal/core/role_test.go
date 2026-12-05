@@ -20,30 +20,38 @@ func TestRoleCapsRows(t *testing.T) {
 }
 
 // Host facts derive from the placements of a session's live agents: a
-// personal agent makes it a Hub's and a crew member an Epic's.
+// personal agent makes it a Hub's and a crew member an Epic's, while a plain
+// agent (RoleNone) makes it neither and still keeps a personal agent out.
+// What an unlabelled agent in a Hub directory intends (personal) depends on
+// the session's policy and crew only; its live agents decide admission.
 func TestSessionFactsFromStandings(t *testing.T) {
 	with := func(roles ...string) SessionFacts {
 		var f SessionFacts
 		for _, r := range roles {
-			f.Live.Add(RoleCaps(r).Standing)
+			f.Count(r)
 		}
 		return f
 	}
 	for name, c := range map[string]struct {
 		f                   SessionFacts
 		hub, epic, conflict bool
-		autoPersonal        bool
+		intendsPersonal     bool
+		admitPersonal       string
 	}{
-		"empty":               {f: with(), autoPersonal: true},
-		"personal":            {f: with(PersonalRole), hub: true, autoPersonal: true},
-		"worker":              {f: with("implementer"), epic: true},
-		"personal and worker": {f: with(PersonalRole, ""), hub: true, epic: true, conflict: true},
-		"hub policy":          {f: SessionFacts{Policy: HostHub}, hub: true, autoPersonal: true},
-		"epic policy":         {f: SessionFacts{Policy: HostEpic}, epic: true},
-		"hub policy, crew":    {f: SessionFacts{Policy: HostHub, Crew: true}, hub: true, epic: true, conflict: true},
+		"empty":               {f: with(), intendsPersonal: true},
+		"personal":            {f: with(PersonalRole), hub: true, intendsPersonal: true},
+		"worker":              {f: with("implementer"), epic: true, intendsPersonal: true, admitPersonal: ReasonNoPersonal},
+		"plain":               {f: with(RoleNone), intendsPersonal: true, admitPersonal: ReasonPlainSession},
+		"personal and worker": {f: with(PersonalRole, "implementer"), hub: true, epic: true, conflict: true, intendsPersonal: true, admitPersonal: ReasonNoPersonal},
+		"personal and plain":  {f: with(PersonalRole, RoleNone), hub: true, conflict: true, intendsPersonal: true, admitPersonal: ReasonPlainSession},
+		"hub policy":          {f: SessionFacts{Policy: HostHub}, hub: true, intendsPersonal: true},
+		"epic policy":         {f: SessionFacts{Policy: HostEpic}, epic: true, admitPersonal: ReasonNoPersonal},
+		"hub policy, crew":    {f: SessionFacts{Policy: HostHub, Crew: true}, hub: true, epic: true, conflict: true, admitPersonal: ReasonNoPersonal},
 	} {
-		if c.f.Hub() != c.hub || c.f.Epic() != c.epic || c.f.Conflict() != c.conflict || AutoPersonal(c.f, false, false, false, true) != c.autoPersonal {
-			t.Errorf("%s: hub %v epic %v conflict %v auto %v", name, c.f.Hub(), c.f.Epic(), c.f.Conflict(), AutoPersonal(c.f, false, false, false, true))
+		intends := IntendedRole(c.f, RoleNone, false, false, true) == PersonalRole
+		admit := AdmitRole(c.f, "", PersonalRole)
+		if c.f.Hub() != c.hub || c.f.Epic() != c.epic || c.f.Conflict() != c.conflict || intends != c.intendsPersonal || admit != c.admitPersonal {
+			t.Errorf("%s: hub %v epic %v conflict %v intends personal %v admit personal %q", name, c.f.Hub(), c.f.Epic(), c.f.Conflict(), intends, admit)
 		}
 	}
 }

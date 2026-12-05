@@ -68,14 +68,14 @@ func (e Env) sessionFacts(session string, recs []agent, self core.Handle) (core.
 		if !r.Live() || r.Handle == self || r.SessionID != session {
 			continue
 		}
-		f.Live.Add(core.RoleCaps(r.Role).Standing)
+		f.Count(r.Role)
 	}
 	return f, p, nil
 }
 
 // withSelf is f with the live agent of role counted in.
 func withSelf(f core.SessionFacts, role string) core.SessionFacts {
-	f.Live.Add(core.RoleCaps(role).Standing)
+	f.Count(role)
 	return f
 }
 
@@ -91,6 +91,12 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 		msg = "this Rex session is a Hub, for personal agents only; multi-agent work opens an Epic"
 	case core.ReasonNoPersonal:
 		msg = "this Rex session is an Epic's (its policy, its crew, or a live worker), and a personal agent lives only in a Hub session"
+	case core.ReasonPlainSession:
+		// The v2 reason of a personal agent refused for what runs beside it
+		// stays epic_session_no_personal, as before RoleNone told a plain
+		// agent from a worker; only the message says which.
+		msg = "an agent of no role runs in this Rex session, and a personal agent lives only in a Hub session"
+		reason = core.ReasonNoPersonal
 	}
 	err := fault.New(fault.GuardDenied, "%s: %s", ErrRefused, msg).WithCause(ErrRefused).With("reason", reason)
 	if f.Conflict() {

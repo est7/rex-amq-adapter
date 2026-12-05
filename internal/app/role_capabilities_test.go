@@ -20,8 +20,8 @@ import (
 // supervision, close-time unrest, permitted actions, and startup guidance.
 type roleOutcome struct {
 	// Host facts of a session with no policy and only this agent live.
-	hub, epic, conflictBesidePersonal                                bool
-	autoPersonalBeside, personalAdmittedBeside, workerAdmittedBeside bool
+	hub, epic, conflictBesidePersonal                             bool
+	intendsPersonal, personalAdmittedBeside, workerAdmittedBeside bool
 	// Roster and announcements.
 	listed, mate, arrivalNoted, departureMailed, departureHeard, leftNoteSent, leftNoteHeard bool
 	// Crew work: the crew it is briefed in, error routing, and stand-in.
@@ -38,7 +38,9 @@ type roleOutcome struct {
 // capability refactor must keep: admission, roster, announcements,
 // supervision, unrest, actions, and guidance for personal, narrator,
 // orchestrator, implementer, reviewer, a custom role, and an unlabelled
-// agent, as on f7382c1.
+// agent, as on f7382c1. RoleNone classifies admission only: an unlabelled
+// agent makes its session no Epic's, and keeps every other answer a
+// worker's (OWL-37 goal 03).
 func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 	worker := roleOutcome{
 		epic: true, conflictBesidePersonal: true, workerAdmittedBeside: true,
@@ -48,15 +50,17 @@ func TestRoleCapabilitiesPreserveBehavior(t *testing.T) {
 		takesWorkerPlace: true,
 		mailsAnyone:      true, peersPointer: true, matesTold: true,
 	}
+	plain := worker
+	plain.epic = false
 	want := map[string]roleOutcome{
 		core.PersonalRole: {
-			hub: true, autoPersonalBeside: true, personalAdmittedBeside: true,
+			hub: true, intendsPersonal: true, personalAdmittedBeside: true,
 			summonRefused: true, retireRefused: true, ownTab: true,
 		},
 		"implementer": worker,
 		"reviewer":    worker,
 		"translator":  worker, // a custom role
-		"":            worker, // an unlabelled agent
+		"":            plain,  // an unlabelled agent
 	}
 	for role, w := range want {
 		name := role
@@ -98,7 +102,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 		t.Fatal(err)
 	}
 	o.hub, o.epic = f.Hub(), f.Epic()
-	o.autoPersonalBeside = core.AutoPersonal(f, false, false, false, true)
+	o.intendsPersonal = core.IntendedRole(f, core.RoleNone, false, false, true) == core.PersonalRole && f.Hub()
 	o.personalAdmittedBeside = core.AdmitRole(f, "", core.PersonalRole) == ""
 	o.workerAdmittedBeside = core.AdmitRole(f, "", "implementer") == ""
 	o.conflictBesidePersonal = withSelf(f, core.PersonalRole).Conflict()
@@ -280,8 +284,9 @@ func TestRoleCapabilitiesPreserveBehaviorLegacyPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.Hub() != w.hub || f.Epic() != w.epic || core.AutoPersonal(f, false, false, false, true) != w.auto {
-			t.Errorf("%s: facts %+v hub %v epic %v auto %v, want %+v", session, f, f.Hub(), f.Epic(), core.AutoPersonal(f, false, false, false, true), w)
+		auto := core.IntendedRole(f, core.RoleNone, false, false, true) == core.PersonalRole
+		if f.Hub() != w.hub || f.Epic() != w.epic || auto != w.auto {
+			t.Errorf("%s: facts %+v hub %v epic %v auto %v, want %+v", session, f, f.Hub(), f.Epic(), auto, w)
 		}
 		if reason := core.AdmitRole(f, "", core.PersonalRole); (reason == core.ReasonNoPersonal) != w.epic {
 			t.Errorf("%s: personal admission %q", session, reason)

@@ -515,10 +515,24 @@ an Epic's, never both:
   session. A Hub session admits personal agents only: a pane labelled with
   another role, or a summoned agent, gets no mailbox, only a notice that
   multi-agent work opens an Epic.
+- Such an agent started in a session where an agent of no role, or a worker,
+  already runs (and no Epic's policy or crew) is refused before anything
+  changes: no mailbox, and the agents there keep theirs. Its notice names the
+  blocking agent, its window, session, and server, and when that agent is
+  alone in its window, the two commands that move the window to a session
+  of its own (`rex -S <server> session new`, then
+  `rex -S <server> window move -s <session> <window> --to <new session>`).
+  The adapter moves nothing; after the move the refused agent is admitted at
+  its next prompt, with no restart, and the moved agent keeps its handle in
+  its new session. A shared window or a worker gets no move advice: start the
+  personal agent in a Rex session of its own. In the other order (the Hub's
+  agent first), an unlabelled agent from outside the Hub still becomes
+  personal there.
 - `agent join` refuses to turn a personal agent into anything else
   (`personal_role_locked`), another role into a Hub session
   (`personal_session_pure`), and a personal agent into an Epic's session
-  (`epic_session_no_personal`), each with exit 6. A Hub session's agents
+  or one where an agent of no role runs (`epic_session_no_personal`), each
+  with exit 6. A Hub session's agents
   never summon. An Epic opened with `--cwd ~/me` stays an Epic.
 - A session that already holds both kinds keeps its agents and admits no new
   agent and no role change (`policy_conflict`).

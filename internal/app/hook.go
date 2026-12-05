@@ -232,6 +232,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	}
 	var identity *core.StartParts
 	var refusalNotice string
+	adoptedHere := false
 	f := own
 	if ok {
 		f = e.recordFit(kind, rec, in)
@@ -243,7 +244,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		a, adopted, err := e.adoptOnce(ctx, kind, loc, in)
 		switch {
 		case adopted:
-			rec = a.Agent
+			rec, adoptedHere = a.Agent, true
 			if !a.Known {
 				p := e.identityParts(ctx, a, 0)
 				identity = &p
@@ -308,6 +309,13 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	switch {
 	case err == nil:
 		r.Title = e.syncTitle(ctx, kind, hook, rec, in.SessionID)
+		if adoptedHere && kind.InProcess() {
+			// An in-process harness watches its inbox from the reply that
+			// adopted it: a Pi refused at its session start and admitted at a
+			// later prompt (its window's conflict gone) would otherwise never
+			// hear idle mail.
+			r.Inbox = amq.Inbox(e.Paths.Root(), string(rec.Handle))
+		}
 		// An identity notice carries the request already: it counts as asked.
 		if ask := e.askTask(ctx, kind, hook, rec, in.SessionID); identity == nil {
 			r.Notice = joinNotices(r.Notice, ask)

@@ -749,9 +749,10 @@ func TestGhostProbeDoesNotEvictFreshLeaseAfterRexRestart(t *testing.T) {
 	})
 }
 
-// Review finding S3: when a live crew peer keeps AutoPersonal disabled in both
-// the original and ghost-filtered views, Adopt must not reap the unrelated
-// dead ghost lease (leaving it for Collect).
+// Review finding S3: when a live crew peer decides admission the same way in
+// both the original and ghost-filtered views (it refuses the newcomer the
+// personal role it intends, OWL-36), Adopt must not reap the unrelated dead
+// ghost lease (leaving it for Collect).
 func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) {
 	e, term, hubDir := hubWorld(t)
 	liveCrew := sbAgent(t)
@@ -774,12 +775,10 @@ func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) 
 		seed{Handle: "agy-79", Kind: core.Agy, Role: "", BlockID: "block:ghost", SessionID: "session:plain", WindowID: "window:ghost", AgentPID: deadGhost, AgentSessionID: "conv-79", AdoptedAt: e.Now().Add(-time.Hour)},
 	)
 
-	a, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-new"})
-	if err != nil {
-		t.Fatalf("Adopt failed: %v", err)
-	}
-	if a.Agent.Role != "" {
-		t.Fatalf("role = %q, want empty (live crew disables AutoPersonal)", a.Agent.Role)
+	_, err := e.Adopt(context.Background(), Location{Block: "block:new"}, core.Agy, HookInput{SessionID: "conv-new"})
+	var hr *HubRefusal
+	if !errors.As(err, &hr) || hr.Reason != core.ReasonNoPersonal {
+		t.Fatalf("Adopt beside a live worker = %v, want the personal role refused (%s)", err, core.ReasonNoPersonal)
 	}
 	if ghost := recordNamed(t, e, "agy-79"); !ghost.Live() {
 		t.Fatalf("unrelated dead ghost agy-79 was reaped even though admission outcome did not change: %+v", ghost)
