@@ -3,11 +3,13 @@ package core
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -805,33 +807,44 @@ func gatewayCoverageGaps(w *gatewayWitnesses) []string {
 	return gaps
 }
 
-// declaredOpKinds are the OpKind constants a Go source file declares.
-func declaredOpKinds(t testing.TB, file string, src any) []OpKind {
+// declaredOpKinds are the OpKind constants the package declares, whatever
+// their spelling: its non-test files, plus extra sources, type-checked, with
+// every package-level constant of type OpKind read from the type scope.
+func declaredOpKinds(t testing.TB, extra ...string) []OpKind {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []OpKind
-	for _, d := range f.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok || g.Tok != token.CONST {
+	var parsed []*ast.File
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
 			continue
 		}
-		for _, spec := range g.Specs {
-			v := spec.(*ast.ValueSpec)
-			if id, ok := v.Type.(*ast.Ident); !ok || id.Name != "OpKind" {
-				continue
-			}
-			for _, val := range v.Values {
-				if lit, ok := val.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					s, err := strconv.Unquote(lit.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					out = append(out, OpKind(s))
-				}
-			}
+		pf, err := parser.ParseFile(fset, f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, pf)
+	}
+	for i, src := range extra {
+		pf, err := parser.ParseFile(fset, fmt.Sprintf("extra%d.go", i), src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed = append(parsed, pf)
+	}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
+	pkg, err := conf.Check("github.com/est7/rex-amq-adapter/internal/core", fset, parsed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opKind := pkg.Scope().Lookup("OpKind").Type()
+	var out []OpKind
+	for _, name := range pkg.Scope().Names() {
+		if c, ok := pkg.Scope().Lookup(name).(*types.Const); ok && types.Identical(c.Type(), opKind) {
+			out = append(out, OpKind(constant.StringVal(c.Val())))
 		}
 	}
 	return out
@@ -859,25 +872,23 @@ func opKindDrift(declared, listed []OpKind) []string {
 // exhaustive domain unseen; the check itself fails on a declared kind the
 // list omits.
 func TestOpKindsListsEveryDeclaredKind(t *testing.T) {
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declared []OpKind
-	for _, f := range files {
-		if !strings.HasSuffix(f, "_test.go") {
-			declared = append(declared, declaredOpKinds(t, f, nil)...)
-		}
-	}
+	declared := declaredOpKinds(t)
 	if len(declared) == 0 {
 		t.Fatal("the package declares no OpKind")
 	}
 	if gaps := opKindDrift(declared, OpKinds()); len(gaps) != 0 {
 		t.Errorf("%q", gaps)
 	}
-	extra := declaredOpKinds(t, "extra.go", "package core\n\nconst OpForward OpKind = \"forward\"\n")
-	if gaps := opKindDrift(append(declared, extra...), OpKinds()); len(gaps) != 1 || !strings.Contains(gaps[0], "forward") {
-		t.Errorf("a declared kind missing from OpKinds passed: %q", gaps)
+	for _, decl := range []string{
+		`const OpForward OpKind = "forward"`,
+		`const OpForward = OpKind("forward")`,
+		`const OpForward OpKind = "for" + "ward"`,
+		`const (OpForward OpKind = "forward"; opQuiet = OpForward)`,
+	} {
+		extra := declaredOpKinds(t, "package core\n\n"+decl+"\n")
+		if gaps := opKindDrift(extra, OpKinds()); !slices.Contains(gaps, "operation kind forward: declared but not in OpKinds") {
+			t.Errorf("%s: a declared kind missing from OpKinds passed: %q", decl, gaps)
+		}
 	}
 }
 
