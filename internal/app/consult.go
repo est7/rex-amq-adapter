@@ -126,11 +126,6 @@ func (e Env) OpenConsult(ctx context.Context, op Operator, r ConsultRequest) (Co
 	if err != nil {
 		return ConsultResult{}, err
 	}
-	// A harness with no interactive start opens nothing (MAINT-1): checked
-	// before the receipt, as summon and epic open check theirs.
-	if len(consultStart(kind, "")) == 0 {
-		return ConsultResult{}, fmt.Errorf("%w: unsupported harness %q; no consult was opened", ErrUsage, kind)
-	}
 	res := ConsultResult{SessionID: host.session, Harness: kind, Cwd: cwd, OpID: r.OpID, PassedOver: passed}
 	if host.opener != nil {
 		res.OwnerHandle = host.opener.Handle
@@ -228,12 +223,17 @@ func (e Env) consultBrief(rcpt store.ConsultReceipt, brief string) string {
 
 // consultHarness is the harness a consult runs: --harness, else the first
 // of the consultant role's routing that is installed and passes the
-// preflight; passed names each one passed over.
+// preflight; passed names each one passed over. A harness with no
+// interactive start (consultStart) opens nothing and is refused or passed
+// over before its preflight, which may record a trust grant (MAINT-1).
 func (e Env) consultHarness(ctx context.Context, cwd, flag string) (core.Kind, []string, error) {
 	if flag != "" {
 		kind, err := core.ParseKind(flag)
 		if err != nil {
 			return "", nil, fmt.Errorf("%w: --harness %s", ErrUsage, flag)
+		}
+		if consultStart(kind, "") == nil {
+			return "", nil, fmt.Errorf("%w: unsupported harness %q; no consult was opened", ErrUsage, kind)
 		}
 		if refusal, err := e.preflight(ctx, cwd, kind); err != nil {
 			return "", nil, err
@@ -246,7 +246,20 @@ func (e Env) consultHarness(ctx context.Context, cwd, flag string) (core.Kind, [
 	if err != nil {
 		return "", nil, err
 	}
-	kind, passed, refusal, err := e.pickHarness(ctx, cwd, route.Harnesses, true)
+	var cannot []string
+	var kinds []core.Kind
+	for _, k := range route.Harnesses {
+		if consultStart(k, "") == nil {
+			cannot = append(cannot, fmt.Sprintf("%s: the adapter cannot start it as a consult", k))
+			continue
+		}
+		kinds = append(kinds, k)
+	}
+	if len(kinds) == 0 {
+		return "", cannot, fmt.Errorf("%w: no harness of the consultant role's routing can start a consult (%s)", ErrUsage, strings.Join(cannot, "; "))
+	}
+	kind, passed, refusal, err := e.pickHarness(ctx, cwd, kinds, true)
+	passed = append(cannot, passed...)
 	if err != nil {
 		return "", passed, err
 	}

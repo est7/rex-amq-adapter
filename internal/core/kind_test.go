@@ -35,6 +35,15 @@ func TestKindInventoryParses(t *testing.T) {
 	}
 }
 
+// launchFlags are the model and effort flags each kind's CLI starts with for
+// model m-1 at effort high, from each CLI's --help.
+var launchFlags = map[Kind][]string{
+	Claude: {"--model", "m-1", "--effort", "high"},
+	Agy:    {"--model", "m-1", "--effort", "high"},
+	Codex:  {"-m", "m-1", "-c", "model_reasoning_effort=high"},
+	Pi:     {"--model", "m-1", "--thinking", "high"},
+}
+
 // The launch contracts core owns supply every kind of the inventory: the
 // efforts its CLI takes and the model and effort flags it starts with. The
 // per-kind facts that are documented as absent stay so: a model family of
@@ -51,9 +60,12 @@ func TestKindInventoryCoreContracts(t *testing.T) {
 		if _, err := ParseLaunch(k, "m-1", "low"); err != nil {
 			t.Errorf("%s: %v", k, err)
 		}
-		args := Launch{Model: "m-1", Effort: "high"}.Args(k, []string{string(k), "--", "brief"})
-		if len(args) < 5 || args[0] != string(k) || !slices.Contains(args, "m-1") {
-			t.Errorf("%s: launch flags %q", k, args)
+		want, ok := launchFlags[k]
+		if !ok {
+			t.Errorf("%s: no expected launch flags", k)
+		}
+		if args := (Launch{Model: "m-1", Effort: "high"}).Args(k, []string{string(k), "--", "brief"}); !slices.Equal(args, append(append([]string{string(k)}, want...), "--", "brief")) {
+			t.Errorf("%s: launch flags %q, want %q", k, args, want)
 		}
 		if f := Family(k, ""); (f == "") != slices.Contains(noFamily, k) {
 			t.Errorf("%s: family %q", k, f)

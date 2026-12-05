@@ -259,11 +259,11 @@ and an unknown kind (`bogus`) must be refused by each:
 
 | Contract | Test |
 |---|---|
-| parse, handles, efforts, launch flags, family, in-process, notifications, title | `TestKindInventoryParses`, `TestKindInventoryCoreContracts` (`internal/core/kind_test.go`) |
+| parse, handles, efforts, launch flag pairs, family, in-process, notifications, title | `TestKindInventoryParses`, `TestKindInventoryCoreContracts` (`internal/core/kind_test.go`) |
 | start, consult start, resume; refusal on summon, `epic open`, `consult open`; detection profile | `TestKindInventoryLaunchContracts`, `TestUnknownKindRefusedOnEveryLaunchPath`, `TestKindInventoryDetectionProfiles` (`internal/app/kind_inventory_test.go`) |
-| transcript reader (`Cwd` unsupported for Pi and agy) | `TestKindInventoryTranscripts` (`internal/transcript`) |
+| transcript reader: `Read` and `ReadPath` on a fixture per kind, `Cwd` (unsupported for Pi and agy) | `TestKindInventoryTranscripts` (`internal/transcript`) |
 | folder-trust rule | `TestKindInventoryTrustRules` (`internal/trust`) |
-| install entry and hook file | `TestKindInventoryInstalls` (`internal/install`) |
+| install entry, and setup writing its own hook vocabulary | `TestKindInventoryInstalls` (`internal/install`) |
 | routing launch table | `TestKindInventoryRouting` (`internal/crew`) |
 
 A fact documented as absent (Pi has no model family of its own, only Claude
