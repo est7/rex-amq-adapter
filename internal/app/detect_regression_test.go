@@ -134,6 +134,7 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		"a short word split": {40, func(s string) string { return strings.Replace(s, "for codex", "for c\nodex", 1) }},
 		// The genuine row ends exactly at the box's edge; the edit breaks it
 		// where a box two cells narrower would.
+		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "message(s) for", "message(s)\u00a0for", 1) }},
 		"a newline where a narrower box wraps": {60, func(s string) string {
 			return strings.Replace(s, "mail drain --include-body,", "mail drain\n--include-body,", 1)
 		}},

@@ -128,11 +128,11 @@ func (p *profile) textRows(b drawnBox) []textRow {
 	var out []textRow
 	indent := 0
 	for i, row := range b.rows {
-		t := []rune(p.typed(row))
+		t := []rune(p.authored(row))
 		col, from := 0, 0
 		if i == 0 {
 			col = b.start
-			if len(t) > 0 && t[0] == ' ' {
+			if len(t) > 0 && unicode.IsSpace(t[0]) { // Claude draws an NBSP
 				from = 1
 			}
 			indent = col + from
@@ -142,7 +142,7 @@ func (p *profile) textRows(b drawnBox) []textRow {
 			}
 		}
 		to := len(t)
-		for to > from && t[to-1] == ' ' && p.presentation(row[to-1]) {
+		for to > from && unicode.IsSpace(t[to-1]) && p.presentation(row[to-1]) {
 			to--
 		}
 		out = append(out, textRow{text: string(t[from:to]), start: col + from, end: col + to})
@@ -311,6 +311,22 @@ func layout(units []wrapUnit, start, edge int, fill bool) []string {
 		col += len(seg)
 	}
 	return append(rows, string(cur))
+}
+
+// authored is the text in a box's cells as typed, for comparing with the
+// doorbell: hint ink and a harness-drawn cursor on it read as spaces, and
+// every other rune, any whitespace included, is kept as drawn.
+func (p *profile) authored(cells line) string {
+	drawn := func(c cell) bool { return (p.box.IgnoreDim && c.dim) || p.ignoreFg[c.fg] }
+	var b strings.Builder
+	for i, c := range cells {
+		if drawn(c) || (c.reverse && i+1 < len(cells) && drawn(cells[i+1])) {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(c.ch)
+	}
+	return b.String()
 }
 
 // typed is the text in a box's cells: not blank, not in ink the harness

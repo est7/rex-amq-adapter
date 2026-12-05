@@ -352,6 +352,7 @@ func TestOnlySoftWrapsKeepTheDoorbellOurs(t *testing.T) {
 		{"a broken line", box("AMQ doorbell: 1 unread", "", "message(s) for agy-01"), doorbell, false, false, false},
 		{"an extra indent", box("AMQ doorbell: 1 unread", " message(s) for agy-01"), doorbell, false, false, false},
 		{"a trailing space", box("AMQ doorbell: 1 unread", "message(s) for agy-01 "), doorbell, false, false, false},
+		{"a no-break space for a space", one("AMQ doorbell: 1 unread message(s)\u00a0for agy-01"), doorbell, false, false, false},
 		{"a doubled space", one("AMQ doorbell:  1 unread message(s) for agy-01"), doorbell, false, false, false},
 		{"a dropped space", one("AMQ doorbell:1 unread message(s) for agy-01"), doorbell, false, false, false},
 		{"a word joined", one("AMQ doorbell: 1 unreadmessage(s) for agy-01"), doorbell, false, false, false},
