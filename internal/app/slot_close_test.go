@@ -1,0 +1,173 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/core"
+)
+
+// Closing an Epic gives its worktree slot back to git-slot under the lease
+// its open recorded, once the Epic's tombstone is durable; the close never
+// fails or rolls back because of it, and reports it as `slot`.
+
+// openedWithSlot is an Epic opened in worktreeWorld, holding slot-01.
+func openedWithSlot(t *testing.T) (Env, *gitSlotStub, string, stubSlot) {
+	t.Helper()
+	e, _, loc, goal, stub := worktreeWorld(t)
+	res, err := openWithin(e, loc, EpicRequest{Name: "x", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-open"}, 3*time.Second)
+	if res.SessionID == "" || res.Worktree == nil {
+		t.Fatalf("the open: %+v %v", res, err)
+	}
+	attached := stub.attached()
+	if len(attached) != 1 {
+		t.Fatalf("attached %+v", attached)
+	}
+	return e, stub, res.SessionID, attached[0]
+}
+
+// closeOf closes session as the user, and returns the close's result as a
+// caller reads its JSON, with its `slot`.
+func closeOf(t *testing.T, e Env, session, opID string) (map[string]any, map[string]any, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := e.CloseEpicFor(ctx, Operator{}, CloseRequest{Session: session, Asked: "close it", OpID: opID})
+	b, _ := json.Marshal(res)
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		t.Fatalf("the close's result %s", b)
+	}
+	slot, _ := m["slot"].(map[string]any)
+	return m, slot, err
+}
+
+func parksOf(stub *gitSlotStub) []string { return stub.verbs("park") }
+
+// A close, with or without --op-id, releases the Epic's slot with its
+// lease, says so, and lists nothing; a repeated close answers the same and
+// asks git-slot nothing more.
+func TestACloseReleasesItsEpicsSlot(t *testing.T) {
+	for _, opID := range []string{"", "op-close"} {
+		t.Run("op="+opID, func(t *testing.T) {
+			e, stub, session, held := openedWithSlot(t)
+			res, slot, err := closeOf(t, e, session, opID)
+			if err != nil || res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != "released" || slot["slot"] != "slot-01" {
+				t.Fatalf("the close: %v %v; slot %v", res, err, slot)
+			}
+			if got := parksOf(stub); len(got) != 1 || got[0] != "park slot-01 --lease "+held.Lease {
+				t.Fatalf("git-slot was asked %q", got)
+			}
+			if len(stub.attached()) != 0 || len(listedSlots(t, e)) != 0 {
+				t.Fatalf("attached %+v; listed %+v", stub.attached(), listedSlots(t, e))
+			}
+			if _, again, err := closeOf(t, e, session, opID); err != nil || again == nil || again["state"] != "released" || len(parksOf(stub)) != 1 {
+				t.Fatalf("the repeated close: %v %v; parks %q", again, err, parksOf(stub))
+			}
+		})
+	}
+}
+
+// The lease survives a branch the lead switched to in its slot: the close
+// releases the slot whatever branch it shows.
+func TestACloseAfterTheLeadSwitchedBranchesReleasesItsSlot(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	stub.set(func(s *stubState) { s.Slots[0].Branch = "feature/lead-switched" })
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 {
+		t.Fatalf("the close: %v %v; attached %+v", slot, err, stub.attached())
+	}
+}
+
+// A slot the user parked and git-slot gave to someone else since is that
+// one's: the close's release is refused by its lease (ended), and the
+// successor keeps the slot.
+func TestACloseNeverParksASuccessorOnItsSlot(t *testing.T) {
+	e, stub, session, held := openedWithSlot(t)
+	stub.set(func(s *stubState) {
+		s.Slots[0].Branch, s.Slots[0].Lease = "someone/else", "feedfacefeedfacefeedfacefeedface"
+	})
+	_, slot, err := closeOf(t, e, session, "")
+	if err != nil || slot == nil || slot["state"] != "ended" {
+		t.Fatalf("the close: %v %v", slot, err)
+	}
+	if got := parksOf(stub); len(got) != 1 || got[0] != "park slot-01 --lease "+held.Lease {
+		t.Fatalf("git-slot was asked %q", got)
+	}
+	if a := stub.attached(); len(a) != 1 || a[0].Branch != "someone/else" || a[0].Lease != "feedfacefeedfacefeedfacefeedface" {
+		t.Fatalf("the successor's slot: %+v", a)
+	}
+	if listed := listedSlots(t, e); len(listed) != 0 {
+		t.Fatalf("listed %+v", listed)
+	}
+}
+
+// A slot git-slot keeps (dirty, unpushed commits), or whose release has no
+// answer, leaves the close done and the slot attached as it was, listed
+// with what settles it; a close repeated once it is settled releases it.
+func TestACloseListsTheSlotItCouldNotRelease(t *testing.T) {
+	for _, c := range []struct{ park, state, reason string }{
+		{"refuse:dirty", "kept", "dirty"},
+		{"refuse:unpushed_commits", "kept", "unpushed_commits"},
+		{"die", "uncertain", ""},
+	} {
+		t.Run(c.park, func(t *testing.T) {
+			e, stub, session, held := openedWithSlot(t)
+			stub.set(func(s *stubState) { s.Park = c.park })
+			res, slot, err := closeOf(t, e, session, "op-close")
+			if err != nil || res["lifecycle_state"] != "closed" || slot == nil || slot["state"] != c.state || c.reason != "" && slot["reason"] != c.reason {
+				t.Fatalf("the close: %v %v; slot %v", res, err, slot)
+			}
+			if a := stub.attached(); len(a) != 1 || a[0].Lease != held.Lease {
+				t.Fatalf("the slot: %+v", a)
+			}
+			listed := listedSlots(t, e)
+			if len(listed) != 1 || listed[0]["state"] != c.state || listed[0]["session_id"] != session || !strings.Contains(listed[0]["next_action"].(string), held.Lease) {
+				t.Fatalf("listed %+v", listed)
+			}
+			stub.set(func(s *stubState) { s.Park = "" })
+			if _, slot, err := closeOf(t, e, session, "op-close"); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 || len(listedSlots(t, e)) != 0 {
+				t.Fatalf("the close once settled: %v %v", slot, err)
+			}
+		})
+	}
+}
+
+// A release whose post-park hook failed (exit 7) released the slot.
+func TestAnExit7ParkAtCloseIsReleased(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	stub.set(func(s *stubState) { s.Park = "partial:hook_failed" })
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(listedSlots(t, e)) != 0 {
+		t.Fatalf("the close: %v %v", slot, err)
+	}
+}
+
+// An open that died after Rex created its session, before recording it on
+// the slot's record, left the lead's launch there: the close finds the slot
+// by the session that launch was adopted in.
+func TestACloseFindsTheSlotByItsLeadsLaunch(t *testing.T) {
+	e, stub, session, _ := openedWithSlot(t)
+	records, _ := filepath.Glob(filepath.Join(e.Paths.Extensions(), "epic-slots", "*.json"))
+	if len(records) != 1 {
+		t.Fatalf("the slot's records: %q", records)
+	}
+	b, err := os.ReadFile(records[0])
+	var rec map[string]any
+	if err != nil || json.Unmarshal(b, &rec) != nil || rec["lead_launch"] == nil {
+		t.Fatalf("the slot's record: %s %v", b, err)
+	}
+	delete(rec, "session_id")
+	b, _ = json.Marshal(rec)
+	if err := os.WriteFile(records[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The lead was adopted in the Epic's session with that launch.
+	put(t, e, seed{Handle: core.Handle(rec["lead_handle"].(string)), Kind: core.Claude, Role: implementerRole, BlockID: "block:epic-1-1", SessionID: session, AdoptedAt: time.Now(), Launch: rec["lead_launch"].(string)})
+	if _, slot, err := closeOf(t, e, session, ""); err != nil || slot == nil || slot["state"] != "released" || len(stub.attached()) != 0 {
+		t.Fatalf("the close: %v %v; attached %+v", slot, err, stub.attached())
+	}
+}

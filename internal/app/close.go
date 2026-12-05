@@ -54,6 +54,11 @@ type CloseResult struct {
 	Replayed       bool          `json:"replayed,omitempty"`
 	// DryRun marks a preview of a close every guard allowed.
 	DryRun bool `json:"dry_run,omitempty"`
+	// Slot is the Epic's worktree and how its release went (released,
+	// ended, kept, uncertain), when the Epic has one. A release never fails
+	// or undoes the close: one that did not end the occupancy stays listed
+	// on `epic list`, with its next action.
+	Slot *EpicSlot `json:"slot,omitempty"`
 }
 
 // CloseEpic closes the Epic session r.Session for the Operator op: it kills the Rex session, parks every live agent recorded in it as
@@ -93,11 +98,57 @@ func (e Env) CloseEpicFor(ctx context.Context, op Operator, r CloseRequest) (Clo
 	// their identities go. A handle whose mailbox holds mail stays; the
 	// roster sweep tries again.
 	if res.LifecycleState == store.EpicClosed {
+		// Its tombstone is durable and every lock is released: the Epic's
+		// worktree slot goes back to git-slot under its lease, found before
+		// the roster's identities (its lead's launch) go.
+		res.Slot = e.closeSlot(ctx, settle.key.SessionID)
 		if rep, rerr := e.retireEpicRoster(ctx, settle.key); rerr != nil || len(rep.Kept) > 0 {
 			fmt.Fprintf(Diagnostics, "retire the roster of %s: pruned %v, kept %v: %v\n", settle.key.SessionID, rep.Pruned, rep.Kept, rerr)
 		}
 	}
 	return res, err
+}
+
+// closeSlot releases the worktree slot of the closed Epic session with
+// `git-slot park <slot> --lease <lease>`, and reports it (nil when the Epic
+// has none). A slot is the Epic's when its acquisition recorded the
+// session, or, when its open died before recording it, when the handle it
+// reserved for the lead was first adopted in the session with that launch
+// (launchReceipt). Only a held slot, a kept one, or one whose release is
+// uncertain has a lease to try; a release already done is reported as it
+// is, so a repeated close is answered the same way.
+func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
+	all, err := e.Store.SlotAcquisitions()
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the Epic's worktree slots: %v\n", err)
+		return nil
+	}
+	var out *EpicSlot
+	for i := range all {
+		a := &all[i]
+		if a.SessionID != session {
+			if a.SessionID != "" {
+				continue
+			}
+			in, ok, err := e.launchReceipt(store.EpicOpRecord{LeadHandle: a.LeadHandle, LeadLaunch: a.LeadLaunch})
+			if err != nil || !ok || in.SessionID != session {
+				continue
+			}
+			a.SessionID = session
+			if err := e.Store.PutSlotAcquisition(*a); err != nil {
+				fmt.Fprintf(Diagnostics, "record %s's session %s: %v\n", a.ID, session, err)
+			}
+		}
+		if a.Lease != "" && (a.State == store.AcqHeld || a.State == store.AcqKept || a.State == store.AcqUncertain) {
+			e.releaseSlot(ctx, a)
+		}
+		s := e.epicSlot(*a)
+		// The one not released is the one to report, when there is one.
+		if out == nil || a.Open() {
+			out = &s
+		}
+	}
+	return out
 }
 
 // CloseEpic is CloseEpicFor the agent in loc, which must be an Operator's.

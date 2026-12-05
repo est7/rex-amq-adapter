@@ -374,8 +374,8 @@ does; any other `git-slot` failure (a hook awaiting approval, a full pool,
 `branch_exists`) refuses the open before a session exists, naming
 git-slot's code (`worktree_<code>`); an open the folder-trust gate refuses
 in `--cwd` asks git-slot for nothing, and a Git lookup that cannot finish
-(cancelled, timed out) is an error, never "not a git repository". The slot
-is not parked when the Epic closes. `epic list` (with no Hub configured too,
+(cancelled, timed out) is an error, never "not a git repository". `epic close`
+releases the slot (below). `epic list` (with no Hub configured too,
 then the caller's own) lists every Epic worktree not yet released, under
 `slots`: its state (`held`, `kept`, `dispatched`, `uncertain`), slot, path,
 branch, Epic, reason, and the `next_action` that settles it. It links
@@ -415,7 +415,16 @@ nothing. Only on your words does it run `rex-amq-adapter epic close
 <session_id> --asked "<your words>"`, which kills the Epic's Rex session (what
 its panes showed is gone), parks its agents as `epic_closed`, removes their
 mailboxes and forgets their identities (a closed Epic is never revived), and
-unlinks it. A personal agent closes only an Epic linked to its
+unlinks it. Once the Epic is recorded closed, its worktree goes back to
+git-slot under the lease its open recorded (`git-slot park <slot> --lease
+<lease>`), and the result's `slot` says how: `released`; `ended` when the
+slot is no longer the Epic's occupancy (you parked it and git-slot gave it
+to someone else since), so the successor keeps it; `kept` when git-slot
+refused (`dirty`, `unpushed_commits`: the slot and its work stay as they
+are); or `uncertain` when git-slot gave no answer. A kept or uncertain slot
+stays on `epic list` with its next action, and running the close again once
+it is settled releases it. The release never fails or undoes the close, and
+the lease holds whatever branch the lead switched to in the slot. A personal agent closes only an Epic linked to its
 Hub or session; another Operator closes any Epic the records know (`--hub DIR`
 narrows it to one Hub's), never a Hub's session. Unless `--force`, it refuses
 one whose agents are still working, waiting on a dialog, report no state, or
