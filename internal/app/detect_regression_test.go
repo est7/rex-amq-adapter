@@ -225,17 +225,19 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 			}
 		}
 		o := inject(e)
-		vt, _ := term.CaptureVT(context.Background(), block)
-		v, err := detect.Evaluate("claude", detect.Input{Captured: true, VT: vt, Doorbell: term.box})
-		if err != nil || v.OursInBox || !v.MayHoldDoorbell {
-			t.Fatalf("the case needs an ambiguous wrap: %+v %v\n%s", v, err, vt)
-		}
 		_, pending, err := e.Store.Pending(block)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if o.Progress == core.Accepted || o.Code != "not_submitted" || len(term.keys) != 0 || term.box == "" || !pending {
 			t.Errorf("%d cols, rise=%v: %+v keys=%v box=%q pending=%v; want not_submitted, nothing erased, pending kept", tc.cols, rises, o, term.keys, term.box, pending)
+			continue
+		}
+		// The doorbell left in the box is wrapped ambiguously: the case
+		// exercises what it claims to.
+		vt, _ := term.CaptureVT(context.Background(), block)
+		if v, err := detect.Evaluate("claude", detect.Input{Captured: true, VT: vt, Doorbell: term.box}); err != nil || v.OursInBox || !v.MayHoldDoorbell {
+			t.Errorf("%d cols: the case needs an ambiguous wrap: %+v %v\n%s", tc.cols, v, err, vt)
 		}
 	}
 }
