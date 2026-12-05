@@ -12,6 +12,7 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 // A working agent hears of mail through its own hooks, so doorbells that
@@ -256,7 +257,7 @@ func TestWatchdogReportsUnconfirmedWorkingAndStaleQuiet(t *testing.T) {
 		}
 		// Advance past MaxQuiet without Stop or newer OSC idle: Inject degrades
 		// to agent_state_unknown, which watchdog surfaces after StuckFor.
-		*now = now.Add(core.ProfileFor(core.Agy).MaxQuiet + time.Minute)
+		*now = now.Add(detect.TuningFor("agy").MaxQuiet + time.Minute)
 		o1 := e.Inject(context.Background(), InjectRequest{Handle: "agy-42", Root: e.Paths.Root()})
 		if o1.Progress != core.Deferred || o1.Code != "agent_state_unknown" {
 			t.Fatalf("past MaxQuiet: got %+v, want deferred/agent_state_unknown", o1)

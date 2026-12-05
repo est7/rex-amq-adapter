@@ -26,7 +26,7 @@ func TestAwaitDoesNotTakeADepartedRecordForAdoption(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	got, err := e.AwaitStartup(ctx, rec.BlockID)
+	got, err := e.AwaitStartup(ctx, rec.BlockID, rec.Kind)
 	if err != nil || got.Status != core.StartupTimeout {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -50,7 +50,7 @@ func TestAwaitReportsCodexHooksNeedReview(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	got, err := e.AwaitStartup(ctx, rec.BlockID)
+	got, err := e.AwaitStartup(ctx, rec.BlockID, rec.Kind)
 	if err != nil || got.Status != core.StartupTrust || !strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, "Hooks need review") {
 		t.Fatalf("got %+v, %v", got, err)
 	}

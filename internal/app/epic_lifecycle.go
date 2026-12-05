@@ -650,7 +650,7 @@ func (e Env) ensureSessionCrew(ctx context.Context, session, crewName string, by
 func (e Env) awaitEpicAgents(ctx context.Context, res *EpicResult) []error {
 	var errs []error
 	a := &res.Lead.EpicAgent
-	s, err := e.AwaitStartup(ctx, a.Block)
+	s, err := e.AwaitStartup(ctx, a.Block, a.harness)
 	if err != nil {
 		return append(errs, fmt.Errorf("await %s: %w", a.Block, err))
 	}

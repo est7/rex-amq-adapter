@@ -1,4 +1,4 @@
-package screen
+package detect
 
 import (
 	"os"
@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-var fuzzKinds = []string{"claude", "agy", "codex", "cursor", "gemini", "opencode", "pi", "", "unknown"}
+var fuzzKinds = []string{"claude", "agy", "codex", "pi", "shell", "", "unknown"}
 
 var fuzzNonHintSGR = []string{
 	"",
@@ -41,10 +41,9 @@ func seedFixtures(f *testing.F) []string {
 	return out
 }
 
-// FuzzInspectAndParsersNoPanic exercises every exported screen parser on
-// arbitrary VT/ANSI/UTF-8 input across all harness kinds and asserts panic
-// freedom plus cross-function consistency invariants.
-func FuzzInspectAndParsersNoPanic(f *testing.F) {
+// FuzzEvaluateNoPanic evaluates arbitrary VT/ANSI/UTF-8 input under every
+// profile and asserts panic freedom plus the verdict's invariants.
+func FuzzEvaluateNoPanic(f *testing.F) {
 	rule := strings.Repeat("─", 40)
 	countdownDlg := "╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n" +
 		"⚠ Claude Code will automatically block this request in 1:24, to avoid holding up an unattended session\n" +
@@ -73,64 +72,31 @@ func FuzzInspectAndParsersNoPanic(f *testing.F) {
 			return
 		}
 		kind := fuzzKinds[int(kindIdx)%len(fuzzKinds)]
-
-		s := Inspect(kind, vt, ours)
-		chk := Check(kind, vt)
-		holds := BoxHolds(kind, vt, ours)
-		trust, trustOK := TrustScreen(kind, vt)
-		plain := PlainText(vt)
-		cd := SelfDenyingCountdown(vt)
-		_ = ShellPromptEmpty(vt)
-		_ = s.Box.String()
-		_ = chk.String()
-		_ = plain
-
-		// Check <-> Inspect.Box exact correspondence.
-		switch chk {
-		case Empty:
-			if s.Box != BoxEmpty {
-				t.Fatalf("kind=%q: Check=Empty but Inspect.Box=%s", kind, s.Box)
+		_ = PlainText(vt)
+		v, err := Evaluate(kind, Input{Captured: true, VT: vt, Doorbell: ours})
+		_ = v.Box.String()
+		if kind == "unknown" {
+			if err == nil || v.Box != BoxMissing {
+				t.Fatalf("unknown harness: %+v %v, want an error and no box", v, err)
 			}
-		case Typed:
-			if s.Box != BoxDraft {
-				t.Fatalf("kind=%q: Check=Typed but Inspect.Box=%s", kind, s.Box)
-			}
-		case Unknown:
-			if s.Box != BoxMissing {
-				t.Fatalf("kind=%q: Check=Unknown but Inspect.Box=%s", kind, s.Box)
-			}
+			return
 		}
-
-		// OursInBox / BoxHolds / Surface.Holds consistency.
-		if ours == "" {
-			if s.OursInBox || holds || s.Holds("") {
-				t.Fatalf("kind=%q: empty expected text matched (OursInBox=%v BoxHolds=%v Holds=%v)", kind, s.OursInBox, holds, s.Holds(""))
-			}
-		} else {
-			if s.OursInBox != holds || s.OursInBox != s.Holds(ours) {
-				t.Fatalf("kind=%q: mismatch OursInBox=%v BoxHolds=%v Surface.Holds=%v", kind, s.OursInBox, holds, s.Holds(ours))
-			}
+		if err != nil {
+			t.Fatal(err)
 		}
-		if s.OursInBox && s.Box != BoxDraft {
-			t.Fatalf("kind=%q: OursInBox=true requires BoxDraft, got %s", kind, s.Box)
+		if v.OursInBox && (v.Box != BoxDraft || ours == "") {
+			t.Fatalf("kind=%q: OursInBox needs a draft and an expected doorbell, got %+v", kind, v)
 		}
-
-		// TrustScreen <-> Inspect.TrustPhrase consistency.
-		if trustOK != (s.TrustPhrase != "") || trust != s.TrustPhrase {
-			t.Fatalf("kind=%q: TrustScreen=(%q,%v) != Inspect.TrustPhrase=%q", kind, trust, trustOK, s.TrustPhrase)
+		if v.Box == BoxEmpty && v.Dialog.Kind == DialogTrust {
+			t.Fatalf("kind=%q: an empty box must suppress a trust dialog, got %+v", kind, v)
 		}
-		if s.Box == BoxEmpty && s.TrustPhrase != "" {
-			t.Fatalf("kind=%q: BoxEmpty must suppress TrustPhrase, got %q", kind, s.TrustPhrase)
+		// A Claude screen showing a self-denying countdown dialog must never
+		// read as an empty box (which would type Enter into Yes).
+		if v.Dialog.Kind == DialogPermissionCountdown && v.Box == BoxEmpty {
+			t.Fatalf("countdown dialog misclassified as an empty box for vt=%q", vt)
 		}
-
-		// SelfDenyingCountdown consistency and safety: a Claude screen showing
-		// an active bottom-anchored self-denying countdown dialog must never be
-		// classified as BoxEmpty (which would allow injecting Enter into Yes).
-		if cd != s.SelfDenyingCountdown {
-			t.Fatalf("kind=%q: SelfDenyingCountdown=%v != Inspect.SelfDenyingCountdown=%v", kind, cd, s.SelfDenyingCountdown)
-		}
-		if kind == "claude" && s.SelfDenyingCountdown && s.Box == BoxEmpty {
-			t.Fatalf("claude active SelfDenyingCountdown misclassified as BoxEmpty for vt=%q", vt)
+		if v.RuleID == "" {
+			t.Fatalf("kind=%q: a verdict names no rule: %+v", kind, v)
 		}
 	})
 }
@@ -169,15 +135,6 @@ func buildBoxWithDraft(kind, draft, style string) string {
 		return rule + "\n> " + styled + "\n" + rule + "\n"
 	case "codex":
 		return "\x1b[48;5;236m› " + styled + "\x1b[0m\n"
-	case "cursor":
-		return "  → " + styled + "\n"
-	case "gemini":
-		return "╭" + rule + "╮\n│ > " + styled + " │\n╰" + rule + "╯\n"
-	case "opencode":
-		// OpenCode repaints its input box's background on every span (see
-		// testdata/opencode-draft.ansi) so the sidebar to its right has a
-		// distinct background.
-		return "\x1b[48;5;236m┃ " + style + "\x1b[48;5;236m" + draft + "\x1b[0m\n\x1b[48;5;236m┃ model\x1b[0m\n╹▀▀▀\n"
 	case "pi":
 		return rule + "\n" + styled + "\n" + rule + "\n"
 	default:
@@ -199,32 +156,24 @@ func FuzzDraftNeverBoxEmpty(f *testing.F) {
 	f.Add(uint8(5), "add tests", uint8(6))
 	f.Add(uint8(6), "x", uint8(0))
 
-	supported := []string{"claude", "agy", "codex", "cursor", "gemini", "opencode", "pi"}
+	harnesses := []string{"claude", "agy", "codex", "pi"}
 	const doorbell = "AMQ doorbell: 1 unread message(s) for peer-01"
 
 	f.Fuzz(func(t *testing.T, kindIdx uint8, rawDraft string, styleIdx uint8) {
-		kind := supported[int(kindIdx)%len(supported)]
+		kind := harnesses[int(kindIdx)%len(harnesses)]
 		draft := sanitizeDraft(rawDraft)
 		if draft == "" {
 			return
 		}
-		for _, p := range placeholders(kind) {
-			if strings.HasPrefix(draft, squash(p)) || strings.HasPrefix(draft, p) {
-				return
-			}
-		}
 		style := fuzzNonHintSGR[int(styleIdx)%len(fuzzNonHintSGR)]
 		vt := buildBoxWithDraft(kind, draft, style)
 
-		s := Inspect(kind, vt, doorbell)
-		if s.Box == BoxEmpty {
-			t.Fatalf("kind=%q draft=%q style=%q misclassified as BoxEmpty", kind, draft, style)
+		s := judge(t, kind, vt, doorbell)
+		if s.Box != BoxDraft {
+			t.Fatalf("kind=%q draft=%q style=%q: got Box=%s, want draft", kind, draft, style, s.Box)
 		}
-		if s.Box != BoxDraft || Check(kind, vt) != Typed {
-			t.Fatalf("kind=%q draft=%q: got Box=%s Check=%s, want BoxDraft/Typed", kind, draft, s.Box, Check(kind, vt))
-		}
-		if !BoxHolds(kind, vt, draft) {
-			t.Fatalf("kind=%q draft=%q: BoxHolds(draft) = false", kind, draft)
+		if !holds(t, kind, vt, draft) {
+			t.Fatalf("kind=%q draft=%q: the box does not hold the draft", kind, draft)
 		}
 		if squash(draft) != squash(doorbell) && s.OursInBox {
 			t.Fatalf("kind=%q draft=%q falsely matched doorbell as OursInBox", kind, draft)
@@ -371,18 +320,18 @@ func FuzzCountdownNeverBoxEmpty(f *testing.F) {
 			"❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
 		vt := prefix + dlg
 
-		s := Inspect("claude", vt)
-		if !s.SelfDenyingCountdown {
-			t.Fatalf("active countdown dialog not detected: vt=%q", vt)
+		s := judge(t, "claude", vt)
+		if s.Box == BoxEmpty {
+			t.Fatalf("active Claude countdown dialog misclassified as an empty box: %+v vt=%q", s, vt)
 		}
-		if s.Box == BoxEmpty || Check("claude", vt) == Empty {
-			t.Fatalf("active Claude countdown dialog misclassified as BoxEmpty: Box=%s SelfDenyingCountdown=%v vt=%q", s.Box, s.SelfDenyingCountdown, vt)
+		if s.Dialog.Kind == DialogNone {
+			t.Fatalf("active countdown dialog not detected: vt=%q", vt)
 		}
 	})
 }
 
-// FuzzShellPromptEmptyRejectsDrafts asserts that ShellPromptEmpty never
-// reports true when non-blank draft text follows a recognised shell prompt.
+// FuzzShellPromptEmptyRejectsDrafts asserts that the shell profile never
+// reads an empty prompt when non-blank draft text follows a recognised shell prompt.
 func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 	f.Add(uint8(0), "echo hi")
 	f.Add(uint8(1), "rm -rf /")
@@ -414,8 +363,8 @@ func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 			return
 		}
 		vt := prompts[int(idx)%len(prompts)] + draft + "\r\n"
-		if ShellPromptEmpty(vt) {
-			t.Fatalf("ShellPromptEmpty returned true for prompt with draft: %q", vt)
+		if boxOf(t, "shell", vt) == BoxEmpty {
+			t.Fatalf("the shell profile read a prompt with a draft as empty: %q", vt)
 		}
 	})
 }

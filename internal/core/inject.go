@@ -3,7 +3,7 @@ package core
 import (
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/screen"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 // AgentState is the root record of the agent's OSC 7501 program status.
@@ -142,11 +142,11 @@ func DecideWrite(act AgentActivity) (Outcome, bool) {
 	}
 }
 
-func decideWriteBox(box screen.BoxState) (Outcome, bool) {
+func decideWriteBox(box detect.Box) (Outcome, bool) {
 	switch box {
-	case screen.BoxEmpty:
+	case detect.BoxEmpty:
 		return Outcome{}, true
-	case screen.BoxDraft:
+	case detect.BoxDraft:
 		return Outcome{Progress: Deferred, Code: CodeDraftInBox, Note: "the input box holds unsent text"}, false
 	default:
 		return Outcome{Progress: Deferred, Code: CodeBoxNotFound, Note: "the input box is not on screen"}, false
@@ -168,7 +168,7 @@ type Confirmation struct {
 	// EmptiedTwice: two consecutive polls after the write saw an empty box.
 	EmptiedTwice bool
 
-	Box screen.BoxState
+	Box detect.Box
 	// OursInBox: the unsent text on screen is the doorbell we wrote.
 	OursInBox bool
 }
@@ -179,7 +179,7 @@ type Confirmation struct {
 // already stuck working before the write) two consecutive polls saw an empty box.
 // An observed still-pending doorbell in the input box disqualifies confirmation.
 func (c Confirmation) Confirmed() bool {
-	if c.Box == screen.BoxDraft && c.OursInBox {
+	if c.Box == detect.BoxDraft && c.OursInBox {
 		return false
 	}
 	return c.PostTurnSeq > c.PreTurnSeq ||
@@ -205,7 +205,7 @@ const (
 // a failure would strand the mail. A repeated doorbell costs one empty drain.
 func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 	switch {
-	case c.Box == screen.BoxDraft && c.OursInBox:
+	case c.Box == detect.BoxDraft && c.OursInBox:
 		return Outcome{Progress: Deferred, Code: "not_submitted", Note: "the doorbell stayed in the input box; cleared for a retry"}, ClearOurText
 	case c.PostTurnSeq > c.PreTurnSeq:
 		return Outcome{Progress: Accepted}, NoCleanup
@@ -220,7 +220,7 @@ func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 			note = "submitted; input box emptied while external status stayed working"
 		}
 		return Outcome{Progress: Accepted, Code: "box_emptied", Note: note}, NoCleanup
-	case c.Box == screen.BoxDraft:
+	case c.Box == detect.BoxDraft:
 		return Outcome{Progress: Deferred, Code: CodeDraftInBox, Note: "someone typed into the box during delivery; left untouched"}, NoCleanup
 	}
 	return Outcome{Progress: Deferred, Code: "unconfirmed", Note: "the doorbell was written but the agent did not report starting"}, NoCleanup

@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 )
 
 // agyTerm shows block as an agy pane: status st (working once a doorbell is
@@ -47,7 +47,7 @@ func (a *agyTerm) CaptureVT(ctx context.Context, block string) (string, error) {
 
 func agyFixture(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "screen", "testdata", name+".ansi"))
+	b, err := os.ReadFile(filepath.Join("..", "detect", "testdata", name+".ansi"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +58,6 @@ var approvePlan = rex.Status{State: "blocked", Kind: "permission", App: "antigra
 
 // The full-screen /artifact viewer: agy's review, with no ruled > box.
 const agyArtifactViewer = "  implementation_plan.md\n\n  # Plan\n  1. Fix the banner\n\n  a approve · c comment · esc close\n"
-
-// A trust dialog, with no box under it.
-const agyTrust = "  Trust this folder?\n  /Users/x/project\n\n  > Yes, trust this folder\n    No, exit\n"
 
 type statusCase struct {
 	name string
@@ -97,7 +94,6 @@ func blockedCases() []statusCase {
 	with := func(f func(*rex.Status)) rex.Status { s := approvePlan; f(&s); return s }
 	return []statusCase{
 		{"artifact viewer open", core.Agy, approvePlan, func(*testing.T) string { return agyArtifactViewer }},
-		{"trust screen", core.Agy, approvePlan, func(*testing.T) string { return agyTrust }},
 		{"tool permission", core.Agy, with(func(s *rex.Status) { s.Msg = "Approve bash: rm -rf" }), empty},
 		{"question", core.Agy, with(func(s *rex.Status) { s.Kind, s.Msg = "question", "Answer question" }), empty},
 		{"subagent action", core.Agy, with(func(s *rex.Status) { s.Msg = "Approve subagent action" }), empty},
@@ -108,19 +104,23 @@ func blockedCases() []statusCase {
 }
 
 func TestStatusFixturesShowTheBoxTheyClaim(t *testing.T) {
+	box := func(vt string) detect.Box {
+		v, err := detect.Evaluate("agy", detect.Input{Captured: true, VT: vt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Box
+	}
 	for _, c := range passiveCases() {
-		if got := screen.Inspect("agy", c.vt(t)).Box; got != screen.BoxEmpty {
+		if got := box(c.vt(t)); got != detect.BoxEmpty {
 			t.Errorf("%s: box %v, want empty", c.name, got)
 		}
 	}
-	if got := screen.Inspect("agy", passiveDraftCase().vt(t)).Box; got != screen.BoxDraft {
+	if got := box(passiveDraftCase().vt(t)); got != detect.BoxDraft {
 		t.Errorf("draft fixture: box %v, want draft", got)
 	}
-	if got := screen.Inspect("agy", agyArtifactViewer).Box; got != screen.BoxMissing {
+	if got := box(agyArtifactViewer); got != detect.BoxMissing {
 		t.Errorf("artifact viewer: box %v, want missing", got)
-	}
-	if got := screen.Inspect("agy", agyTrust).TrustPhrase; got == "" {
-		t.Error("trust fixture: no trust screen")
 	}
 }
 
@@ -130,23 +130,29 @@ func TestOnlyAgysPassiveApprovePlanIsAtPrompt(t *testing.T) {
 			Source: core.SignalRexStatus, State: core.AgentState(st.State),
 			Kind: st.Kind, App: st.App, EffectiveApp: st.EffectiveApp, Msg: st.Msg,
 		}
-		profile := core.ProfileForSignal(kind, sig)
-		surf := screen.Inspect(string(profile.Kind), vt)
-		return core.AssessActivity(profile, core.ActivityEvidence{External: sig, Surface: &surf})
+		st2 := detect.Status{State: st.State, Kind: st.Kind, Msg: st.Msg, App: st.App, EffectiveApp: st.EffectiveApp}
+		if kind == "" {
+			kind = core.Kind(detect.Identify(st2))
+		}
+		v, err := detect.Evaluate(string(kind), detect.Input{Status: st2, Captured: true, VT: vt})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.AssessActivity(detect.TuningFor(string(kind)), core.ActivityEvidence{External: sig, Verdict: v})
 	}
 	for _, c := range passiveCases() {
 		got := assess(c.kind, c.st, c.vt(t))
-		if ap, ok := got.(core.AtPrompt); !ok || ap.Box != screen.BoxEmpty {
+		if ap, ok := got.(core.AtPrompt); !ok || ap.Box != detect.BoxEmpty {
 			t.Errorf("%s: %#v, want AtPrompt(empty)", c.name, got)
 		}
 	}
 	draft := passiveDraftCase()
-	wantDraft := core.AtPrompt{Box: screen.BoxDraft, Source: core.SignalRexStatus, RawState: core.StateIdle}
+	wantDraft := core.AtPrompt{Box: detect.BoxDraft, Source: core.SignalRexStatus, RawState: core.StateIdle}
 	if got := assess(draft.kind, draft.st, draft.vt(t)); got != wantDraft {
 		t.Errorf("passive banner + draft: %#v, want AtPrompt(draft)", got)
 	}
 	// agy names itself in the status before adoption (kind "").
-	wantEmpty := core.AtPrompt{Box: screen.BoxEmpty, Source: core.SignalRexStatus, RawState: core.StateIdle}
+	wantEmpty := core.AtPrompt{Box: detect.BoxEmpty, Source: core.SignalRexStatus, RawState: core.StateIdle}
 	for _, st := range []rex.Status{approvePlan, {State: "blocked", Kind: "permission", App: "antigravity", Msg: "Approve plan"}, {State: "blocked", Kind: "permission", EffectiveApp: "antigravity", Msg: "Approve plan"}} {
 		if got := assess("", st, agyFixture(t, "rex-agy-empty")); got != wantEmpty {
 			t.Errorf("unadopted %+v: %#v, want AtPrompt(empty)", st, got)
@@ -289,7 +295,7 @@ func TestAStartingAgyUnderAPassiveApprovePlanIsNotBlocked(t *testing.T) {
 		if err := unplant(e.Store, "codex"); err != nil {
 			t.Fatal(err)
 		}
-		o, err := e.observeStartup(context.Background(), block)
+		o, err := e.observeStartup(context.Background(), block, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,12 +335,12 @@ func TestTheWatchdogLooksPastAPassiveApprovePlan(t *testing.T) {
 		return l.activity
 	}
 	for _, c := range passiveCases() {
-		if ap, ok := look(c).(core.AtPrompt); !ok || ap.Box != screen.BoxEmpty {
+		if ap, ok := look(c).(core.AtPrompt); !ok || ap.Box != detect.BoxEmpty {
 			t.Errorf("%s: %#v, want AtPrompt(empty)", c.name, look(c))
 		}
 	}
 	draft := passiveDraftCase()
-	if ap, ok := look(draft).(core.AtPrompt); !ok || ap.Box != screen.BoxDraft {
+	if ap, ok := look(draft).(core.AtPrompt); !ok || ap.Box != detect.BoxDraft {
 		t.Errorf("%s: %#v, want AtPrompt(draft)", draft.name, look(draft))
 	}
 	for _, c := range blockedCases() {

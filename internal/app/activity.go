@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/screen"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
 // ScreenPolicy controls whether assessActivity captures the terminal screen.
@@ -15,10 +15,11 @@ type ScreenPolicy int
 const (
 	// NoScreen skips VT capture; used when only external status is needed.
 	NoScreen ScreenPolicy = iota
-	// LazyScreen captures VT only when the external signal matches a passive
-	// banner rule (e.g. agy "Approve plan"), keeping polling paths cheap.
+	// LazyScreen captures VT only when the status matches one of the harness
+	// profile's status overrides (agy's "Approve plan"), or when an idle turn
+	// ledger contradicts a status that is not at rest, keeping polling cheap.
 	LazyScreen
-	// FullScreen always captures VT and inspects the full surface snapshot.
+	// FullScreen always captures VT and has detect judge it.
 	FullScreen
 )
 
@@ -26,17 +27,19 @@ type activityRequest struct {
 	Terminal Terminal  // optional; defaults to e.Rex
 	Block    string    // required when Agent is nil; defaults to Agent.BlockID
 	Agent    *agent    // nil before adoption
-	Kind     core.Kind // the harness when Agent is nil (a consult's receipt names it); "" for unknown
+	Kind     core.Kind // the harness when Agent is nil (its launcher names it); "" for unknown
 	Policy   ScreenPolicy
-	Ours     string // optional expected doorbell text for Surface.OursInBox
+	Ours     string // optional expected doorbell text for Verdict.OursInBox
 }
 
 type activitySnapshot struct {
 	Activity core.AgentActivity
 	External core.ExternalSignal
 	Turn     *core.TurnLedger
-	Surface  *screen.Surface
-	VT       string
+	// Verdict is detect's judgement; Verdict.Screen is false when nothing was
+	// captured.
+	Verdict detect.Verdict
+	VT      string
 }
 
 // jobStateError marks a failure reading Claude Code's local supervisor files,
@@ -46,9 +49,12 @@ type jobStateError struct{ err error }
 func (e jobStateError) Error() string { return e.err.Error() }
 func (e jobStateError) Unwrap() error { return e.err }
 
-// assessActivity is the sole production boundary that reads Rex.ProgramStatus,
-// Claude background-job supervisor status, and screen.Inspect, and feeds them
-// into core.AssessActivity.
+// assessActivity is the sole production boundary that reads Rex.ProgramStatus
+// and Claude background-job supervisor status, has detect judge them with the
+// screen, and feeds the verdict into core.AssessActivity. Before adoption the
+// harness is the one its launcher names (req.Kind), else the one whose profile
+// claims the status's app; with neither, nothing on screen is read as a box
+// or dialog.
 func (e Env) assessActivity(ctx context.Context, req activityRequest) (activitySnapshot, error) {
 	term := req.Terminal
 	if term == nil {
@@ -90,51 +96,50 @@ func (e Env) assessActivity(ctx context.Context, req activityRequest) (activityS
 		}
 	}
 
-	profile := core.ProfileForSignal(kind, sig)
+	st := detect.Status{State: string(sig.State), Kind: sig.Kind, Msg: sig.Msg, App: sig.App, EffectiveApp: sig.EffectiveApp}
+	if kind == "" {
+		kind = core.Kind(detect.Identify(st))
+	}
 	var turn *core.TurnLedger
 	if req.Agent != nil {
 		turn = e.readTurn(*req.Agent)
 	}
-	var (
-		surf *screen.Surface
-		vt   string
-	)
+	in := detect.Input{Status: st, Doorbell: req.Ours}
 	switch req.Policy {
 	case FullScreen:
-		var err error
-		vt, err = term.CaptureVT(ctx, block)
+		vt, err := term.CaptureVT(ctx, block)
 		if err != nil {
 			return activitySnapshot{}, err
 		}
-		s := screen.Inspect(string(profile.Kind), vt, req.Ours)
-		surf = &s
+		in.Captured, in.VT = true, vt
 	case LazyScreen:
-		needCapture := profile.IsPassiveBanner(sig) || (turn != nil && turn.Phase == core.TurnIdle && !sig.State.AtRest())
-		if needCapture {
-			if captured, err := term.CaptureVT(ctx, block); err == nil {
-				vt = captured
-				s := screen.Inspect(string(profile.Kind), vt, req.Ours)
-				surf = &s
+		if detect.NeedsScreen(string(kind), st) || (turn != nil && turn.Phase == core.TurnIdle && !sig.State.AtRest()) {
+			if vt, err := term.CaptureVT(ctx, block); err == nil {
+				in.Captured, in.VT = true, vt
 			}
 		}
+	}
+	verdict, err := detect.Evaluate(string(kind), in)
+	if err != nil {
+		return activitySnapshot{}, err
 	}
 
 	now := time.Now()
 	if e.Now != nil {
 		now = e.Now()
 	}
-	act := core.AssessActivity(profile, core.ActivityEvidence{
+	act := core.AssessActivity(detect.TuningFor(string(kind)), core.ActivityEvidence{
 		External: sig,
 		Turn:     turn,
-		Surface:  surf,
+		Verdict:  verdict,
 		Now:      now,
 	})
 	return activitySnapshot{
 		Activity: act,
 		External: sig,
 		Turn:     turn,
-		Surface:  surf,
-		VT:       vt,
+		Verdict:  verdict,
+		VT:       in.VT,
 	}, nil
 }
 
@@ -155,15 +160,15 @@ func (e Env) readTurn(rec agent) *core.TurnLedger {
 	return &core.TurnLedger{Seq: tr.Seq, Phase: tr.Phase, At: tr.At}
 }
 
-// inspectSurface captures block's screen and returns its Surface snapshot
-// without querying status (used by post-write cleanup when status reads fail).
-func (e Env) inspectSurface(ctx context.Context, term Terminal, kind core.Kind, block, ours string) (screen.Surface, string, error) {
+// inspectBox captures block's screen and has detect judge it for kind,
+// without querying status (post-write checks, erase, cleanup).
+func (e Env) inspectBox(ctx context.Context, term Terminal, kind core.Kind, block, ours string) (detect.Verdict, error) {
 	if term == nil {
 		term = e.Rex
 	}
 	vt, err := term.CaptureVT(ctx, block)
 	if err != nil {
-		return screen.Surface{}, "", err
+		return detect.Verdict{}, err
 	}
-	return screen.Inspect(string(kind), vt, ours), vt, nil
+	return detect.Evaluate(string(kind), detect.Input{Captured: true, VT: vt, Doorbell: ours})
 }

@@ -1,0 +1,66 @@
+# Codex. Its OSC approval report carries no kind (docs/design.md), so an
+# approval stays a plain blocked status.
+
+[harness]
+kind = "codex"
+osc_apps = ["codex"]
+osc_working_is_turn = true
+max_quiet = "15m"
+
+# `›`, continued over the rows painted in its background: Codex wraps long
+# input onto indented rows painted like the first; its status line below is
+# unpainted.
+[prompt_box]
+id = "codex.box"
+recognizer = "glyph_bg_continuation"
+glyph = "›"
+ignore_dim = true
+
+# Codex's trust menu uses the same `›` for its selection, so the box reads as a
+# draft there and the phrase decides.
+[[dialogs]]
+id = "codex.trust_folder"
+kind = "trust"
+trust = "folder"
+region = "whole"
+unless_box = ["empty"]
+match = { any = [
+  { contains = "Trust this folder?" },
+  { contains = "Do you trust the contents of this directory?" },
+] }
+
+# Until the user approves them with /hooks, Codex runs none of the adapter's
+# hooks and is never adopted.
+[[dialogs]]
+id = "codex.trust_hooks"
+kind = "trust"
+trust = "hooks"
+region = "whole"
+unless_box = ["empty"]
+match = { any = [
+  { contains = "Hooks need review" },
+  { contains = "Trust all and continue" },
+] }
+
+[[dialogs]]
+id = "codex.trust_decision"
+kind = "trust"
+trust = "folder"
+region = "whole"
+unless_box = ["empty"]
+match = { contains = "Your trust decision will be saved" }
+
+[[states]]
+name = "box_empty"
+[[states]]
+name = "box_draft"
+[[states]]
+name = "wrapped_draft"
+[[states]]
+name = "working"
+[[states]]
+name = "approval"
+[[states]]
+name = "trust_folder"
+[[states]]
+name = "trust_hooks"

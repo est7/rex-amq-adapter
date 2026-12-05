@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 	"github.com/est7/rex-amq-adapter/internal/transcript"
 )
@@ -655,15 +655,19 @@ func (e Env) freeShell(ctx context.Context, key core.SessionKey, rec agent) (str
 		}
 		return fmt.Sprintf("%s's block %s runs %s, not an idle shell; nothing was typed into it", rec.Handle, rec.BlockID, name), 0, nil
 	}
-	vt, err := e.Rex.CaptureVT(ctx, rec.BlockID)
+	shell, err := e.inspectBox(ctx, e.Rex, shellProfile, rec.BlockID, "")
 	if err != nil {
 		return "", 0, err
 	}
-	if !screen.ShellPromptEmpty(vt) {
+	if shell.Box != detect.BoxEmpty {
 		return fmt.Sprintf("%s's block %s shows no fresh shell's empty prompt (someone's unsent input, output of a command run there, or a prompt not drawn yet); nothing was typed into it: empty the prompt, clear the pane with Rex's Clear Terminal (it drops the scrollback, which Ctrl+L keeps), and revive again", rec.Handle, rec.BlockID), 0, nil
 	}
 	return "", fg.PID, nil
 }
+
+// shellProfile names detect's profile of a login shell, the one non-agent
+// profile: revive types into a pane only at a fresh shell's empty prompt.
+const shellProfile = core.Kind("shell")
 
 // launchRevived starts each planned resume, under the lifecycle lock so no
 // adoption takes a block between its check and its write. Every launch runs
@@ -828,7 +832,7 @@ func (e Env) awaitRevived(ctx context.Context, timeout time.Duration, agents []R
 		if a.Action != ReviveResumedInPlace && a.Action != ReviveRespawned {
 			continue
 		}
-		s, err := e.AwaitStartup(ctx, a.Block)
+		s, err := e.AwaitStartup(ctx, a.Block, a.Kind)
 		switch {
 		case err != nil:
 			a.Status, a.Note = string(core.StartupTimeout), err.Error()

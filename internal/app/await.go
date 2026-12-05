@@ -13,10 +13,13 @@ const awaitEvery = 250 * time.Millisecond
 
 // AwaitStartup waits for an outcome of the agent started in block, until ctx
 // ends. It is addressed by a block id the caller already holds, so it reveals
-// nothing beyond that block and works in any tab.
-func (e Env) AwaitStartup(ctx context.Context, block string) (core.Startup, error) {
+// nothing beyond that block and works in any tab. kind is the harness the
+// caller launched there, whose profile judges the screen before adoption; ""
+// when nothing launched it (`agent await`), and then only a status naming
+// its app identifies it: a quoted dialog on an unknown screen is never one.
+func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
 	for {
-		o, err := e.observeStartup(ctx, block)
+		o, err := e.observeStartup(ctx, block, kind)
 		if err != nil {
 			if ctx.Err() != nil {
 				return core.StartupTimedOut(), nil
@@ -32,7 +35,7 @@ func (e Env) AwaitStartup(ctx context.Context, block string) (core.Startup, erro
 	}
 }
 
-func (e Env) observeStartup(ctx context.Context, block string) (core.StartupObservation, error) {
+func (e Env) observeStartup(ctx context.Context, block string, kind core.Kind) (core.StartupObservation, error) {
 	var o core.StartupObservation
 	rec, ok, err := e.agentAt(block)
 	if err != nil {
@@ -52,7 +55,7 @@ func (e Env) observeStartup(ctx context.Context, block string) (core.StartupObse
 	if ok && rec.Live() {
 		liveRec = &rec
 	}
-	snap, err := e.assessActivity(ctx, activityRequest{Agent: liveRec, Block: block, Policy: FullScreen})
+	snap, err := e.assessActivity(ctx, activityRequest{Agent: liveRec, Block: block, Kind: kind, Policy: FullScreen})
 	if err != nil {
 		return o, err
 	}

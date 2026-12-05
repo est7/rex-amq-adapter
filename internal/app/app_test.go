@@ -16,8 +16,8 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/amq"
 
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -307,12 +307,12 @@ func inject(e Env) core.Outcome {
 func TestFakeScreenClassifies(t *testing.T) {
 	f := &fakeTerm{}
 	vt, _ := f.CaptureVT(context.Background(), block)
-	if screen.Check("codex", vt) != screen.Empty {
+	if v, err := detect.Evaluate("codex", detect.Input{Captured: true, VT: vt}); err != nil || v.Box != detect.BoxEmpty {
 		t.Fatal("fixture: empty box not recognised")
 	}
 	f.box = "draft"
 	vt, _ = f.CaptureVT(context.Background(), block)
-	if screen.Check("codex", vt) != screen.Typed || !screen.BoxHolds("codex", vt, "draft") {
+	if v, err := detect.Evaluate("codex", detect.Input{Captured: true, VT: vt, Doorbell: "draft"}); err != nil || v.Box != detect.BoxDraft || !v.OursInBox {
 		t.Fatal("fixture: draft not recognised")
 	}
 }

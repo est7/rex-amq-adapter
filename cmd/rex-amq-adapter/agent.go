@@ -287,7 +287,7 @@ func agentSummon(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{Data: d}, nil
 	}
 	wctx, wcancel := within(c, timeout)
-	st, err := env.AwaitStartup(wctx, res.Block)
+	st, err := env.AwaitStartup(wctx, res.Block, res.Harness)
 	wcancel()
 	if err != nil {
 		return cli.Result{Data: d}, err
@@ -345,7 +345,7 @@ func agentAwait(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	ctx, cancel := within(c, in.Duration("timeout", 30*time.Second))
 	defer cancel()
-	s, err := env.AwaitStartup(ctx, in.Arg("block"))
+	s, err := env.AwaitStartup(ctx, in.Arg("block"), "")
 	if err != nil {
 		return cli.Result{}, err
 	}

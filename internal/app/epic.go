@@ -69,6 +69,9 @@ type EpicPlan struct {
 type EpicAgent struct {
 	Block string `json:"block"`
 	core.Startup
+	// harness is the CLI started in Block, so its startup is judged by that
+	// harness's profile; "" when a retry no longer knows it.
+	harness core.Kind
 }
 
 // EpicResult is what was started. A failure part way leaves what started
@@ -494,7 +497,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		}
 		return EpicResult{OpID: r.OpID}, fmt.Errorf("create the Epic's session: %w", err)
 	}
-	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0]}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
+	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0], harness: kind}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Worktree: wt, NoWorktree: noWorktree}
 	if res.NoHub {
 		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `rex-amq-adapter hub add DIR`, or ~/me links one)\n", session)

@@ -11,8 +11,8 @@ import (
 
 	"github.com/est7/rex-amq-adapter/internal/amq"
 	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/detect"
 	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/screen"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -589,13 +589,13 @@ func (e Env) unrestIn(ctx context.Context, on Terminal, rec *agent, block, name 
 	}
 	switch a := snap.Activity.(type) {
 	case core.AtPrompt:
-		if a.Box == screen.BoxDraft {
+		if a.Box == detect.BoxDraft {
 			return fmt.Sprintf("%s: draft in input box", name), nil
 		}
 		// When TurnIdle overrides a non-at-rest external status (such as
 		// frozen OSC working), require a successful empty-box check before
 		// allowing shutdown so a draft or hidden dialog cannot be discarded.
-		if a.Source == core.SignalTurnLedger && !snap.External.State.AtRest() && (snap.Surface == nil || a.Box != screen.BoxEmpty) {
+		if a.Source == core.SignalTurnLedger && !snap.External.State.AtRest() && (!snap.Verdict.Screen || a.Box != detect.BoxEmpty) {
 			return fmt.Sprintf("%s: cannot verify empty input box", name), nil
 		}
 		// At rest; check unread mail below.
