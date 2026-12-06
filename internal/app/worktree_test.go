@@ -323,18 +323,24 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 	})
 
 	t.Run("short deadline lets git-slot return clean cancelled envelope before kill", func(t *testing.T) {
-		e, term, loc, goal, stub := worktreeWorld(t)
+		e, _, _, goal, stub := worktreeWorld(t)
 		repo := physical(t, filepath.Dir(goal))
+		plan, err := e.planWorktree(context.Background(), "", repo)
+		if err != nil {
+			t.Fatalf("planWorktree: %v", err)
+		}
 		stub.set(func(s *stubState) { s.Assign = "timeout" })
 		const budget = 2 * time.Second
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		defer cancel()
 		start := time.Now()
-		_, err := openWithin(e, loc, EpicRequest{Name: "short-timeout", Dir: repo, Goal: goal, Asked: "go"}, budget)
+		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "short-timeout", repo, "", false)
 		elapsed := time.Since(start)
 		if !hasReason(err, "worktree_cancelled") {
 			t.Fatalf("short-deadline timeout gave %v (elapsed %s), want worktree_cancelled (clean envelope before SIGKILL)", err, elapsed)
 		}
-		if len(term.sessions_) != 0 || len(listedSlots(t, e)) != 0 {
-			t.Fatalf("clean cancelled assign left sessions %d or listed slots %+v", len(term.sessions_), listedSlots(t, e))
+		if len(listedSlots(t, e)) != 0 {
+			t.Fatalf("clean cancelled assign left listed slots %+v", listedSlots(t, e))
 		}
 		got := assignTimeoutArg(t, stub.verbs("assign"))
 		if got <= 0 || got >= budget {
@@ -343,25 +349,59 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 	})
 
 	t.Run("short deadline kills hung git-slot without hanging", func(t *testing.T) {
-		e, term, loc, goal, stub := worktreeWorld(t)
+		e, _, _, goal, stub := worktreeWorld(t)
 		repo := physical(t, filepath.Dir(goal))
+		// Run preflight before arming the short deadline so git-slot version
+		// under -race cannot exhaust the budget before assign is reached.
+		plan, err := e.planWorktree(context.Background(), "", repo)
+		if err != nil {
+			t.Fatalf("planWorktree: %v", err)
+		}
 		stub.set(func(s *stubState) { s.Assign = "hang" })
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
 		start := time.Now()
-		_, err := openWithin(e, loc, EpicRequest{Name: "hung-slot", Dir: repo, Goal: goal, Asked: "go"}, 600*time.Millisecond)
+		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "hung-slot", repo, "", false)
 		elapsed := time.Since(start)
+		if got := stub.verbs("assign"); len(got) != 1 {
+			t.Fatalf("expected assign to be reached once, got %q (err %v, elapsed %s)", got, err, elapsed)
+		}
 		if !hasReason(err, "worktree_uncertain") {
 			t.Fatalf("hung git-slot gave %v (elapsed %s), want worktree_uncertain", err, elapsed)
 		}
 		if elapsed > 5*time.Second {
-			t.Fatalf("hung git-slot took %s, expected bounded shutdown near 600ms", elapsed)
-		}
-		if len(term.sessions_) != 0 {
-			t.Fatalf("hung git-slot started %d sessions", len(term.sessions_))
+			t.Fatalf("hung git-slot took %s, expected bounded shutdown near 1s", elapsed)
 		}
 		if slots := listedSlots(t, e); len(slots) != 1 || slots[0]["state"] != "uncertain" {
 			t.Fatalf("hung git-slot listed %+v, want 1 uncertain slot", slots)
 		}
 	})
+}
+
+// Against the real git-slot binary, a pre-assign hook that outlives the
+// caller's short deadline hits git-slot's own --timeout (which kills its hook
+// process group) and returns a clean JSON hook_rejected envelope before
+// exec.CommandContext SIGKILLs git-slot, leaving no uncertain slot.
+func TestTheRealGitSlotAssignTimeoutEmitsCleanEnvelopeBeforeKill(t *testing.T) {
+	e, term, loc, goal, bin := realWorld(t, false)
+	repo := physical(t, filepath.Dir(goal))
+	if err := os.WriteFile(filepath.Join(os.Getenv("GIT_SLOT_STATE_DIR"), "config.toml"), []byte("pre-assign = \"sleep 30\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := openWithin(e, loc, EpicRequest{Name: "hook-timeout", Dir: repo, Goal: goal, Asked: "go"}, 4*time.Second)
+	elapsed := time.Since(start)
+	if !hasReason(err, "worktree_hook_rejected") {
+		t.Fatalf("real git-slot pre-assign timeout gave %v (elapsed %s), want worktree_hook_rejected (clean JSON envelope before SIGKILL)", err, elapsed)
+	}
+	if len(term.sessions_) != 0 || len(listedSlots(t, e)) != 0 {
+		t.Fatalf("clean timed-out assign left sessions %d or listed slots %+v", len(term.sessions_), listedSlots(t, e))
+	}
+	for _, row := range realSlots(t, bin, repo) {
+		if row.State == "attached" {
+			t.Fatalf("timed-out pre-assign left slot attached: %+v", row)
+		}
+	}
 }
 
 func TestGitSlotRunContextAndBounds(t *testing.T) {

@@ -147,7 +147,7 @@ func (e Env) closeSlot(ctx context.Context, session string) *EpicSlot {
 // session: a policy's or op record's open op id may be written by a replay
 // or a close that bound the op by its label.
 func (e Env) closedEpicSlots(ctx context.Context, session string) ([]store.SlotAcquisition, error) {
-	lctx, cancel := context.WithTimeout(ctx, releaseFor)
+	lctx, cancel := context.WithTimeout(ctx, releaseLockFor)
 	defer cancel()
 	unlock, err := e.Store.LockEpicLifecycle(lctx)
 	if err != nil {
@@ -189,7 +189,7 @@ func (e Env) settleRelease(ctx context.Context, a store.SlotAcquisition) store.S
 	pctx, cancel := context.WithTimeout(ctx, releaseFor)
 	rel := e.Slots.park(pctx, a.Repo, a.Slot, a.Lease)
 	cancel()
-	lctx, cancel := context.WithTimeout(ctx, releaseFor)
+	lctx, cancel := context.WithTimeout(ctx, releaseLockFor)
 	defer cancel()
 	unlock, err := e.Store.LockEpicLifecycle(lctx)
 	if err != nil {

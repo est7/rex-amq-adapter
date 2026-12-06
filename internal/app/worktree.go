@@ -522,9 +522,14 @@ func slotRefusal(a slotAssign) error {
 	return refusal(fault.FailedPrecondition, "worktree_"+a.Code, "the Epic's worktree: %s", msg)
 }
 
-// releaseFor bounds a release: it runs after a failure, often once the
-// caller's context has ended.
+// releaseFor bounds a git-slot park release: it runs after a failure or
+// close, often once the caller's context has ended, aligned with git-slot
+// park's 2m default plus 10s headroom.
 const releaseFor = gitSlotDefaultTimeout + 10*time.Second
+
+// releaseLockFor bounds local LockEpicLifecycle waits during close slot
+// bookkeeping, kept separate from releaseFor's network/submodule park budget.
+const releaseLockFor = 40 * time.Second
 
 // releaseSlot releases a's slot with a park fenced on its lease and records
 // what came of it in a. A park that cannot match a successor's occupancy is
