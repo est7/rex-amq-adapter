@@ -92,7 +92,7 @@ type HubInboxEntry struct {
 	AmendID       string      `json:"amend_id,omitempty"`
 	AmendState    string      `json:"amend_state,omitempty"`
 	GrantRevision int         `json:"grant_revision,omitempty"`
-	GrantSHA256 string `json:"grant_sha256,omitempty"`
+	GrantSHA256   string      `json:"grant_sha256,omitempty"`
 	By            core.Handle `json:"by"`
 	DedupeKey     string      `json:"dedupe_key"`
 	// Delivery is the immutable durable correlation token of an entry kept

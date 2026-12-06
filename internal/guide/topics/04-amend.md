@@ -75,4 +75,6 @@ A declaration that matches no kept revision is refused (`grant_mismatch`).
 An undeclared hand-back counts as r1. `epic close` refuses a hand-back below
 the head (`stale_hand_back`), `--force` included: verify again under the
 head and hand back again with a new op id (the same report under a new
-revision is a new hand-back). Closing voids the pending amendments.
+revision is a new hand-back). Closing voids the pending amendments. Once a
+close began, the hand-back it checked is final: a new one is refused
+(`epic_closed`).

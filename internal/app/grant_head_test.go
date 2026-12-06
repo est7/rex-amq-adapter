@@ -93,7 +93,13 @@ func TestGrantReadersNameTheHead(t *testing.T) {
 // amendments, and the lead in block:o.
 func handBackWorld(t *testing.T) (e Env, personal func(string) string, lead Location, closer Location) {
 	t.Helper()
-	e, _, loc := closeWorld(t)
+	e, _, personal, lead, closer = handBackWorldTerm(t)
+	return e, personal, lead, closer
+}
+
+func handBackWorldTerm(t *testing.T) (e Env, term *fakeTerm, personal func(string) string, lead Location, closer Location) {
+	t.Helper()
+	e, term, loc := closeWorld(t)
 	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
 	hub := physical(t, t.TempDir())
 	key := core.NewHubKey(fakeServer, hub)
@@ -108,7 +114,7 @@ func handBackWorld(t *testing.T) (e Env, personal func(string) string, lead Loca
 	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-01", RelayedAt: e.Now(), SessionID: "session:epic"}); err != nil {
 		t.Fatal(err)
 	}
-	return e, paneEnv("block:me"), Location{Block: "block:o"}, loc
+	return e, term, paneEnv("block:me"), Location{Block: "block:o"}, loc
 }
 
 func recordPinned(e Env, lead Location, r HandBackRequest) (store.HandBack, bool, error) {
@@ -331,5 +337,40 @@ func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
 	}
 	if err := dryClose(e, closer); err != nil {
 		t.Errorf("close once an r2 hand-back is published: %v", err)
+	}
+}
+
+// Once a close fenced the grant, the hand-back it checked is final: a close
+// whose kill failed leaves the lead live, and a new hand-back from it is
+// refused, so the retry closes on the one it checked.
+func TestAFencedCloseKeepsItsHandBack(t *testing.T) {
+	e, term, personal, lead, closer := handBackWorldTerm(t)
+	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done", GrantRevision: 2, GrantSHA256: headSHA(t, e, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1"}
+	term.killErr = errors.New("rex went away mid-kill")
+	if _, err := closeEpic(e, closer, req); err == nil {
+		t.Fatal("the close finished despite its kill failing")
+	}
+	if _, fenced, _ := e.Store.ClosingOf("session:epic"); !fenced {
+		t.Fatal("the close left no fence")
+	}
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "something else"}); reasonOf(err) != "epic_closed" {
+		t.Errorf("a hand-back after the fence: %v", err)
+	}
+	if hb, _, _ := e.Store.HandBack("session:epic"); numbered(hb).Seq != 1 || hb.DeclaredRevision() != 2 {
+		t.Errorf("the hand-back the close checked: %+v", hb)
+	}
+	term.killErr = nil
+	if res, err := closeEpic(e, closer, req); err != nil || res.LifecycleState != store.EpicClosed {
+		t.Errorf("the retry: %+v %v", res, err)
 	}
 }
