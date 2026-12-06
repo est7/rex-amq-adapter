@@ -44,9 +44,55 @@ type GitSlot struct{ Bin string }
 // installed reports whether a git-slot was found.
 func (g GitSlot) installed() bool { return g.Bin != "" }
 
-// gitSlotFor bounds one git-slot command, network included (git-slot asks
-// origin whether it has the branch, and park fetches).
-const gitSlotFor = 30 * time.Second
+// gitSlotDefaultTimeout aligns with git-slot's own 2m default (network and
+// submodules included) when the caller's context carries no deadline.
+const gitSlotDefaultTimeout = 2 * time.Minute
+
+// gitSlotGrace reserves headroom between git-slot's --timeout and
+// exec.CommandContext killing the subprocess, so git-slot can emit a clean
+// JSON envelope before SIGKILL.
+const gitSlotGrace = 5 * time.Second
+
+// gitSlotRunContext bounds a git-slot subprocess when ctx carries no deadline,
+// while honoring any caller deadline directly instead of clamping it.
+func gitSlotRunContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, gitSlotDefaultTimeout+gitSlotGrace)
+}
+
+// gitSlotTimeout derives git-slot assign's --timeout from ctx: git-slot's 2m
+// default when ctx has no deadline, else the remaining deadline minus a grace
+// margin so git-slot times out cleanly before exec.CommandContext kills it.
+func gitSlotTimeout(ctx context.Context) time.Duration {
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return gitSlotDefaultTimeout
+	}
+	return boundedSlotTimeout(time.Until(dl))
+}
+
+// boundedSlotTimeout leaves up to gitSlotGrace (capped at 1/4 of short
+// budgets) between git-slot's --timeout and the caller's deadline, always
+// returning a strictly positive duration because git-slot treats 0s as
+// unbounded and rejects negative values.
+func boundedSlotTimeout(remaining time.Duration) time.Duration {
+	if remaining <= 0 {
+		return time.Millisecond
+	}
+	grace := min(gitSlotGrace, remaining/4)
+	budget := remaining - grace
+	if budget >= 10*time.Second {
+		budget = budget.Truncate(time.Second)
+	} else {
+		budget = budget.Truncate(time.Millisecond)
+	}
+	if budget < time.Millisecond {
+		return time.Millisecond
+	}
+	return budget
+}
 
 // slotCapabilities are the contracts of git-slot goal 07 an Epic's worktree
 // rests on (`git-slot version --json`): a build lacking any of them is not
@@ -72,7 +118,7 @@ type slotEnvelope struct {
 // when no envelope came back (a kill, a timeout, output that is not one):
 // what git-slot did is then unknown.
 func (g GitSlot) run(ctx context.Context, repo string, args ...string) (slotEnvelope, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitSlotFor+5*time.Second)
+	ctx, cancel := gitSlotRunContext(ctx)
 	defer cancel()
 	full := []string{"--json", "--no-input"}
 	if repo != "" {
@@ -136,7 +182,7 @@ type slotAssign struct {
 // branch that exists anywhere, so assign never takes one it did not make.
 // err is set when no answer came back: the assign may have run.
 func (g GitSlot) assign(ctx context.Context, repo, branch, from string) (slotAssign, error) {
-	env, err := g.run(ctx, repo, "assign", branch, "--new-branch", "--from", from, "--no-cd", "--timeout", gitSlotFor.String())
+	env, err := g.run(ctx, repo, "assign", branch, "--new-branch", "--from", from, "--no-cd", "--timeout", gitSlotTimeout(ctx).String())
 	if err != nil {
 		return slotAssign{}, err
 	}
@@ -478,7 +524,7 @@ func slotRefusal(a slotAssign) error {
 
 // releaseFor bounds a release: it runs after a failure, often once the
 // caller's context has ended.
-const releaseFor = gitSlotFor + 10*time.Second
+const releaseFor = gitSlotDefaultTimeout + 10*time.Second
 
 // releaseSlot releases a's slot with a park fenced on its lease and records
 // what came of it in a. A park that cannot match a successor's occupancy is
