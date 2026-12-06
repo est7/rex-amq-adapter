@@ -73,6 +73,7 @@ type CockpitEpic struct {
 	Lifecycle         *store.EpicLifecycle `json:"lifecycle,omitempty"`
 	HandBack          *store.HandBack      `json:"hand_back,omitempty"`
 	GoalPath          string               `json:"goal_path,omitempty"`
+	GrantRevision     int                  `json:"grant_revision,omitempty"`
 	Narrative         *ViewNarrative       `json:"narrative,omitempty"`
 	Progress          *store.EpicProgress  `json:"progress"`
 	HasView           bool                 `json:"has_view"`
@@ -573,10 +574,10 @@ func (e Env) cockpitSession(epic core.SessionKey) (json.RawMessage, error) {
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}
-	if g, ok, err := e.Store.Grant(epic.SessionID); err != nil {
+	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
 		return nil, err
 	} else if ok {
-		v.GoalPath, v.GrantPath = g.Contract, e.Paths.GrantPath(epic.SessionID)
+		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 		v.Sources = append(v.Sources, "grant.json")
 	}
 	out, err := json.Marshal(v)
@@ -602,10 +603,10 @@ func (e Env) cockpitEpic(epic core.SessionKey) (CockpitEpic, error) {
 	} else if ok {
 		c.HandBack = &hb
 	}
-	if g, ok, err := e.Store.Grant(epic.SessionID); err != nil {
+	if g, ok, err := e.grantHead(epic.SessionID); err != nil {
 		return c, err
-	} else if ok && g.Contract != "" {
-		c.GoalPath = g.Contract
+	} else if ok {
+		c.GoalPath, c.GrantRevision = g.Goal, g.Revision
 	}
 	b, ok, err := e.Store.ReadView(epic.SessionID)
 	if err != nil {

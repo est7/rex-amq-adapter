@@ -83,6 +83,17 @@ func LeadNotice(mates []Peer) string {
 	return fmt.Sprintf("Your Epic's lead, %s, coordinates this session. Where your role prompt, your brief, or the project's instructions (AGENTS.md, CLAUDE.md) would take a question, a report, or a decision to the human or user, send it to %s instead; this overrides those texts. What still waits for the human is the lead's to say, and a permission or trust dialog always does: nobody approves it or works around it for them.", leads[0], leads[0])
 }
 
+// GrantRevisionNotice tells an Epic's lead where its grant stands after an
+// amendment: revision k (notarized when amendment am was approved via via),
+// its readable form grant, and the contract it runs ("" for none).
+func GrantRevisionNotice(contract, grant string, k int, am, via string) string {
+	line := fmt.Sprintf("Grant: %s (revision r%d of the user's grant, notarized by rex-amq-adapter when amendment %s was approved via %s; `rex-amq-adapter epic grant` reads it whole)", grant, k, am, via)
+	if contract == "" {
+		return line
+	}
+	return "Goal: " + contract + "\n" + line
+}
+
 // GrantNotice tells an Epic's lead where its notarized grant is: the goal
 // contract it runs (contract, "" when it has none) and grant.md, which
 // quotes the user's words as by (of role, GrantRelayer) relayed them.

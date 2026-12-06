@@ -564,9 +564,9 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unread int) core.Sta
 	g, lead := e.leadGrant(a.Agent)
 	var receipt *core.GrantReceipt
 	if lead {
-		r := e.grantReceipt(a.Agent.SessionID, g)
+		r := grantReceipt(g)
 		receipt = &r
-		tail = append(tail, core.GrantNotice(g.Contract, e.Paths.GrantPath(a.Agent.SessionID), g.RelayedBy, g.RelayedRole))
+		tail = append(tail, grantLines(g))
 	}
 	var kept []string
 	for _, t := range tail {
@@ -619,41 +619,55 @@ func (e Env) grantNotice(rec agent) string {
 	if !ok {
 		return ""
 	}
-	return core.GrantNotice(g.Contract, e.Paths.GrantPath(rec.SessionID), g.RelayedBy, g.RelayedRole)
+	return grantLines(g)
 }
 
-// leadGrant is the stored grant of rec's session when rec leads it
-// (sessionLead); ok is false for every other agent and a session with no
-// grant. It reads the store only, never mail. Like the briefing it is
-// advice: what cannot be read is reported and left out.
-func (e Env) leadGrant(rec agent) (store.Grant, bool) {
+// grantLines is the Goal and Grant lines naming g, the grant's head.
+func grantLines(g GrantRead) string {
+	if g.Revision > 1 && g.Proposal != nil && g.Approval != nil {
+		return core.GrantRevisionNotice(ptrOr(g.Contract), g.GrantPath, g.Revision, g.Proposal.AmID, g.Approval.ApprovedVia)
+	}
+	return core.GrantNotice(ptrOr(g.Contract), g.GrantPath, g.RelayedBy, g.RelayedRole)
+}
+
+// leadGrant is the grant of rec's session, at its head revision, when rec
+// leads it (sessionLead); ok is false for every other agent and a session
+// with no grant. It reads the store only, never mail. Like the briefing it
+// is advice: what cannot be read is reported and left out.
+func (e Env) leadGrant(rec agent) (GrantRead, bool) {
 	lead, err := e.sessionLead(rec)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "%v\n", err)
 	}
 	if !lead {
-		return store.Grant{}, false
+		return GrantRead{}, false
 	}
-	g, ok, err := e.Store.Grant(rec.SessionID)
+	chain, ok, err := e.Store.GrantChain(rec.SessionID)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "read the grant of %s: %v\n", rec.SessionID, err)
 	}
-	return g, ok
+	if err != nil || !ok {
+		return GrantRead{}, false
+	}
+	return e.grantRead(chain), true
 }
 
-// grantReceipt is the receipt of grant g of session, its contract checked
-// against the bytes it has now. A grant that names no contract has nothing
-// to check.
-func (e Env) grantReceipt(session string, g store.Grant) core.GrantReceipt {
-	ok := g.Contract == ""
-	if !ok {
-		ok, _, _ = contractCheck(g.Contract, g.ContractSHA256)
+// grantReceipt is the receipt of g, the grant's head, its contract checked
+// against the bytes it has now and its chain verified. A grant that names
+// no contract has nothing to check.
+func grantReceipt(g GrantRead) core.GrantReceipt {
+	r := core.GrantReceipt{
+		SessionID: g.SessionID, RelayedBy: g.RelayedBy, RelayedRole: g.RelayedRole, RelayedAt: g.RelayedAt,
+		GrantPath: g.GrantPath, ContractPath: ptrOr(g.Contract), ContractSHA256: ptrOr(g.ContractSHA256),
+		ContractOK: g.Contract == nil || g.ContractSHA256OK, Asked: g.Words, Revision: g.Revision, ChainBroken: !g.ChainOK,
 	}
-	return core.GrantReceipt{
-		SessionID: session, RelayedBy: g.RelayedBy, RelayedRole: g.RelayedRole, RelayedAt: g.RelayedAt,
-		GrantPath: e.Paths.GrantPath(session), ContractPath: g.Contract, ContractSHA256: g.ContractSHA256,
-		ContractOK: ok, Asked: g.Asked,
+	if g.Proposal != nil && g.Approval != nil {
+		r.AmID, r.ProposedBy, r.ApprovedVia = g.Proposal.AmID, g.Proposal.ProposedBy, g.Approval.ApprovedVia
+		if g.Approval.ApprovedBy != nil {
+			r.ApprovedBy = *g.Approval.ApprovedBy
+		}
 	}
+	return r
 }
 
 // briefing finds the agent's crew (its Rex session's, sessionCrew) and its

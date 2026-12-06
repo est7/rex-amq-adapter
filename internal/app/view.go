@@ -60,10 +60,12 @@ type SessionView struct {
 	// read.
 	Lifecycle *store.EpicLifecycle `json:"lifecycle,omitempty"`
 	// GoalPath is the goal contract the Epic's lead runs and GrantPath its
-	// notarized grant (grant.md), as recorded when the Epic opened; a
-	// personal agent closing the Epic re-checks GoalPath's DONE WHEN.
-	GoalPath     string           `json:"goal_path,omitempty"`
-	GrantPath    string           `json:"grant_path,omitempty"`
+	// notarized grant, both of the grant's head revision GrantRevision
+	// (grant.md and the opening contract until an amendment is approved);
+	// a personal agent closing the Epic re-checks GoalPath's DONE WHEN.
+	GoalPath      string           `json:"goal_path,omitempty"`
+	GrantPath     string           `json:"grant_path,omitempty"`
+	GrantRevision int              `json:"grant_revision,omitempty"`
 	Members      []ViewMember     `json:"members"`
 	Obligations  []ViewObligation `json:"obligations"`
 	Activity     []ViewMessage    `json:"activity"`
@@ -275,7 +277,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	g, hasGrant, err := e.Store.Grant(id)
+	g, hasGrant, err := e.grantHead(id)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +304,7 @@ func (e Env) withStored(id string, b json.RawMessage) (json.RawMessage, error) {
 		v.Lifecycle = &lc
 	}
 	if hasGrant {
-		v.GoalPath, v.GrantPath = g.Contract, e.Paths.GrantPath(id)
+		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 	}
 	out, err := json.Marshal(v)
 	return append(out, '\n'), err
@@ -522,10 +524,10 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		v.HandBack = &hb
 		v.Sources = append(v.Sources, "hand-back.json")
 	}
-	if g, ok, err := e.Store.Grant(key.SessionID); err != nil {
+	if g, ok, err := e.grantHead(key.SessionID); err != nil {
 		return v, err
 	} else if ok {
-		v.GoalPath, v.GrantPath = g.Contract, e.Paths.GrantPath(key.SessionID)
+		v.GoalPath, v.GrantPath, v.GrantRevision = g.Goal, g.Grant, g.Revision
 		v.Sources = append(v.Sources, "grant.json")
 	}
 	var g gaps
