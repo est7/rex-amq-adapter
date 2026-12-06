@@ -92,6 +92,7 @@ func (e Env) noteHandBackRefInHub(ctx context.Context, session string, hub core.
 	}
 	x, _, err := e.Store.AppendHubInbox(ctx, hub.Dir(), store.HubInboxEntry{
 		Epic: session, HubKey: hub, Kind: store.InboxHandBack, HandBackSeq: ref.Seq, Digest: ref.Digest, Body: body, By: ref.By, At: ref.At,
+		GrantRevision: ref.GrantRevision, GrantSHA256: ref.GrantSHA256,
 		DedupeKey: "handback:" + session + "#" + strconv.Itoa(ref.Seq),
 	}, e.Now())
 	if err != nil {

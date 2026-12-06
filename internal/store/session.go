@@ -123,7 +123,17 @@ type HandBack struct {
 	Digest    string          `json:"digest,omitempty"`
 	Artifacts []ArtifactEntry `json:"artifacts,omitempty"`
 	OpHash    string          `json:"op_hash,omitempty"`
+	// GrantRevision and GrantSHA256 are the grant revision the lead
+	// declared it verified the report against (--grant-revision,
+	// --grant-sha256); 0 and "" for an undeclared hand-back, which counts
+	// as revision 1. The declaration is part of Digest (HandBackWithGrant).
+	GrantRevision int    `json:"grant_revision,omitempty"`
+	GrantSHA256   string `json:"grant_sha256,omitempty"`
 }
+
+// DeclaredRevision is the grant revision h was handed back against: the
+// declared one, or 1 for an undeclared hand-back.
+func (h HandBack) DeclaredRevision() int { return max(h.GrantRevision, 1) }
 
 // HandBack reads session id's latest hand-back; ok is false when none was
 // recorded.

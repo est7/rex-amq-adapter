@@ -839,14 +839,35 @@ func (e Env) notarize(session string, by Operator, g epicGrant) error {
 	return err
 }
 
-// grantPaths are the goal contract and grant.md of session's notarized
-// grant; both "" when it has none (or it cannot be read).
+// grantPaths are the goal contract and readable grant of session's
+// notarized grant, at its head revision; both "" when it has none (or it
+// cannot be read).
 func (e Env) grantPaths(session string) (goal, grant string) {
-	g, ok, err := e.Store.Grant(session)
+	g, ok, err := e.grantHead(session)
 	if err != nil || !ok {
 		return "", ""
 	}
-	return g.Contract, e.Paths.GrantPath(session)
+	return g.Goal, g.Grant
+}
+
+// grantHead is where session's grant stands: its head Revision, the
+// readable Grant of it (grant.md for r1, grants/r<K>.md after), and the
+// Goal contract it runs ("" for words alone). ok is false when the Epic
+// has no grant. Each reader of an Epic's goal or grant (epic show, epic
+// list, the start notice) names this one, never the opening alone.
+type grantHeadPaths struct {
+	Revision    int
+	Goal, Grant string
+}
+
+func (e Env) grantHead(session string) (grantHeadPaths, bool, error) {
+	chain, ok, err := e.Store.GrantChain(session)
+	if err != nil || !ok {
+		return grantHeadPaths{}, false, err
+	}
+	k := chain.Head().Revision
+	goal, _ := contractOf(chain, k)
+	return grantHeadPaths{Revision: k, Goal: goal, Grant: e.Paths.RevisionMarkdownPath(session, k)}, true, nil
 }
 
 // withTrust carries into an Antigravity or Pi session in dir the trust the

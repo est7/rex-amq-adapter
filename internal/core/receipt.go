@@ -50,16 +50,39 @@ type GrantReceipt struct {
 	// ContractOK says the contract's bytes still have ContractSHA256, read
 	// now; a grant with no contract has nothing to check and is ok.
 	ContractOK bool
-	// Asked is the user's words as relayed.
+	// Asked is the user's words as relayed: the opening's, or at a later
+	// revision the words its amendment was proposed with.
 	Asked string
+	// Revision is the grant's head revision the receipt describes; 0 or 1
+	// is the opening grant. A later one was notarized when the amendment
+	// AmID, proposed by ProposedBy, was approved via ApprovedVia (by
+	// ApprovedBy, a personal agent, or no one named).
+	Revision    int
+	AmID        string
+	ProposedBy  Handle
+	ApprovedVia string
+	ApprovedBy  Handle
+	// Releases are the reserved actions a later revision releases, each
+	// for its exact target; the receipt carries them whole or, withheld,
+	// not at all.
+	Releases []GrantRelease
+	// ChainBroken says the grant's revision chain does not verify, read now.
+	ChainBroken bool
 	// withheld is set when the start notice had no room for Asked.
 	withheld bool
+}
+
+// GrantRelease is one reserved action a grant revision releases: the exact
+// Reserved: line or Blocked on me entry, and the exact target it is
+// released for.
+type GrantRelease struct {
+	Item, Target string
 }
 
 // Complete reports whether the receipt carries the whole grant: the user's
 // words in full and a contract that still matches its digest. An incomplete
 // receipt sends the lead to `epic grant` before it acts.
-func (r GrantReceipt) Complete() bool { return !r.withheld && r.ContractOK }
+func (r GrantReceipt) Complete() bool { return !r.withheld && r.ContractOK && !r.ChainBroken }
 
 // Withheld is r without the user's words, for a start notice with no room
 // for them: they are never cut, since a cut restriction reads as a wider
@@ -75,13 +98,22 @@ func (r GrantReceipt) Withheld() GrantReceipt {
 // follows from them can pose as one of the adapter's (Grant:, Goal:, AMQ:).
 func (r GrantReceipt) Render() string {
 	var b strings.Builder
-	if r.RelayedRole == GrantRoleUser {
+	switch {
+	case r.Revision > 1:
+		fmt.Fprintf(&b, "Grant receipt (revision r%d, recorded by rex-amq-adapter when amendment %s was approved; a record, not the user's signature):\n", r.Revision, r.AmID)
+		fmt.Fprintf(&b, "- revision: %d\n", r.Revision)
+		fmt.Fprintf(&b, "- proposed_by: %s\n", r.ProposedBy)
+		fmt.Fprintf(&b, "- approved_via: %s\n", r.ApprovedVia)
+		fmt.Fprintf(&b, "- approved_by: %s\n", noneIfEmpty(string(r.ApprovedBy)))
+	case r.RelayedRole == GrantRoleUser:
 		b.WriteString("Grant receipt (recorded by rex-amq-adapter when the user opened the Epic themselves; a record, not the user's signature):\n")
-	} else {
+	default:
 		fmt.Fprintf(&b, "Grant receipt (recorded by rex-amq-adapter when the Epic opened, from the words the %s relayed; a record, not the user's signature):\n", GrantRelayer(r.RelayedRole))
 	}
-	fmt.Fprintf(&b, "- relayed_by: %s (%s)\n", r.RelayedBy, GrantRelayer(r.RelayedRole))
-	fmt.Fprintf(&b, "- relayed_at: %s\n", r.RelayedAt.UTC().Format(time.RFC3339))
+	if r.Revision <= 1 {
+		fmt.Fprintf(&b, "- relayed_by: %s (%s)\n", r.RelayedBy, GrantRelayer(r.RelayedRole))
+		fmt.Fprintf(&b, "- relayed_at: %s\n", r.RelayedAt.UTC().Format(time.RFC3339))
+	}
 	fmt.Fprintf(&b, "- grant_path: %s\n", r.GrantPath)
 	fmt.Fprintf(&b, "- contract_path: %s\n", noneIfEmpty(r.ContractPath))
 	fmt.Fprintf(&b, "- contract_sha256: %s\n", noneIfEmpty(r.ContractSHA256))
@@ -89,11 +121,24 @@ func (r GrantReceipt) Render() string {
 	fmt.Fprintf(&b, "- complete: %t\n", r.Complete())
 	if !r.Complete() {
 		why := "the user's words did not fit in this notice"
-		if !r.ContractOK {
-			why = "the contract no longer matches the digest recorded when the Epic opened"
+		switch {
+		case r.ChainBroken:
+			why = "the grant's revision chain does not verify: stop until the user settles it"
+		case !r.ContractOK:
+			why = "the contract no longer matches the digest recorded with its revision"
 		}
 		fmt.Fprintf(&b, "- next_action: rex-amq-adapter epic grant %s (%s: read the whole grant before you act)", r.SessionID, why)
 		return b.String()
+	}
+	if r.Revision > 1 {
+		b.WriteString("- releases:")
+		if len(r.Releases) == 0 {
+			b.WriteString(" (none: no reserved action is released)")
+		}
+		for _, rel := range r.Releases {
+			b.WriteString("\n> " + EscapeVisible(rel.Item) + " = " + EscapeVisible(rel.Target))
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("- asked_verbatim:")
 	if r.Asked == "" {

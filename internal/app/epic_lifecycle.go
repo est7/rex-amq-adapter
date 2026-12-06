@@ -666,6 +666,12 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 			return res, err
 		}
 	}
+	// Every close reaches its kill through here, a keyed retry included:
+	// the hand-back it closes on is checked against the grant's head, under
+	// the lock, before the fence.
+	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+		return res, err
+	}
 	// The fence before the first destructive step: from here on the
 	// Epic's grant no longer changes (refuseClosed), even if this run dies
 	// before the closed tombstone. A kill that fails keeps it too, failing
@@ -676,6 +682,10 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 	}
 	if err := e.Store.MarkClosing(epic.SessionID, closing); err != nil {
 		return res, fmt.Errorf("fence the Epic's grant before closing it: %w", err)
+	}
+	// Its pending amendments die with it, each kept void in its Hub's inbox.
+	if _, err := e.VoidPending(ctx, epic.SessionID, "epic_closed"); err != nil {
+		return res, fmt.Errorf("void the Epic's pending amendments: %w", err)
 	}
 	// Killed first: parking first would retire the wakers of agents that
 	// stay alive if the kill fails. The lock keeps the session's watcher
