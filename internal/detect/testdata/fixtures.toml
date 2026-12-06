@@ -3,11 +3,12 @@
 # (from `rex capture --format=vt`) or synthetic (written or edited by hand, or
 # captured elsewhere; the note says which). An empty vt is an absent capture.
 # expect holds detect's verdict and each consumer outcome that applies to the
-# harness: doorbell (deferral code, or write), startup (an outcome that ends
-# the wait, "" keeps waiting), close (what unrest reports; anything but
-# at_rest refuses a close), blocked (whether the watchdog's blocked look
-# opens an episode the user is told of), revive (a shell
-# pane free or busy). A missing fixture fails the build.
+# harness: doorbell (deferral code, or write), startup (the outcome of a wait
+# whose every look reads the fixture, "" keeps waiting; only a blocked status
+# with no dialog on screen to back it needs a second look), close (what
+# unrest reports; anything but at_rest refuses a close), blocked (whether the
+# watchdog's blocked look opens an episode the user is told of), revive (a
+# shell pane free or busy). A missing fixture fails the build.
 
 [[fixture]]
 harness = "claude"
@@ -201,6 +202,24 @@ vt = "rex-agy-empty.ansi"
 provenance = "rex-captured"
 status = { state = "blocked", kind = "permission", msg = "Approve bash: rm -rf build", app = "antigravity" }
 expect = { box = "empty", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "permission", blocked = "episode" }
+
+[[fixture]]
+harness = "agy"
+state = "sign_in_menu"
+vt = "rex-agy-sign-in-menu.ansi"
+provenance = "rex-captured"
+note = "Antigravity CLI 1.5.25 started with no credentials: its login menu, held 12s and more under blocked (auth)"
+status = { state = "blocked", kind = "auth", msg = "Sign in required", app = "antigravity" }
+expect = { box = "missing", rule = "unmatched_osc_blocked", doorbell = "agent_blocked", close = "blocked", startup = "blocked", blocker = "unknown", blocked = "episode" }
+
+[[fixture]]
+harness = "agy"
+state = "signing_in"
+vt = "rex-agy-signing-in.ansi"
+provenance = "rex-captured"
+note = "Antigravity CLI 1.5.25's silent sign-in on a signed-in cold start, read with idle; one look earlier the same screen came with a blocked (auth) status agy held for 16ms"
+status = { state = "idle", app = "antigravity" }
+expect = { box = "missing", rule = "no_box", doorbell = "box_not_found", close = "at_rest", startup = "", blocked = "none" }
 
 [[fixture]]
 harness = "pi"

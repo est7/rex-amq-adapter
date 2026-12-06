@@ -129,12 +129,15 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := ""
-		if s, done := core.DecideStartup(o); done {
-			got = string(s.Status)
-		}
+		// startup is the fixture's steady state: the same look twice. Only a
+		// blocked status with nothing on screen to back it waits for the
+		// second look; whatever the screen shows decides on the first.
+		got, first := startupOf(o, o)
 		if got != f.Expect["startup"] {
 			t.Errorf("%s: startup %q, want %q", name, got, f.Expect["startup"])
+		}
+		if want := map[bool]string{true: "", false: got}[statusOnlyBlocker(o)]; first != want {
+			t.Errorf("%s: startup decided %q on its first look, want %q", name, first, want)
 		}
 
 		e, term := agyEnv(t, kind, st, vt)
@@ -158,4 +161,27 @@ func TestEachCoverageFixtureDrivesItsConsumers(t *testing.T) {
 			t.Errorf("%s: blocked look %s, want %s", name, got, f.Expect["blocked"])
 		}
 	}
+}
+
+// startupOf is the outcome a startup wait reaches over looks (steady), and
+// the one it had reached after the first look alone (first); "" keeps
+// waiting.
+func startupOf(looks ...core.StartupObservation) (steady, first string) {
+	var w core.StartupWatch
+	for i, o := range looks {
+		if s, done := w.Look(o); done {
+			if i == 0 {
+				first = string(s.Status)
+			}
+			return string(s.Status), first
+		}
+	}
+	return "", ""
+}
+
+// statusOnlyBlocker says whether a look's only sign that the agent waits on
+// the user is its blocked status: no trust dialog or countdown on screen.
+func statusOnlyBlocker(o core.StartupObservation) bool {
+	a, ok := o.Activity.(core.AwaitingUser)
+	return ok && a.Cause == core.AwaitStatus && a.Trust == "" && !a.SelfDenying
 }

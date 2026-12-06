@@ -1556,8 +1556,19 @@ finished, `trust_screen`
 (a folder-trust, hooks, settings, or project MCP-server approval dialog on the block's screen), `blocked` (the program reports
 it), `exited` (the block is gone), or `timeout` (30 s unless `--timeout`). It
 names a block, not a window, so it also works for a peer placed in another tab.
-The decision is `core.DecideStartup`. `adopted` means the mailbox and the waker
-are ready, so mail is safe; the peer may not have read its brief.
+The decision is `core.StartupWatch`, one per wait. What the screen shows (a
+trust dialog, a self-denying countdown), adoption, and exit decide on the look
+that sees them; a blocked status with nothing on screen to back it is reported
+only when the next look reports it again with the same kind (the empty kind
+included), so it costs one more poll. Antigravity 1.5.25 reports blocked (auth)
+for about 16 ms while a signed-in cold start signs in silently, the same payload
+a signed-out start holds over its login menu, and one 250 ms look used to end
+`epic open` as `partial_start` on it (2026-12-05, **reproduced**). A look that
+is not blocked, or blocked with another kind, starts over, so a blocker whose
+status flaps every look ends `timeout`, and a bare `agent await --timeout`
+shorter than one poll reports any held status-only blocker as `timeout`.
+`adopted` means the mailbox and the waker are ready, so mail is safe; the peer
+may not have read its brief.
 
 **Adopt** runs in three phases, so that the lifecycle lock, which every hook
 on the host waits for, never covers a `rex`, `amq`, or `ps` call:
