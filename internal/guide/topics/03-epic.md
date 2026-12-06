@@ -69,12 +69,9 @@ The lead of a delivery Epic runs its goal contract with skill `run-goal`:
 - Record each stage change in the view (below).
 - End with `rex-amq-adapter epic handback @<file>`.
 
-Review tiers. One seat by default: at most 3 rounds (round 1 full, later rounds
-only changed code and the open finding ids), 5 for security, auth, data loss,
-or concurrency while a `blocker` or `should` stays open with evidence; a round
-of only nits ends it, and the budget's end is not approval. On "council" (a
-score after it, "council 9", is the bar), fix known issues and run the checks
-first, then:
+Review follows skill `run-goal`: one round per Slice and at most one follow-up,
+and the lead rules on each finding. On "council" (a score after it, "council 9",
+is the bar), fix known issues and run the checks first, then:
 
 ```bash
 rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
@@ -82,11 +79,10 @@ rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> 
 
 One seat per harness of the reviewer's routing, each answering
 `SCORE: <n>/10`; report a missing seat, never substitute one. Edit nothing
-while a seat reads the checkout. Continue until every seat is satisfied (or
-reaches the user's score); record the scores, seat by round, in the PR
-description. The reply format is in the reviewer's role prompt
-(`rex-amq-adapter crew show --role reviewer --text`). An item disputed after
-two replies goes to the human with both sides in 2-3 lines each.
+while a seat reads the checkout. Record the scores, seat by round, in the PR
+description; a bar still unmet after the follow-up goes to the human with the
+open findings. The reply format is in the reviewer's role prompt
+(`rex-amq-adapter crew show --role reviewer --text`).
 
 ## The lead's view
 
