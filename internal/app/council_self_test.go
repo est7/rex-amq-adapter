@@ -72,8 +72,15 @@ func TestCouncilSelfSeat(t *testing.T) {
 		if l.Dir != dir || !strings.HasPrefix(l.Label, "architect | ") {
 			t.Fatalf("launch %+v", l)
 		}
-		if brief := l.Command[len(l.Command)-1]; !strings.Contains(brief, "claude-01, which sent it, holds the claude seat itself") {
+		brief := l.Command[len(l.Command)-1]
+		if !strings.Contains(brief, "claude-01, which sent it, holds the claude seat itself") {
 			t.Fatalf("brief %q", brief)
+		}
+		// An architect seat answers a question, not a review: its footer asks
+		// for no score and no verdict.
+		if !strings.Contains(brief, "Council: this question went to one architect seat per harness (claude, codex, agy), each answering on its own.") ||
+			strings.Contains(brief, "SCORE") || strings.Contains(brief, "verdict") {
+			t.Fatalf("architect council footer %q", brief)
 		}
 	}
 	if len(unread(t, e, "claude-01")) != 0 {
