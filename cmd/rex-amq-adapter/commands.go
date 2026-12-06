@@ -483,7 +483,7 @@ func commands() []*cli.Command {
 				f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)"),
 				f("op-id", cli.KindOpID, "names this approval, kept with it")},
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"personal"}, Guard: cli.GuardApprover,
-			Result: "{am_id, session_id, hub, revision, grant_path, grant_sha256, contract, contract_sha256, proposal_sha256, proposed_by, proposed_role, words, approved_at, approved_via, approved_by, approved_words, voided, notice {sent, lead, msg_id, reason}, replayed}; approved_via is attended_personal, owner_challenge, or human_gate",
+			Result: "{am_id, session_id, hub, revision, grant_path, grant_sha256, contract, contract_sha256, proposal_sha256, proposed_by, proposed_role, words, approved_at, approved_via, approved_by, approved_words, voided, notice {sent, lead, msg_id, reason}, replayed}; approved_via is attended_personal, owner_challenge, or human_gate; voided lists the proposals this call voided (none on a replay)",
 			Guardrails: []string{"a personal agent approves only with --asked: the user's explicit words in this conversation, after showing them epic amend show",
 				"an Epic's agents, unattended runs, and a harness's tool shell are refused (guard_denied); --via grants nothing",
 				"a stale base is a conflict (stale_base) and voids the proposal; a closed Epic is epic_closed; a contract that moved is contract_drift",

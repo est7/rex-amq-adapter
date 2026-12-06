@@ -200,20 +200,25 @@ func (p Paths) RevisionGoalPath(id string, k int) string {
 	return filepath.Join(p.grantsDir(id), fmt.Sprintf("r%d.goal.md", k))
 }
 
-func (p Paths) amendmentsDir(id string) string { return filepath.Join(p.SessionDir(id), "amendments") }
+// amendmentsDir holds session id's proposals made through the Hub
+// directory hubDir: am-N is numbered per Hub, so two Hubs linked to one
+// Epic keep theirs apart.
+func (p Paths) amendmentsDir(id, hubDir string) string {
+	return filepath.Join(p.SessionDir(id), "amendments", hubDirHash(hubDir))
+}
 
-// AmendmentPath is the proposal am of session id.
-func (p Paths) AmendmentPath(id, am string) string {
-	return filepath.Join(p.amendmentsDir(id), am+".json")
+// AmendmentPath is the proposal am, made through hubDir, of session id.
+func (p Paths) AmendmentPath(id, hubDir, am string) string {
+	return filepath.Join(p.amendmentsDir(id, hubDir), am+".json")
 }
 
 // AmendmentGoalPath is the snapshot of the proposal am's --goal.
-func (p Paths) AmendmentGoalPath(id, am string) string {
-	return filepath.Join(p.amendmentsDir(id), am+".goal.md")
+func (p Paths) AmendmentGoalPath(id, hubDir, am string) string {
+	return filepath.Join(p.amendmentsDir(id, hubDir), am+".goal.md")
 }
 
-func (p Paths) amendmentOutcomePath(id, am string) string {
-	return filepath.Join(p.amendmentsDir(id), am+".outcome.json")
+func (p Paths) amendmentOutcomePath(id, hubDir, am string) string {
+	return filepath.Join(p.amendmentsDir(id, hubDir), am+".outcome.json")
 }
 
 func (p Paths) amendIndexDir(hubDir string) string {
@@ -257,10 +262,11 @@ func (c GrantChain) RevisionOf(k int) *Revision {
 	return c.Links[k-1].Rec
 }
 
-// Approved is the revision that approved the amendment am, 0 for none.
-func (c GrantChain) Approved(am string) int {
+// Approved is the revision that approved the amendment am of the Hub
+// directory hubDir, 0 for none.
+func (c GrantChain) Approved(hubDir, am string) int {
 	for _, l := range c.Links {
-		if l.Rec != nil && l.Rec.Proposal.AmID == am {
+		if l.Rec != nil && l.Rec.Proposal.AmID == am && l.Rec.Proposal.HubDir == hubDir {
 			return l.Revision
 		}
 	}
@@ -284,6 +290,12 @@ func (s Store) GrantChain(id string) (GrantChain, bool, error) {
 		return c, false, fmt.Errorf("decode the grant of %s: %w", id, err)
 	}
 	prev := RevisionLink{Revision: 1, Path: path, SHA256: ContractDigest(b), OK: true}
+	if md, err := os.ReadFile(s.P.GrantPath(id)); err != nil {
+		prev.OK, prev.Note = false, fmt.Sprintf("its readable form cannot be read: %v", err)
+	} else if string(md) != c.Opening.Markdown() {
+		prev.OK, prev.Note = false, "its readable form does not match its record"
+	}
+	c.OK = prev.OK
 	c.Links = append(c.Links, prev)
 	for k := 2; ; k++ {
 		rpath := s.P.RevisionPath(id, k)
@@ -332,6 +344,9 @@ func (s Store) checkRevision(id string, k int, rec Revision, prev RevisionLink) 
 	case rec.Proposal.ProposalSHA256 != rec.Proposal.Digest():
 		return "its proposal does not match its proposal_sha256"
 	}
+	if (rec.Contract == nil) != (rec.ContractSHA256 == nil) {
+		return "it names a contract without a digest, or a digest without a contract"
+	}
 	md, err := os.ReadFile(s.P.RevisionMarkdownPath(id, k))
 	if err != nil {
 		return fmt.Sprintf("its readable form cannot be read: %v", err)
@@ -340,8 +355,6 @@ func (s Store) checkRevision(id string, k int, rec Revision, prev RevisionLink) 
 		return "its readable form does not match its record"
 	}
 	switch {
-	case (rec.Contract == nil) != (rec.ContractSHA256 == nil):
-		return "it names a contract without a digest, or a digest without a contract"
 	case rec.Contract != nil && *rec.Contract != s.P.RevisionGoalPath(id, k):
 		return "its contract is not its own snapshot"
 	case rec.Contract != nil:
@@ -580,18 +593,18 @@ func (s Store) ReserveAmendment(hubDir, session, opID string) (string, error) {
 // bytes (nil for none): the snapshot first, then the record, which commits
 // it. A snapshot a run that died before its record left is removed first.
 func (s Store) PutAmendment(a Amendment, goal []byte) error {
-	if a.SessionID == "" || a.AmID == "" || a.ProposalSHA256 == "" {
-		return errors.New("a proposal needs its session, its id, and its digest")
+	if a.SessionID == "" || a.HubDir == "" || a.AmID == "" || a.ProposalSHA256 == "" {
+		return errors.New("a proposal needs its session, its Hub, its id, and its digest")
 	}
 	if (goal == nil) != (a.ContractSHA256 == nil) {
 		return errors.New("a proposal's contract and its digest go together")
 	}
-	if _, ok, err := s.Amendment(a.SessionID, a.AmID); err != nil {
+	if _, ok, err := s.Amendment(a.SessionID, a.HubDir, a.AmID); err != nil {
 		return err
 	} else if ok {
 		return fmt.Errorf("%s of %s is already kept", a.AmID, a.SessionID)
 	}
-	gpath := s.P.AmendmentGoalPath(a.SessionID, a.AmID)
+	gpath := s.P.AmendmentGoalPath(a.SessionID, a.HubDir, a.AmID)
 	if err := os.Remove(gpath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("remove %s, left by a run that died before its record: %w", gpath, err)
 	}
@@ -604,39 +617,82 @@ func (s Store) PutAmendment(a Amendment, goal []byte) error {
 	if err != nil {
 		return err
 	}
-	return writeOnce(s.P.AmendmentPath(a.SessionID, a.AmID), append(b, '\n'))
+	return writeOnce(s.P.AmendmentPath(a.SessionID, a.HubDir, a.AmID), append(b, '\n'))
 }
 
-// Amendment reads the proposal am of session id; ok is false when none is
-// kept.
-func (s Store) Amendment(id, am string) (Amendment, bool, error) {
+// Amendment reads the proposal am, made through hubDir, of session id; ok
+// is false when none is kept.
+func (s Store) Amendment(id, hubDir, am string) (Amendment, bool, error) {
 	var a Amendment
-	ok, err := readJSON(s.P.AmendmentPath(id, am), &a)
+	ok, err := readJSON(s.P.AmendmentPath(id, hubDir, am), &a)
 	if err != nil {
 		return a, false, fmt.Errorf("the proposal %s of %s: %w", am, id, err)
 	}
 	return a, ok, nil
 }
 
-// AmendOutcome reads what became of the amendment am of session id; ok is
-// false while it is proposed.
-func (s Store) AmendOutcome(id, am string) (AmendOutcome, bool, error) {
+// Amendments reads every proposal of session id, through any Hub, ordered
+// by Hub and number.
+func (s Store) Amendments(id string) ([]Amendment, error) {
+	root := filepath.Join(s.P.SessionDir(id), "amendments")
+	hubs, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Amendment
+	for _, h := range hubs {
+		if !h.IsDir() {
+			continue
+		}
+		ents, err := os.ReadDir(filepath.Join(root, h.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var mine []Amendment
+		for _, e := range ents {
+			name, ok := strings.CutSuffix(e.Name(), ".json")
+			if _, isAm := AmendNumber(name); !ok || !isAm {
+				continue
+			}
+			var a Amendment
+			if ok, err := readJSON(filepath.Join(root, h.Name(), e.Name()), &a); err != nil {
+				return nil, fmt.Errorf("the proposal %s of %s: %w", name, id, err)
+			} else if ok && a.AmID == name && hubDirHash(a.HubDir) == h.Name() {
+				mine = append(mine, a)
+			}
+		}
+		slices.SortFunc(mine, func(a, b Amendment) int {
+			na, _ := AmendNumber(a.AmID)
+			nb, _ := AmendNumber(b.AmID)
+			return na - nb
+		})
+		out = append(out, mine...)
+	}
+	return out, nil
+}
+
+// AmendOutcome reads what became of the amendment am, made through hubDir,
+// of session id; ok is false while it is proposed.
+func (s Store) AmendOutcome(id, hubDir, am string) (AmendOutcome, bool, error) {
 	var o AmendOutcome
-	ok, err := readJSON(s.P.amendmentOutcomePath(id, am), &o)
+	ok, err := readJSON(s.P.amendmentOutcomePath(id, hubDir, am), &o)
 	if err != nil {
 		return o, false, fmt.Errorf("the outcome of %s of %s: %w", am, id, err)
 	}
 	return o, ok, nil
 }
 
-// PutAmendOutcome records o as what became of the amendment am of session
-// id, once: when an outcome is kept already, that one is returned and o is
-// dropped.
-func (s Store) PutAmendOutcome(id, am string, o AmendOutcome) (AmendOutcome, error) {
+// PutAmendOutcome records o as what became of the amendment am, made
+// through hubDir, of session id, once: when an outcome is kept already,
+// that one is returned and o is dropped.
+func (s Store) PutAmendOutcome(id, hubDir, am string, o AmendOutcome) (AmendOutcome, error) {
 	if o.State != AmendApproved && o.State != AmendDropped && o.State != AmendVoid {
 		return o, fmt.Errorf("an amendment ends approved, dropped, or void, not %q", o.State)
 	}
-	if kept, ok, err := s.AmendOutcome(id, am); err != nil || ok {
+	if kept, ok, err := s.AmendOutcome(id, hubDir, am); err != nil || ok {
 		return kept, err
 	}
 	o.At = o.At.UTC()
@@ -644,11 +700,50 @@ func (s Store) PutAmendOutcome(id, am string, o AmendOutcome) (AmendOutcome, err
 	if err != nil {
 		return o, err
 	}
-	if err := writeOnce(s.P.amendmentOutcomePath(id, am), append(b, '\n')); err != nil {
-		if kept, ok, rerr := s.AmendOutcome(id, am); rerr == nil && ok {
+	if err := writeOnce(s.P.amendmentOutcomePath(id, hubDir, am), append(b, '\n')); err != nil {
+		if kept, ok, rerr := s.AmendOutcome(id, hubDir, am); rerr == nil && ok {
 			return kept, nil
 		}
 		return o, err
 	}
 	return o, nil
+}
+
+// closingPath is the fence a close of session id writes before it kills
+// the Epic's session.
+func (p Paths) closingPath(id string) string { return filepath.Join(p.SessionDir(id), "closing.json") }
+
+// Closing is the fence a close of an Epic leaves before its first
+// destructive step: once it is kept, the Epic's grant no longer changes,
+// whether or not that close finished.
+type Closing struct {
+	At   time.Time `json:"at"`
+	OpID string    `json:"op_id,omitempty"`
+}
+
+// MarkClosing keeps the fence of a close of session id, once.
+func (s Store) MarkClosing(id string, c Closing) error {
+	if _, ok, err := s.ClosingOf(id); err != nil || ok {
+		return err
+	}
+	c.At = c.At.UTC()
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := writeOnce(s.P.closingPath(id), append(b, '\n')); err != nil {
+		if _, ok, rerr := s.ClosingOf(id); rerr == nil && ok {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// ClosingOf reads the close fence of session id; ok is false when no close
+// of it began.
+func (s Store) ClosingOf(id string) (Closing, bool, error) {
+	var c Closing
+	ok, err := readJSON(s.P.closingPath(id), &c)
+	return c, ok, err
 }

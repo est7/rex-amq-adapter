@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,9 +230,22 @@ func TestAmendWithNoLiveLead(t *testing.T) {
 func TestAmendGoalIsSnapshotAtPropose(t *testing.T) {
 	e, _, _ := amendWorld(t)
 	src := filepath.Join(t.TempDir(), "goal-v2.md")
-	v2 := strings.Replace(amendContract, "SCOPE: propose", "SCOPE: land", 1)
+	v2 := strings.NewReplacer("SCOPE: propose", "SCOPE: land", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
 	if err := os.WriteFile(src, []byte(v2), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// A replacement is complete and names the contract it replaces.
+	n := 0
+	for label, bad := range map[string]string{
+		"no supersedes":            amendContract,
+		"another contract":         strings.Replace(v2, "[goal.md]", "[other-goal.md]", 1),
+		"a name that only ends so": strings.Replace(v2, "[goal.md]", "[oal.md]", 1),
+		"no DONE WHEN":             v2[:strings.Index(v2, "DONE WHEN:")] + "```\n",
+	} {
+		n++
+		if _, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Goal: []byte(bad), Asked: "x", OpID: fmt.Sprintf("op-bad-%d", n)}); !errors.Is(err, ErrUsage) {
+			t.Errorf("a replacement with %s: %v", label, err)
+		}
 	}
 	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), GoalPath: src, Asked: "merge it yourself", OpID: "op-1"})
 	if err := os.WriteFile(src, []byte(strings.Replace(v2, "go test", "true", 1)), 0o600); err != nil {
@@ -297,6 +311,21 @@ func TestAmendWordsOnlyRevisionKeepsAVerifiedSnapshot(t *testing.T) {
 		t.Fatalf("approve r3: %+v %v", r3, err)
 	}
 	if err := os.WriteFile(goal, []byte("rewritten"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A words-only revision on r3 whose snapshot moved: contract_drift.
+	p4 := proposeOK(t, e, userEnv, AmendRequest{Asked: "and the audit log", OpID: "op-3"})
+	snap3 := e.Paths.RevisionGoalPath("session:e", 3)
+	if err := os.Chmod(snap3, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snap3, []byte("drifted"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := approve(e, userEnv, p4, ""); reasonOf(err) != "contract_drift" {
+		t.Errorf("approve over a drifted r3 snapshot: %v", err)
+	}
+	if err := os.WriteFile(snap3, []byte(amendContract), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	g := grantOf(t, e, "session:e")
@@ -489,9 +518,164 @@ func TestGrantChainReportsARewrittenRevision(t *testing.T) {
 	if g := grantOf(t, e, "session:e"); !g.ChainOK {
 		t.Fatalf("restored r2: %+v", g.Chain)
 	}
+	// r1's two files disagree: the readable one rewritten alone, then the
+	// record alone (which r2's supersedes digest catches too).
+	md := e.Paths.GrantPath("session:e")
+	rewrite(md, "run the cache goal", "run every goal")
+	if g := grantOf(t, e, "session:e"); g.ChainOK || g.Chain[0].OK || !g.Chain[1].OK {
+		t.Errorf("a rewritten grant.md: %+v", g.Chain)
+	}
+	rewrite(md, "run every goal", "run the cache goal")
 	rewrite(e.Paths.GrantJSONPath("session:e"), "run the cache goal", "run every goal")
-	if g := grantOf(t, e, "session:e"); g.ChainOK || !g.Chain[0].OK || g.Chain[1].OK {
+	if g := grantOf(t, e, "session:e"); g.ChainOK || g.Chain[0].OK || g.Chain[1].OK {
 		t.Errorf("a rewritten grant.json: %+v", g.Chain)
+	}
+}
+
+// A record whose contract and digest disagree reads as a broken link,
+// never a crash.
+func TestGrantChainReportsAMalformedRevision(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	p := proposeOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", OpID: "op-1"})
+	if _, err := approve(e, userEnv, p, ""); err != nil {
+		t.Fatal(err)
+	}
+	path := e.Paths.RevisionPath("session:e", 2)
+	var m map[string]any
+	b, _ := os.ReadFile(path)
+	if err := json.Unmarshal(b, &m); err != nil || m["contract_sha256"] == nil {
+		t.Fatalf("r2.json %s %v", b, err)
+	}
+	m["contract_sha256"] = nil
+	b, _ = json.Marshal(m)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g := grantOf(t, e, "session:e")
+	if g.ChainOK || g.Chain[1].OK || !strings.Contains(g.Chain[1].Note, "digest") {
+		t.Errorf("a malformed r2: %+v", g.Chain)
+	}
+}
+
+// A revision committed by a run that died before it recorded the outcome
+// stays approved: a later approval that voids its siblings records its
+// approval instead, and approving it again replays its receipt.
+func TestAmendCommittedRevisionIsNeverVoided(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	a := proposeOK(t, e, userEnv, AmendRequest{Asked: "also cover logout", OpID: "op-a"})
+	b := proposeOK(t, e, userEnv, AmendRequest{Asked: "also cover login", OpID: "op-b"})
+	hub := mustHub(t, e)
+	am, err := e.amendment(hub, a.AmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := e.grantChain("session:e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What approve notarizes, and nothing after it: the outcome, the inbox
+	// entry, and the sibling's void are left undone.
+	rec := store.Revision{Revision: 2, SessionID: "session:e", Supersedes: store.Supersedes{Revision: 1, Path: chain.Head().Path, SHA256: chain.Head().SHA256},
+		Proposal: am, Approval: store.Approval{ApprovedVia: store.ApprovedHumanGate, ApprovedAt: e.Now().UTC()}}
+	snap := []byte(amendContract)
+	path, sum := e.Paths.RevisionGoalPath("session:e", 2), store.ContractDigest(snap)
+	rec.Contract, rec.ContractSHA256 = &path, &sum
+	if err := e.Store.PutRevision(rec, snap, ""); err != nil {
+		t.Fatal(err)
+	}
+	c := proposeOK(t, e, userEnv, AmendRequest{Asked: "and the session expiry", OpID: "op-c"})
+	if c.BaseRevision != 2 {
+		t.Fatalf("am-3's base %d", c.BaseRevision)
+	}
+	res, err := approve(e, userEnv, c, "")
+	if err != nil || res.Revision != 3 || !slices.Equal(res.Voided, []string{b.AmID}) {
+		t.Fatalf("approve am-3: %+v %v", res, err)
+	}
+	all, _ := e.ListAmendments(userEnv, AmendListRequest{All: true})
+	if len(all) != 3 || all[0].State != store.AmendApproved || all[0].Revision != 2 || all[1].State != store.AmendVoid || all[2].Revision != 3 {
+		t.Fatalf("list --all: %+v", all)
+	}
+	again, err := approve(e, userEnv, a, "")
+	if err != nil || !again.Replayed || again.Revision != 2 {
+		t.Errorf("approve am-1 again: %+v %v", again, err)
+	}
+}
+
+// Two Hubs linked to one Epic number their proposals apart: each keeps its
+// own am-1, lists only its own, and one's approval voids the other's
+// pending proposal on the old base.
+func TestAmendTwoHubsKeepTheirProposalsApart(t *testing.T) {
+	e, hub, _ := amendWorld(t)
+	hub2 := physical(t, t.TempDir())
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub2), Epic: core.SessionKey{Server: fakeServer, SessionID: "session:e"}}); err != nil {
+		t.Fatal(err)
+	}
+	a := proposeOK(t, e, userEnv, AmendRequest{Hub: hub, Asked: "from hub one", OpID: "op-1"})
+	b := proposeOK(t, e, userEnv, AmendRequest{Hub: hub2, Asked: "from hub two", OpID: "op-1"})
+	if a.AmID != "am-1" || b.AmID != "am-1" || a.ProposalSHA256 == b.ProposalSHA256 {
+		t.Fatalf("proposals %+v %+v", a, b)
+	}
+	for h, words := range map[string]string{hub: "from hub one", hub2: "from hub two"} {
+		l, err := e.ListAmendments(userEnv, AmendListRequest{Hub: h})
+		if err != nil || len(l) != 1 || l[0].Words != words || l[0].HubDir != h {
+			t.Errorf("list of %s: %+v %v", h, l, err)
+		}
+	}
+	res, err := e.ApproveAmendment(context.Background(), userEnv, ApproveRequest{Hub: hub2, AmID: b.AmID, ExpectedSHA256: b.ProposalSHA256})
+	if err != nil || res.Revision != 2 || res.Words != "from hub two" || !slices.Equal(res.Voided, []string{"am-1"}) {
+		t.Fatalf("approve hub two's am-1: %+v %v", res, err)
+	}
+	l, _ := e.ListAmendments(userEnv, AmendListRequest{Hub: hub, All: true})
+	if len(l) != 1 || l[0].State != store.AmendVoid || l[0].Reason != "stale_base" {
+		t.Errorf("hub one's am-1: %+v", l)
+	}
+	if _, err := e.ApproveAmendment(context.Background(), userEnv, ApproveRequest{Hub: hub, AmID: a.AmID, ExpectedSHA256: a.ProposalSHA256}); reasonOf(err) != "stale_base" {
+		t.Errorf("approve hub one's am-1: %v", err)
+	}
+}
+
+// A close fences the grant before it kills the Epic's session: a close
+// that dies after that (here, its kill fails) leaves every approval and
+// proposal refused as epic_closed, and nothing notarized.
+func TestAmendRefusedOnceACloseBegan(t *testing.T) {
+	e, term, loc := closeWorld(t)
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	hub := physical(t, t.TempDir())
+	key := core.NewHubKey(fakeServer, hub)
+	putHub(t, e, "session:me", key)
+	if err := e.Store.PutLink(core.Link{Hub: key, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:me"}, PreferredPersonal: "claude-01",
+		Epic: core.SessionKey{Server: fakeServer, SessionID: "session:epic"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: "session:epic", Server: fakeServer, Hub: key, State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "go", RelayedBy: "claude-01", RelayedAt: e.Now(), SessionID: "session:epic"}); err != nil {
+		t.Fatal(err)
+	}
+	personal := paneEnv("block:me")
+	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "merge it", OpID: "op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.killErr = errors.New("rex went away mid-kill")
+	if _, err := closeEpic(e, loc, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true}); err == nil {
+		t.Fatal("the close finished despite its kill failing")
+	}
+	if lc, _, _ := e.Store.EpicLifecycle("session:epic"); lc.State == store.EpicClosed {
+		t.Fatal("the close left its tombstone")
+	}
+	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); reasonOf(err) != "epic_closed" {
+		t.Errorf("approve after the close began: %v", err)
+	}
+	if _, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "x", OpID: "op-2"}); reasonOf(err) != "epic_closed" {
+		t.Errorf("propose after the close began: %v", err)
+	}
+	if c, _, _ := e.Store.GrantChain("session:epic"); len(c.Links) != 1 {
+		t.Errorf("revisions after the close began: %d", len(c.Links))
 	}
 }
 

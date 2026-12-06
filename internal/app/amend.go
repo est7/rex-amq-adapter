@@ -147,7 +147,7 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 	amID := ""
 	if i := slices.IndexFunc(index, func(x store.AmendIndexEntry) bool { return x.OpID == want.OpID }); i >= 0 {
 		x := index[i]
-		a, ok, err := e.Store.Amendment(x.SessionID, x.AmID)
+		a, ok, err := e.Store.Amendment(x.SessionID, want.HubDir, x.AmID)
 		switch {
 		case err != nil:
 			return res, nil, err
@@ -174,6 +174,11 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 	}
 	head := chain.Head()
 	res.BaseRevision = head.Revision
+	if goal != nil {
+		if err := checkReplacement(string(goal), chain, head.Revision); err != nil {
+			return res, nil, err
+		}
+	}
 	if dryRun {
 		return res, nil, nil
 	}
@@ -199,6 +204,119 @@ func (e Env) propose(ctx context.Context, want store.Amendment, goal []byte, dry
 	return res, kept, err
 }
 
+// checkReplacement refuses goal, a proposal's new contract on revision
+// base of chain, unless it is complete (GOAL and DONE WHEN) and names the
+// contract it replaces in its front matter's supersedes: (spec 2.4). The
+// contract base runs is known by the path it was proposed from: the
+// opening's, or the source of the revision that brought it in; an entry
+// names it when it is that path or a trailing part of it.
+func checkReplacement(goal string, chain store.GrantChain, base int) error {
+	sections := contractSections(goal)
+	for _, name := range []string{"GOAL", "DONE WHEN"} {
+		if strings.TrimSpace(sections[name]) == "" {
+			return fmt.Errorf("%w: --goal is a complete new contract, and it has no %s", ErrUsage, name)
+		}
+	}
+	names := contractNames(chain, base)
+	if len(names) == 0 {
+		return nil // r<base> runs on words alone: nothing to supersede
+	}
+	listed := supersedesOf(goal)
+	for _, entry := range listed {
+		for _, n := range names {
+			if namesPath(entry, n) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: --goal replaces the contract r%d runs (%s), so its front matter names it in supersedes: (it lists %q)", ErrUsage, base, strings.Join(names, " or "), listed)
+}
+
+// contractNames is every path the contract revision base of chain runs is
+// known by: its snapshot or file, and the --goal source it was proposed
+// from, back to the revision that brought it in.
+func contractNames(chain store.GrantChain, base int) []string {
+	var out []string
+	add := func(p string) {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for k := base; k >= 1; k-- {
+		if k == 1 {
+			add(chain.Opening.Contract)
+			break
+		}
+		rec := chain.RevisionOf(k)
+		if rec == nil || rec.Contract == nil {
+			break
+		}
+		add(*rec.Contract)
+		if rec.Proposal.ContractSHA256 != nil {
+			if rec.Proposal.SourceGoalPath != nil {
+				add(*rec.Proposal.SourceGoalPath)
+			}
+			break
+		}
+	}
+	return out
+}
+
+// supersedesOf is the supersedes: entries of goal's front matter: a flow
+// list ([a, b]), one value, or a block list of "- " lines.
+func supersedesOf(goal string) []string {
+	lines := strings.Split(goal, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return nil
+	}
+	var out []string
+	clean := func(v string) {
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "---" {
+			break
+		}
+		rest, ok := strings.CutPrefix(line, "supersedes:")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		switch {
+		case strings.HasPrefix(rest, "["):
+			for _, v := range strings.Split(strings.Trim(rest, "[]"), ",") {
+				clean(v)
+			}
+		case rest != "":
+			clean(rest)
+		default:
+			for i+1 < len(lines) {
+				item, ok := strings.CutPrefix(strings.TrimSpace(lines[i+1]), "- ")
+				if !ok {
+					break
+				}
+				clean(item)
+				i++
+			}
+		}
+	}
+	return out
+}
+
+// namesPath reports whether the supersedes: entry names path: path itself,
+// or a trailing part of it ("epics/x/01-goal.md").
+func namesPath(entry, path string) bool {
+	entry = strings.TrimPrefix(entry, "./")
+	if rest, ok := strings.CutPrefix(entry, "~/"); ok {
+		entry = filepath.Join(userHome(), rest)
+	}
+	return entry == path || !filepath.IsAbs(entry) && strings.HasSuffix(path, "/"+entry)
+}
+
 // sameProposal reports whether a was proposed with want's input: its Epic,
 // words, releases, contract, and source.
 func sameProposal(a, want store.Amendment) bool {
@@ -216,6 +334,11 @@ func (e Env) refuseClosed(session string) error {
 	}
 	if ok && lc.State == store.EpicClosed {
 		return refusal(fault.Conflict, "epic_closed", "the Epic %s is closed, and its grant no longer changes", session)
+	}
+	if c, ok, err := e.Store.ClosingOf(session); err != nil {
+		return err
+	} else if ok {
+		return refusal(fault.Conflict, "epic_closed", "a close of the Epic %s began at %s, and its grant no longer changes (run the close again to finish it)", session, c.At.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -242,7 +365,7 @@ func (e Env) amendment(hubDir, am string) (store.Amendment, error) {
 	if i < 0 {
 		return store.Amendment{}, fault.New(fault.NotFound, "the Hub %s has no amendment %s", hubDir, am).With("kind", "amendment")
 	}
-	a, ok, err := e.Store.Amendment(index[i].SessionID, am)
+	a, ok, err := e.Store.Amendment(index[i].SessionID, hubDir, am)
 	if err != nil {
 		return a, err
 	}
@@ -303,7 +426,7 @@ type AmendView struct {
 // amendView is a as it stands now.
 func (e Env) amendView(a store.Amendment) (AmendView, error) {
 	v := AmendView{Amendment: a, State: store.AmendProposed, Intact: a.ProposalSHA256 == a.Digest()}
-	o, ok, err := e.Store.AmendOutcome(a.SessionID, a.AmID)
+	o, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID)
 	if err != nil {
 		return v, err
 	}
@@ -314,7 +437,7 @@ func (e Env) amendView(a store.Amendment) (AmendView, error) {
 	}
 	if c, ok, err := e.Store.GrantChain(a.SessionID); err != nil {
 		return v, err
-	} else if k := c.Approved(a.AmID); ok && k > 0 {
+	} else if k := c.Approved(a.HubDir, a.AmID); ok && k > 0 {
 		// Approved by a run that died before it recorded the outcome.
 		v.State, v.Revision = store.AmendApproved, k
 	}
@@ -349,7 +472,7 @@ func (e Env) ListAmendments(getenv func(string) string, r AmendListRequest) ([]A
 		if r.Epic != "" && x.SessionID != r.Epic {
 			continue
 		}
-		a, ok, err := e.Store.Amendment(x.SessionID, x.AmID)
+		a, ok, err := e.Store.Amendment(x.SessionID, scope.hubDir, x.AmID)
 		if err != nil {
 			return nil, err
 		}
@@ -470,7 +593,7 @@ func (e Env) ShowAmendment(getenv func(string) string, hub, am string) (AmendSho
 	}
 	newText := oldText
 	if a.ContractSHA256 != nil {
-		b, err := os.ReadFile(e.Paths.AmendmentGoalPath(a.SessionID, a.AmID))
+		b, err := os.ReadFile(e.Paths.AmendmentGoalPath(a.SessionID, a.HubDir, a.AmID))
 		if err != nil {
 			return out, fmt.Errorf("read the new contract of %s: %w", am, err)
 		}
@@ -568,8 +691,10 @@ const ViaHerWeixin = "her-weixin"
 // ApproveResult is the approval's receipt: the revision it made, the
 // proposal as proposed (its proposer and words), and the approval apart
 // from it (approved_via, approved_by, approved_words). Voided are the
-// pending proposals of the Epic it moved the head past; Notice what became
-// of the lead's notice. Replayed says the proposal was approved already and
+// pending proposals of the Epic this call voided (stale_base) as it moved
+// the head past them: a replay voids none again and lists none, so read
+// every proposal's state with `epic amend list --all`. Notice is what
+// became of the lead's notice. Replayed says the proposal was approved already and
 // this is that receipt.
 type ApproveResult struct {
 	AmID           string       `json:"am_id"`
@@ -679,13 +804,13 @@ func (e Env) approve(ctx context.Context, scope cockpitScope, a store.Amendment,
 	if err != nil {
 		return res, err
 	}
-	if k := chain.Approved(a.AmID); k > 0 {
+	if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
 		if dryRun {
 			return e.receipt(chain, k, true, res)
 		}
 		return e.finishApproval(ctx, chain, k, true, res)
 	}
-	if o, ok, err := e.Store.AmendOutcome(a.SessionID, a.AmID); err != nil {
+	if o, ok, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID); err != nil {
 		return res, err
 	} else if ok {
 		reason := "amend_" + o.State
@@ -696,7 +821,7 @@ func (e Env) approve(ctx context.Context, scope cockpitScope, a store.Amendment,
 	}
 	if err := e.refuseClosed(a.SessionID); err != nil {
 		if !dryRun {
-			_, _ = e.voidAmendment(ctx, a, "epic_closed")
+			_, _ = e.voidAmendment(ctx, chain, a, "epic_closed")
 		}
 		return res, err
 	}
@@ -706,19 +831,21 @@ func (e Env) approve(ctx context.Context, scope cockpitScope, a store.Amendment,
 	head := chain.Head()
 	if head.Revision != a.BaseRevision || head.SHA256 != a.BaseGrantSHA256 {
 		if !dryRun {
-			if _, err := e.voidAmendment(ctx, a, "stale_base"); err != nil {
+			if _, err := e.voidAmendment(ctx, chain, a, "stale_base"); err != nil {
 				return res, err
 			}
 		}
 		return res, refusal(fault.Conflict, "stale_base", "%s was proposed on r%d, and the grant's head is r%d now: %s is void; propose again on r%d", a.AmID, a.BaseRevision, head.Revision, a.AmID, head.Revision).
 			With("head_revision", head.Revision)
 	}
-	if !chain.OK {
-		return res, refusal(fault.Conflict, "chain_broken", "the grant chain of %s does not verify (r%d: %s); it is not extended", a.SessionID, head.Revision, head.Note)
-	}
+	// The contract first: a words-only revision over a contract that moved
+	// is contract_drift, whichever revision's snapshot it is.
 	snapshot, linkFrom, err := e.revisionContract(chain, a)
 	if err != nil {
 		return res, err
+	}
+	if !chain.OK {
+		return res, refusal(fault.Conflict, "chain_broken", "the grant chain of %s does not verify (%s); it is not extended", a.SessionID, brokenLinks(chain))
 	}
 	k := head.Revision + 1
 	rec := store.Revision{Revision: k, SessionID: a.SessionID, Supersedes: store.Supersedes{Revision: head.Revision, Path: head.Path, SHA256: head.SHA256},
@@ -748,7 +875,7 @@ func (e Env) approve(ctx context.Context, scope cockpitScope, a store.Amendment,
 // when there is none.
 func (e Env) revisionContract(chain store.GrantChain, a store.Amendment) (snapshot []byte, linkFrom string, err error) {
 	if a.ContractSHA256 != nil {
-		path := e.Paths.AmendmentGoalPath(a.SessionID, a.AmID)
+		path := e.Paths.AmendmentGoalPath(a.SessionID, a.HubDir, a.AmID)
 		b, err := os.ReadFile(path)
 		if err != nil || store.ContractDigest(b) != *a.ContractSHA256 {
 			return nil, "", refusal(fault.Conflict, "contract_drift", "the snapshot of %s's new contract (%s) no longer matches its digest", a.AmID, path)
@@ -777,19 +904,10 @@ func (e Env) revisionContract(chain store.GrantChain, a store.Amendment) (snapsh
 func (e Env) finishApproval(ctx context.Context, chain store.GrantChain, k int, replayed bool, res ApproveResult) (ApproveResult, error) {
 	rec := chain.RevisionOf(k)
 	a := rec.Proposal
-	if o, err := e.Store.PutAmendOutcome(a.SessionID, a.AmID, store.AmendOutcome{State: store.AmendApproved, At: rec.Approval.ApprovedAt, Revision: k}); err != nil {
-		return res, err
-	} else if o.State != store.AmendApproved || o.Revision != k {
-		return res, fmt.Errorf("%s is recorded %s, yet r%d approved it", a.AmID, o.State, k)
-	}
-	by := core.UserHandle
-	if rec.Approval.ApprovedBy != nil {
-		by = *rec.Approval.ApprovedBy
-	}
-	if _, err := e.noteAmendment(ctx, a, store.AmendApproved, k, by, ""); err != nil {
+	if err := e.recordApproved(ctx, chain, k); err != nil {
 		return res, fmt.Errorf("r%d is notarized; %w (approve again to finish)", k, err)
 	}
-	voided, err := e.voidSiblings(ctx, a, k)
+	voided, err := e.voidSiblings(ctx, chain, a, k)
 	if err != nil {
 		return res, fmt.Errorf("r%d is notarized; %w (approve again to finish)", k, err)
 	}
@@ -817,27 +935,40 @@ func fillReceipt(res ApproveResult, rec store.Revision, grantPath, sum string) A
 	return res
 }
 
-// voidSiblings voids every pending proposal of a's Epic, but a, made on a
-// revision below k, the head a's approval made: its base is gone
-// (stale_base).
-func (e Env) voidSiblings(ctx context.Context, a store.Amendment, k int) ([]string, error) {
-	index, err := e.Store.AmendIndex(a.HubDir)
+// recordApproved records what revision k of chain approved: its
+// proposal's outcome, and its entry in the Hub's inbox. A run that died
+// after the revision and before these leaves them for whoever comes next:
+// the approval replayed, or a void that finds the proposal approved.
+func (e Env) recordApproved(ctx context.Context, chain store.GrantChain, k int) error {
+	rec := chain.RevisionOf(k)
+	a := rec.Proposal
+	if o, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{State: store.AmendApproved, At: rec.Approval.ApprovedAt, Revision: k}); err != nil {
+		return err
+	} else if o.State != store.AmendApproved || o.Revision != k {
+		return fmt.Errorf("%s is recorded %s, yet r%d approved it", a.AmID, o.State, k)
+	}
+	by := core.UserHandle
+	if rec.Approval.ApprovedBy != nil {
+		by = *rec.Approval.ApprovedBy
+	}
+	_, err := e.noteAmendment(ctx, a, store.AmendApproved, k, by, "")
+	return err
+}
+
+// voidSiblings voids every pending proposal of a's Epic, through any Hub,
+// but a, made on a revision below k, the head a's approval made: its base
+// is gone (stale_base). It returns those this run voided.
+func (e Env) voidSiblings(ctx context.Context, chain store.GrantChain, a store.Amendment, k int) ([]string, error) {
+	all, err := e.Store.Amendments(a.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	voided := []string{}
-	for _, x := range index {
-		if x.SessionID != a.SessionID || x.AmID == a.AmID {
+	for _, s := range all {
+		if s.HubDir == a.HubDir && s.AmID == a.AmID || s.BaseRevision >= k {
 			continue
 		}
-		s, ok, err := e.Store.Amendment(x.SessionID, x.AmID)
-		if err != nil || !ok || s.BaseRevision >= k {
-			if err != nil {
-				return voided, err
-			}
-			continue
-		}
-		changed, err := e.voidAmendment(ctx, s, "stale_base")
+		changed, err := e.voidAmendment(ctx, chain, s, "stale_base")
 		if err != nil {
 			return voided, err
 		}
@@ -850,14 +981,18 @@ func (e Env) voidSiblings(ctx context.Context, a store.Amendment, k int) ([]stri
 
 // voidAmendment records a void for reason, unless an outcome is recorded
 // already, and keeps the void in the Hub's inbox; changed says this run
-// voided it.
-func (e Env) voidAmendment(ctx context.Context, a store.Amendment, reason string) (bool, error) {
-	o, kept, err := e.Store.AmendOutcome(a.SessionID, a.AmID)
+// voided it. A proposal chain holds a revision of is approved, never void:
+// its approval is recorded instead, finishing the run that made it.
+func (e Env) voidAmendment(ctx context.Context, chain store.GrantChain, a store.Amendment, reason string) (bool, error) {
+	if k := chain.Approved(a.HubDir, a.AmID); k > 0 {
+		return false, e.recordApproved(ctx, chain, k)
+	}
+	o, kept, err := e.Store.AmendOutcome(a.SessionID, a.HubDir, a.AmID)
 	if err != nil {
 		return false, err
 	}
 	if !kept {
-		if o, err = e.Store.PutAmendOutcome(a.SessionID, a.AmID, store.AmendOutcome{State: store.AmendVoid, At: e.Now(), Reason: reason}); err != nil {
+		if o, err = e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{State: store.AmendVoid, At: e.Now(), Reason: reason}); err != nil {
 			return false, err
 		}
 	}
@@ -868,43 +1003,40 @@ func (e Env) voidAmendment(ctx context.Context, a store.Amendment, reason string
 	return !kept, err
 }
 
+// brokenLinks says which links of chain do not hold, and why.
+func brokenLinks(chain store.GrantChain) string {
+	var out []string
+	for _, l := range chain.Links {
+		if !l.OK {
+			out = append(out, fmt.Sprintf("r%d: %s", l.Revision, l.Note))
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 // adapterHandle is who an entry the adapter keeps on its own is by.
 const adapterHandle core.Handle = "rex-amq-adapter"
 
-// VoidPending voids every pending proposal of the Epic session, for reason
-// (epic_closed when it closes). The caller holds LockEpicLifecycle.
+// VoidPending voids every pending proposal of the Epic session, through
+// any Hub, for reason (epic_closed when it closes), and returns those this
+// run voided. The caller holds LockEpicLifecycle.
 func (e Env) VoidPending(ctx context.Context, session, reason string) ([]string, error) {
-	hubs, err := e.epicHubDirs(session)
+	all, err := e.Store.Amendments(session)
+	if err != nil {
+		return nil, err
+	}
+	chain, _, err := e.Store.GrantChain(session)
 	if err != nil {
 		return nil, err
 	}
 	voided := []string{}
-	for _, dir := range hubs {
-		index, err := e.Store.AmendIndex(dir)
+	for _, a := range all {
+		changed, err := e.voidAmendment(ctx, chain, a, reason)
 		if err != nil {
 			return voided, err
 		}
-		for _, x := range index {
-			if x.SessionID != session {
-				continue
-			}
-			a, ok, err := e.Store.Amendment(x.SessionID, x.AmID)
-			if err != nil {
-				return voided, err
-			}
-			if !ok {
-				continue
-			}
-			if v, err := e.amendView(a); err != nil {
-				return voided, err
-			} else if v.State != store.AmendProposed {
-				continue
-			}
-			if changed, err := e.voidAmendment(ctx, a, reason); err != nil {
-				return voided, err
-			} else if changed {
-				voided = append(voided, a.AmID)
-			}
+		if changed {
+			voided = append(voided, a.AmID)
 		}
 	}
 	return voided, nil
@@ -962,7 +1094,7 @@ func (e Env) DropAmendment(ctx context.Context, getenv func(string) string, hub,
 	if dryRun {
 		return res, nil
 	}
-	if _, err := e.Store.PutAmendOutcome(a.SessionID, a.AmID, store.AmendOutcome{State: store.AmendDropped, At: e.Now()}); err != nil {
+	if _, err := e.Store.PutAmendOutcome(a.SessionID, a.HubDir, a.AmID, store.AmendOutcome{State: store.AmendDropped, At: e.Now()}); err != nil {
 		return res, err
 	}
 	_, err = e.noteAmendment(ctx, a, store.AmendDropped, 0, op.By(), "")

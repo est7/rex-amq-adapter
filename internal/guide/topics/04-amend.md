@@ -16,9 +16,9 @@ rex-amq-adapter epic amend approve am-7 --expected-sha256 <proposal_sha256> --as
 rex-amq-adapter epic amend drop am-7
 ```
 
-Any Operator proposes (`epic amend`): a complete new contract that names the
-old one in `supersedes:` (`--goal`; any change to SCOPE, BOUNDARIES, or DONE
-WHEN needs one), the user's words (`--asked`), releases of reserved actions
+Any Operator proposes (`epic amend`): a complete new contract, with GOAL and
+DONE WHEN, whose front matter names the old one in `supersedes:` (`--goal`;
+any change to SCOPE, BOUNDARIES, or DONE WHEN needs one; refused otherwise), the user's words (`--asked`), releases of reserved actions
 (`--release "<the exact Reserved: line or Blocked on me entry>=<the exact
 target>"`: a merge's repo, PR, base, and head sha; a push's commit; a command
 line), or several. The proposal is immutable: `am-N` (numbered per Hub) and
@@ -50,7 +50,7 @@ contract before it, checked against its digest: a contract file edited since
 is refused (`contract_drift`). Each revision runs its own snapshot.
 
 Two proposals on one base: the first approved commits, and the other becomes
-void (`stale_base`). A closed Epic is `epic_closed`. Approving an approved
+void (`stale_base`). An Epic closed, or whose close began, is `epic_closed`. Approving an approved
 proposal again returns its receipt (`replayed: true`) and tells the lead
 again. With no live lead the revision stands, and the lead reads it on
 revive. `epic amend drop` removes a pending proposal; it needs no approver.

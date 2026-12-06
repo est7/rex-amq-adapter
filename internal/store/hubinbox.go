@@ -105,8 +105,13 @@ type HubInboxEntry struct {
 
 // hubInboxDir is where the inbox of the Hub directory dir is kept.
 func (p Paths) hubInboxDir(dir string) string {
+	return filepath.Join(p.Extensions(), "hub-inbox", hubDirHash(dir))
+}
+
+// hubDirHash names the Hub directory dir in a path.
+func hubDirHash(dir string) string {
 	sum := sha256.Sum256([]byte(dir))
-	return filepath.Join(p.Extensions(), "hub-inbox", hex.EncodeToString(sum[:12]))
+	return hex.EncodeToString(sum[:12])
 }
 
 // HubInboxPath is the inbox file of the Hub directory dir (canonical).
