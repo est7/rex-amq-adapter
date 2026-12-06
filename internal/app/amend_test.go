@@ -386,7 +386,9 @@ func TestApproverHumanGateRefusesAnUnrecordedHarnessAncestor(t *testing.T) {
 		}
 	}
 	// The bridge: launchd → node → this command; agy acp is node's child.
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 7001, Name: "rex-amq-adapter"}, {PID: 7010, Name: "node"}}, nil }
+	e.Ancestors = func() ([]proc, error) {
+		return []proc{{PID: 7001, Name: "rex-amq-adapter"}, {PID: 7010, Name: "node"}}, nil
+	}
 	ap, err := e.ResolveApprover(userEnv)
 	if err != nil || ap.Via != store.ApprovedHumanGate || ap.Agent != nil {
 		t.Fatalf("the bridge: %+v %v", ap, err)
@@ -557,6 +559,43 @@ func TestGrantChainReportsAMalformedRevision(t *testing.T) {
 	g := grantOf(t, e, "session:e")
 	if g.ChainOK || g.Chain[1].OK || !strings.Contains(g.Chain[1].Note, "digest") {
 		t.Errorf("a malformed r2: %+v", g.Chain)
+	}
+	// And with its readable form gone, the reader falls back to rendering
+	// the record, which a malformed one survives.
+	if err := os.Remove(e.Paths.RevisionMarkdownPath("session:e", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if g := grantOf(t, e, "session:e"); g.ChainOK || g.Chain[1].OK || !strings.Contains(g.Markdown, "contract_sha256: (none)") {
+		t.Errorf("a malformed r2 with no r2.md: %+v", g)
+	}
+}
+
+// The contract of a goal file is its first fenced text block, as the goal
+// runner reads it: a later block (an example quoting the old contract)
+// neither hides a change from the diff nor completes a contract.
+func TestAmendReadsTheFirstContractBlock(t *testing.T) {
+	e, _, _ := amendWorld(t)
+	v2 := "---\ntitle: v2\nsupersedes: [goal.md]\n---\n\n```text\nGOAL: ship the cache\n\nSCOPE: land\n\nBOUNDARIES:\n- Reserved: merging to main\n\nDONE WHEN:\n- `go test ./internal/app`\n```\n\nThe old contract, for reference:\n\n" + amendContract[strings.Index(amendContract, "```text"):]
+	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1"})
+	show, err := e.ShowAmendment(userEnv, "", p.AmID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range show.Sections {
+		switch d.Section {
+		case "SCOPE":
+			if !d.Changed || d.New != "land" {
+				t.Errorf("SCOPE in the diff: %+v", d)
+			}
+		case "DONE WHEN":
+			if !d.Changed || d.New != "- `go test ./internal/app`" {
+				t.Errorf("DONE WHEN in the diff: %+v", d)
+			}
+		}
+	}
+	incomplete := "---\nsupersedes: [goal.md]\n---\n\n```text\nGOAL: ship the cache\n\nSCOPE: land\n```\n\nAn example:\n\n```text\nDONE WHEN:\n- `true`\n```\n"
+	if _, err := e.ProposeAmendment(context.Background(), userEnv, AmendRequest{Session: "session:e", Goal: []byte(incomplete), Asked: "x", OpID: "op-2"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("a contract whose DONE WHEN is only in an example: %v", err)
 	}
 }
 
@@ -731,7 +770,9 @@ func TestAmendApproveRacesClose(t *testing.T) {
 		}
 		// Forced: the lead's notice of an approval that came first is mail
 		// it has not read, which an unforced close waits on.
-		closeIt := func() { _, cerr = closeEpic(e, loc, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true}) }
+		closeIt := func() {
+			_, cerr = closeEpic(e, loc, CloseRequest{Session: "session:epic", Asked: "关掉", Force: true})
+		}
 		switch i % 3 {
 		case 0: // the approval first
 			approveIt()

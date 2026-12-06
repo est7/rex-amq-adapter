@@ -527,10 +527,24 @@ var diffSections = []string{"GOAL", "SCOPE", "MODE", "BOUNDARIES", "DONE WHEN"}
 
 var sectionRe = regexp.MustCompile(`^(GOAL|CONTEXT|SCOPE|MODE|BOUNDARIES|DONE WHEN):[ \t]?(.*)$`)
 
-// contractSections are the sections of a goal contract by name: each
-// header's line and those after it, up to the next header or the end of
-// the fenced block it is in.
-func contractSections(text string) map[string]string {
+// contractText is the part of a goal file that is its contract, as
+// make-goal's runner reads it (done_when.py contract_text): the first
+// fenced text block when the file holds one, else the whole file. A later
+// block (an example, a quoted old contract) is never the contract.
+func contractText(raw string) string {
+	if _, rest, ok := strings.Cut(raw, "```text\n"); ok {
+		if block, _, ok := strings.Cut(rest, "```"); ok {
+			return strings.Trim(block, "\n")
+		}
+	}
+	return strings.Trim(raw, "\n")
+}
+
+// contractSections are the sections of a goal file's contract
+// (contractText) by name: each header's line and those after it, up to
+// the next header.
+func contractSections(raw string) map[string]string {
+	text := contractText(raw)
 	out := map[string]string{}
 	cur := ""
 	var lines []string
