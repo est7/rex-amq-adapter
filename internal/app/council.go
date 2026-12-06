@@ -258,12 +258,16 @@ func seatsOf(recs []agent, s Session, caller agent, role string, kind core.Kind,
 }
 
 // councilBody is the request every seat reads: the caller's, plus what makes
-// it a council round, the seats and the score each owes, and the caller
-// when it holds its own harness's seat (self, "" when it does not).
+// it a council round, the seats (and, for a review, the score each owes), and
+// the caller when it holds its own harness's seat (self, "" when it does not).
+// An architect seat answers a design question, so it owes no score or verdict.
 func councilBody(body, role string, kinds []core.Kind, self core.Handle, selfKind core.Kind) string {
 	seated := ""
 	if self != "" {
 		seated = fmt.Sprintf(" %s, which sent it, holds the %s seat itself.", self, selfKind)
+	}
+	if role == architectRole {
+		return body + fmt.Sprintf("\n\nCouncil: this question went to one %s seat per harness (%s), each answering on its own.%s", role, strings.Join(kindNames(kinds), ", "), seated)
 	}
 	return body + fmt.Sprintf("\n\nCouncil review: this request went to one %s seat per harness (%s), each reading the same change on its own.%s Put `SCORE: <n>/10` in your reply, beside your verdict.", role, strings.Join(kindNames(kinds), ", "), seated)
 }

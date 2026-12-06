@@ -1109,8 +1109,10 @@ be traceable, and `reserve` takes a token per launch under one lifecycle
 lock, refusing when the guards fail or the launches together would pass the
 cap. Only then are the live and departed seats mailed and the panes opened;
 a Rex failure midway returns the seats already launched with the error and
-releases the unused tokens. The request every seat reads ends with a line
-asking for `SCORE: <n>/10`, and the command awaits each launched seat's
+releases the unused tokens. The request every seat reads ends with a
+council line: a review seat's asks for `SCORE: <n>/10`; an architect seat's
+says only that the question went to one seat per harness, each answering on
+its own, and asks for no score or verdict. The command awaits each launched seat's
 adoption in parallel (`AwaitCouncil`) and mails it to each started one. Its
 envelope's `data` adds `seats` (harness, action, handle, block, mailed,
 startup); a refusal exits 3 (`cap_reached` 5), and a launched seat that was
