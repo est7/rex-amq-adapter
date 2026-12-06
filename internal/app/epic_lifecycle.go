@@ -666,6 +666,17 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 			return res, err
 		}
 	}
+	// The fence before the first destructive step: from here on the
+	// Epic's grant no longer changes (refuseClosed), even if this run dies
+	// before the closed tombstone. A kill that fails keeps it too, failing
+	// closed: the close is run again to finish.
+	closing := store.Closing{At: e.Now()}
+	if op != nil {
+		closing.OpID = op.OpID
+	}
+	if err := e.Store.MarkClosing(epic.SessionID, closing); err != nil {
+		return res, fmt.Errorf("fence the Epic's grant before closing it: %w", err)
+	}
 	// Killed first: parking first would retire the wakers of agents that
 	// stay alive if the kill fails. The lock keeps the session's watcher
 	// and the dying agents' SessionEnd hooks from parking them meanwhile.

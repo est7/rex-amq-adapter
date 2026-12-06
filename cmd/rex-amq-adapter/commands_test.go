@@ -399,6 +399,7 @@ func TestRetireUsage(t *testing.T) {
 // root adds, lists, and removes; trust check reads every harness's verdict.
 func TestTrustGrantAndRootCommands(t *testing.T) {
 	home := isolate(t)
+	asTheUser(t)
 	repo := filepath.Join(home, "projects", "app")
 	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
@@ -666,6 +667,7 @@ func TestMailSendRefusesBareMultiRecipient(t *testing.T) {
 // resolve fail as they would, and nothing is written.
 func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
+	asTheUser(t)
 	root := t.TempDir()
 	book := filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "trust.json")
 	check(t, []want{

@@ -33,6 +33,8 @@ const (
 	KindEventID    Kind = "event_id"      // a producer's event id
 	KindThreadID   Kind = "thread_id"     // an amq thread id
 	KindOpID       Kind = "op_id"         // an idempotency key, printable
+	KindAmendID    Kind = "amend_id"      // am-<n>, an amendment of a Hub
+	KindSHA256     Kind = "sha256"        // 64 lowercase hex digits
 	KindSingleLine Kind = "single_line"   // a subject, title, summary, name
 	KindBody       Kind = "body"          // multi-line text, or @FILE, or -
 	KindDir        Kind = "dir"           // an existing directory
@@ -70,6 +72,8 @@ var (
 	cursorRe   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,512}$`)
 	artifactRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	commandRe  = regexp.MustCompile(`^[a-z][a-z-]{0,31}$`)
+	amendIDRe  = regexp.MustCompile(`^am-[1-9][0-9]{0,8}$`)
+	sha256Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // invalid is a value that failed its kind.
@@ -164,6 +168,14 @@ func (s Value) check(v string) (string, error) {
 	case KindThreadID:
 		if !threadRe.MatchString(v) {
 			return "", bad("%s is not a thread id, such as p2p/alice__bob", q(v))
+		}
+	case KindAmendID:
+		if !amendIDRe.MatchString(v) {
+			return "", bad("%s is not an amendment id: want am-<n>, such as am-7", q(v))
+		}
+	case KindSHA256:
+		if !sha256Re.MatchString(v) {
+			return "", bad("%s is not a SHA-256: want 64 lowercase hex digits", q(v))
 		}
 	case KindOpID:
 		if len(v) > 256 || strings.TrimSpace(v) == "" {

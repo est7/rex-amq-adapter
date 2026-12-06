@@ -68,6 +68,18 @@ func isolate(t *testing.T) string {
 	return home
 }
 
+// asTheUser admits the test's commands past the human guard (GuardHuman)
+// for the test's length, as a shell the user runs: `go test` itself may run
+// under an agent harness, whose process the guard refuses, and the test is
+// about what the command does, not who runs it (TestHumanGate is).
+func asTheUser(t *testing.T) {
+	t.Helper()
+	r := registry()
+	gate := r.HumanGate
+	r.HumanGate = func(func(string) string) error { return nil }
+	t.Cleanup(func() { r.HumanGate = gate })
+}
+
 // stubTools points rex and amq at a script that fails every call, so a
 // test proves a command never reached either.
 func stubTools(t *testing.T) {

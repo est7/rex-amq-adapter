@@ -647,7 +647,7 @@ func (e Env) leadGrant(rec agent) (store.Grant, bool) {
 func (e Env) grantReceipt(session string, g store.Grant) core.GrantReceipt {
 	ok := g.Contract == ""
 	if !ok {
-		ok, _ = contractCheck(g)
+		ok, _, _ = contractCheck(g.Contract, g.ContractSHA256)
 	}
 	return core.GrantReceipt{
 		SessionID: session, RelayedBy: g.RelayedBy, RelayedRole: g.RelayedRole, RelayedAt: g.RelayedAt,

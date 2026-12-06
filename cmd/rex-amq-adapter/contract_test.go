@@ -136,6 +136,10 @@ func sample(t *testing.T, v cli.Value) string {
 		return "p2p/a__b"
 	case cli.KindOpID, cli.KindSingleLine, cli.KindBody:
 		return "x"
+	case cli.KindAmendID:
+		return "am-1"
+	case cli.KindSHA256:
+		return strings.Repeat("0a", 32)
 	case cli.KindDir, cli.KindOutDir, cli.KindPath:
 		return t.TempDir()
 	case cli.KindFile, cli.KindFileOrDash:
@@ -396,7 +400,7 @@ func TestOperatorGuard(t *testing.T) {
 		names = append(names, c.Name())
 	}
 	slices.Sort(names)
-	if want := []string{"consult close", "consult list", "consult open", "epic artifacts", "epic close", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
+	if want := []string{"consult close", "consult list", "consult open", "epic amend", "epic amend drop", "epic amend list", "epic amend show", "epic artifacts", "epic close", "epic grant", "epic list", "epic materialize", "epic open", "epic revive", "epic show", "hub inbox", "hub reply", "hub send"}; !slices.Equal(names, want) {
 		t.Fatalf("Operator commands %v, want %v", names, want)
 	}
 	run := func(cmd *cli.Command, dry bool) (int, envelope) {
@@ -512,6 +516,108 @@ func TestOperatorGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("under a live agent", "operator_only", nil)
+}
+
+// The approver guard (epic amend approve) refuses, before it asks Rex or
+// amq anything and dry run or not, every unattended run, a harness session
+// outside Rex, an Epic's agents, a top-level agent of no role, and a
+// process under a live agent; an attended personal agent's pane passes it,
+// and --via changes none of that.
+func TestApproverGuard(t *testing.T) {
+	isolate(t)
+	marker := filepath.Join(t.TempDir(), "touched")
+	stub := filepath.Join(t.TempDir(), "stub")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REX_AMQ_REX", stub)
+	t.Setenv("REX_AMQ_AMQ", stub)
+	var names []string
+	for _, cmd := range registry().Commands {
+		if cmd.Guard == cli.GuardApprover {
+			names = append(names, cmd.Name())
+		}
+	}
+	if !slices.Equal(names, []string{"epic amend approve"}) {
+		t.Fatalf("approver commands %v", names)
+	}
+	sha := strings.Repeat("0a", 32)
+	runs := [][]string{
+		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes"},
+		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--asked", "yes", "--dry-run"},
+		{"epic", "amend", "approve", "am-1", "--expected-sha256", sha, "--via", "her-weixin"},
+	}
+	refused := func(label, wantReason string) {
+		t.Helper()
+		for _, args := range runs {
+			code, env := machine(t, args...)
+			var reason any
+			if env.Error != nil {
+				reason = env.Error.Details["reason"]
+			}
+			if code != 6 || env.code() != "guard_denied" || reason != wantReason {
+				t.Errorf("%s: %v: exit %d %q reason %v, want 6 guard_denied %s", label, args, code, env.code(), reason, wantReason)
+			}
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%s: a refused approval asked Rex or amq", label)
+		}
+	}
+	for _, kv := range [][2]string{{"ME_UNATTENDED", "1"}, {"AGY_UNATTENDED", "1"}, {"OWL_DISPATCH_RUN", "run.1"}, {"OWL_DISPATCH_RUN_ID", "r-1"}} {
+		t.Setenv(kv[0], kv[1])
+		refused(kv[0], "unattended")
+		t.Setenv(kv[0], "")
+	}
+	for _, v := range []string{"CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"} {
+		t.Setenv(v, "a-desktop-session")
+		refused(v+" outside Rex", "human_only")
+		t.Setenv(v, "")
+	}
+	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	s := store.Store{P: store.Paths{Home: home}}
+	epic := "session:epic"
+	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "claude-02"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEpicLifecycle(store.EpicLifecycle{SessionID: epic, Server: "unix:///t.sock", State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []testAgent{
+		{Handle: "claude-02", Kind: core.Claude, Role: "implementer", BlockID: "block:lead"},
+		{Handle: "codex-04", Kind: core.Codex, Role: "reviewer", BlockID: "block:member"},
+		{Handle: "codex-05", Kind: core.Codex, BlockID: "block:solo", SessionID: "session:solo"},
+		{Handle: "claude-06", Kind: core.Claude, Role: core.PersonalRole, BlockID: "block:personal", SessionID: "session:hub"},
+	} {
+		a.Server, a.WindowID, a.AgentPID = "unix:///t.sock", "window:1", 999999
+		if a.SessionID == "" {
+			a.SessionID = epic
+		}
+		if err := putAgent(s, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("REX_BLOCK", "block:lead")
+	refused("the Epic's lead", "operator_only")
+	t.Setenv("REX_BLOCK", "block:member")
+	refused("an Epic member", "operator_only")
+	t.Setenv("REX_BLOCK", "block:solo")
+	refused("a top-level agent of no role", "human_only")
+	t.Setenv("REX_BLOCK", "block:personal")
+	t.Setenv("ME_UNATTENDED", "1")
+	refused("a personal agent run unattended", "unattended")
+	t.Setenv("ME_UNATTENDED", "")
+	for _, args := range runs[:2] {
+		if code, env := machine(t, args...); code == 6 || env.code() == "guard_denied" {
+			t.Errorf("an attended personal agent's pane: %v refused by the guard: %+v", args, env.Error)
+		}
+	}
+	os.Remove(marker)
+	t.Setenv("REX_BLOCK", "")
+	if err := putAgent(s, testAgent{Handle: "codex-08", Kind: core.Codex, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:above",
+		SessionID: epic, WindowID: "window:1", AgentPID: os.Getppid()}); err != nil {
+		t.Fatal(err)
+	}
+	refused("under a live agent", "human_only")
 }
 
 // inject is amq wake's injector: exactly three positional arguments after

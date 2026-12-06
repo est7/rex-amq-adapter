@@ -44,6 +44,7 @@ const (
 	InboxHandBack  = "handback"  // a lead handed back (its seq and digest)
 	InboxOperator  = "operator"  // the Operator's message to an Epic's lead
 	InboxAttention = "attention" // a wait on the user, or the lead's departure
+	InboxAmendment = "amendment" // an amendment proposed, approved, dropped, or void
 )
 
 // DeliveryState is what became of an inbox entry kept before its amq
@@ -83,9 +84,14 @@ type HubInboxEntry struct {
 	Digest string `json:"digest,omitempty"`
 	Body   string `json:"body,omitempty"`
 	// InReplyTo is the Seq of the entry this one answers, 0 for none.
-	InReplyTo int64       `json:"in_reply_to,omitempty"`
-	By        core.Handle `json:"by"`
-	DedupeKey string      `json:"dedupe_key"`
+	InReplyTo int64 `json:"in_reply_to,omitempty"`
+	// AmendID and AmendState are an amendment entry's am-N and the state it
+	// records (AmendStates); GrantRevision the revision an approval made.
+	AmendID       string      `json:"amend_id,omitempty"`
+	AmendState    string      `json:"amend_state,omitempty"`
+	GrantRevision int         `json:"grant_revision,omitempty"`
+	By            core.Handle `json:"by"`
+	DedupeKey     string      `json:"dedupe_key"`
 	// Delivery is the immutable durable correlation token of an entry kept
 	// before its amq delivery; "" for none. Separate from DeliveryState and
 	// never cleared on read.
@@ -99,8 +105,13 @@ type HubInboxEntry struct {
 
 // hubInboxDir is where the inbox of the Hub directory dir is kept.
 func (p Paths) hubInboxDir(dir string) string {
+	return filepath.Join(p.Extensions(), "hub-inbox", hubDirHash(dir))
+}
+
+// hubDirHash names the Hub directory dir in a path.
+func hubDirHash(dir string) string {
 	sum := sha256.Sum256([]byte(dir))
-	return filepath.Join(p.Extensions(), "hub-inbox", hex.EncodeToString(sum[:12]))
+	return hex.EncodeToString(sum[:12])
 }
 
 // HubInboxPath is the inbox file of the Hub directory dir (canonical).

@@ -39,6 +39,9 @@ type Registry struct {
 	// or, with self, also no Epic's own lead (GuardOperatorOrSelf); it returns a *fault.Error with code
 	// guard_denied.
 	OperatorGate func(getenv func(string) string, self bool) error
+	// ApproverGate refuses a caller that may not approve an amendment
+	// (GuardApprover); it returns a *fault.Error with code guard_denied.
+	ApproverGate func(getenv func(string) string) error
 	// Classify maps a command's error to its code; nil keeps fault errors
 	// and makes every other error internal.
 	Classify func(error) *fault.Error
@@ -250,6 +253,13 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 			return p.Fail(fault.New(fault.Internal, "%s is human-only and no guard is configured", cmd.Name()))
 		}
 		if err := r.HumanGate(ctx.Getenv); err != nil {
+			return p.Fail(r.classify(err))
+		}
+	case GuardApprover:
+		if r.ApproverGate == nil {
+			return p.Fail(fault.New(fault.Internal, "%s is an approver's and no guard is configured", cmd.Name()))
+		}
+		if err := r.ApproverGate(ctx.Getenv); err != nil {
 			return p.Fail(r.classify(err))
 		}
 	case GuardOperator, GuardOperatorOrSelf:

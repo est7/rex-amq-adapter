@@ -502,13 +502,13 @@ func TestEpicGrantChecksTheContract(t *testing.T) {
 	if err := os.WriteFile(contract, []byte("GOAL: something wider\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if g, err := e.ReadGrant(Location{Block: "block:claude-10"}, ""); err != nil || g.ContractSHA256OK || !strings.Contains(g.ContractNote, "changed") {
+	if g, err := e.ReadGrant(Location{Block: "block:claude-10"}, ""); err != nil || g.ContractSHA256OK || g.ContractNote != ContractDrift || !strings.Contains(g.ContractDetail, "changed") {
 		t.Errorf("a changed contract: %+v %v", g, err)
 	}
 	if err := e.notarize("session:w", personalOperator("claude-01"), epicGrant{asked: "just words"}); err != nil {
 		t.Fatal(err)
 	}
-	if g, err := e.ReadGrantAsOperator(outsideRex, "session:w"); err != nil || g.ContractSHA256OK {
+	if g, err := e.ReadGrantAsOperator(outsideRex, "session:w"); err != nil || g.ContractSHA256OK || g.ContractNote != ContractWordsOnly {
 		t.Errorf("a grant with no contract: %+v %v", g, err)
 	}
 }
