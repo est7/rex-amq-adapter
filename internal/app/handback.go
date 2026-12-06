@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/store"
@@ -76,6 +77,10 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	}
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
+		return h, false, err
+	}
+	if err := e.refuseHandBackAfterFence(rec.SessionID); err != nil {
+		unlock()
 		return h, false, err
 	}
 	if err := e.checkGrantDeclaration(rec.SessionID, r); err != nil {
@@ -351,4 +356,17 @@ func (e Env) handBackCaller(loc Location, body string) (agent, error) {
 		return agent{}, fmt.Errorf("%w: the hand-back is %d bytes, over the %d the view holds whole; shorten it", ErrUsage, len(body), handBackMax)
 	}
 	return rec, nil
+}
+
+// refuseHandBackAfterFence refuses a hand-back once a close of the Epic has
+// begun (closing.json): that close checked the hand-back it closes on
+// (refuseStaleHandBack) and, past its fence, finishes without checking
+// again, so nothing may replace it. Called under epic-lifecycle.lock, which
+// the fence is written under too.
+func (e Env) refuseHandBackAfterFence(session string) error {
+	c, fenced, err := e.Store.ClosingOf(session)
+	if err != nil || !fenced {
+		return err
+	}
+	return refusal(fault.Conflict, "epic_closed", "the Epic's close began at %s: its hand-back is the one that close checked, and no other replaces it (a retry of that close finishes it)", c.At.UTC().Format(time.RFC3339))
 }
