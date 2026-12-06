@@ -2543,7 +2543,8 @@ or undeclared once the head is above r1 (`stale_hand_back`, which `--force`
 does not pass), and a hand-back the lifecycle lists but that was never
 stored (`hand_back_unpublished`). The check runs again in `finishClose`
 under the lock before the fence, so a keyed close retried after an approval
-is held to it too. `formal/epic-lifecycle` (`EpicLifecycleGrant.cfg`) checks
+is held to it too; past the fence a new hand-back is refused (`epic_closed`),
+so the one the close checked is the one it closes on. `formal/epic-lifecycle` (`EpicLifecycleGrant.cfg`) checks
 that the head only moves forward, one commit per base, a committed proposal
 is never void, and nothing commits after a close began.
 
