@@ -66,13 +66,13 @@ type SessionView struct {
 	GoalPath      string           `json:"goal_path,omitempty"`
 	GrantPath     string           `json:"grant_path,omitempty"`
 	GrantRevision int              `json:"grant_revision,omitempty"`
-	Members      []ViewMember     `json:"members"`
-	Obligations  []ViewObligation `json:"obligations"`
-	Activity     []ViewMessage    `json:"activity"`
-	ControlPlane []ViewMessage    `json:"control_plane"`
-	CoverageGaps []CoverageGap    `json:"coverage_gaps"`
-	Limits       ViewLimits       `json:"limits"`
-	Sources      []string         `json:"sources"`
+	Members       []ViewMember     `json:"members"`
+	Obligations   []ViewObligation `json:"obligations"`
+	Activity      []ViewMessage    `json:"activity"`
+	ControlPlane  []ViewMessage    `json:"control_plane"`
+	CoverageGaps  []CoverageGap    `json:"coverage_gaps"`
+	Limits        ViewLimits       `json:"limits"`
+	Sources       []string         `json:"sources"`
 }
 
 // ViewCursor is how current a view is: when it was built, the newest message

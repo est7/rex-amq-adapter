@@ -323,6 +323,9 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	if err != nil {
 		return res, err
 	}
+	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+		return res, err
+	}
 	on, err := e.rexOf(epic.Server)
 	if err != nil {
 		return res, err
@@ -376,6 +379,36 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	}
 	settle.key = epic
 	return e.finishClose(ctx, on, epic, c, rec)
+}
+
+// refuseStaleHandBack refuses to close an Epic on a hand-back verified
+// against a grant revision below the head: an amendment approved since
+// changed what DONE WHEN means. An undeclared hand-back counts as r1, so
+// it stands while the head is r1. An Epic with no hand-back, or no grant,
+// has nothing to check. --force does not pass it: the lead re-verifies.
+func (e Env) refuseStaleHandBack(session string) error {
+	chain, ok, err := e.Store.GrantChain(session)
+	if err != nil || !ok {
+		return err
+	}
+	head := chain.Head().Revision
+	seq, rev := 0, 0
+	lc, hasLC, err := e.Store.EpicLifecycle(session)
+	if err != nil {
+		return err
+	}
+	if latest, ok := lc.LatestHandBack(); hasLC && ok {
+		seq, rev = latest.Seq, latest.DeclaredRevision()
+	} else if hb, ok, err := e.Store.HandBack(session); err != nil {
+		return err
+	} else if ok {
+		seq, rev = numbered(hb).Seq, hb.DeclaredRevision()
+	}
+	if seq == 0 || rev >= head {
+		return nil
+	}
+	return refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back %d was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again (epic handback --grant-revision %d --grant-sha256 <its grant_sha256>)", seq, rev, head, head, head).
+		With("head_revision", head).With("hand_back_revision", rev).With("hand_back_seq", seq)
 }
 
 func (c closer) personalHandle() core.Handle {

@@ -373,13 +373,14 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if err != nil {
 		return cli.Result{}, err
 	}
-	req := app.HandBackRequest{Body: body, Artifacts: blobs, OpID: in.Str("op-id")}
+	req := app.HandBackRequest{Body: body, Artifacts: blobs, OpID: in.Str("op-id"), GrantRevision: in.Int("grant-revision"), GrantSHA256: in.Str("grant-sha256")}
 	if in.DryRun() {
 		h, err := env.PreviewHandBackWith(loc, req)
 		if err != nil {
 			return cli.Result{}, err
 		}
-		return cli.Result{Data: map[string]any{"dry_run": true, "by": h.By, "bytes": len(h.Body), "digest": h.Digest, "artifacts": nonNil(h.Artifacts)}}, nil
+		return cli.Result{Data: map[string]any{"dry_run": true, "by": h.By, "bytes": len(h.Body), "digest": h.Digest, "artifacts": nonNil(h.Artifacts),
+			"grant_revision": h.DeclaredRevision(), "grant_sha256": h.GrantSHA256}}, nil
 	}
 	ctx, cancel := within(c, 10*time.Second)
 	defer cancel()
@@ -388,7 +389,7 @@ func epicHandback(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		return cli.Result{}, err
 	}
 	return cli.Result{Data: map[string]any{"by": h.By, "at": h.At, "bytes": len(h.Body), "seq": h.Seq, "digest": h.Digest, "changed": changed,
-		"artifacts": nonNil(h.Artifacts), "view": "hand_back"}}, nil
+		"grant_revision": h.DeclaredRevision(), "grant_sha256": h.GrantSHA256, "artifacts": nonNil(h.Artifacts), "view": "hand_back"}}, nil
 }
 
 // epicArtifacts lists the artifact manifests of an Epic's hand-backs, for

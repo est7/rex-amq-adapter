@@ -62,4 +62,17 @@ The grant is the head revision `rex-amq-adapter epic grant` returns:
 `approval`. Act on it only with `chain_ok: true` and, for a contract,
 `contract_sha256_ok: true` (`contract_note` is `words_only` when the words
 are the whole grant, `drift` when the contract moved). Re-read it on a
-`grant r<K>` notice, on resume, and before each reserved step.
+`grant r<K>` notice, on resume, and before each reserved step. `epic show`,
+`epic list`, and your start notice name the same head (`grant_revision`).
+
+Declare the revision you verified DONE WHEN against when you hand back:
+
+```bash
+rex-amq-adapter epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256> --op-id <id>
+```
+
+A declaration that matches no kept revision is refused (`grant_mismatch`).
+An undeclared hand-back counts as r1. `epic close` refuses a hand-back below
+the head (`stale_hand_back`), `--force` included: verify again under the
+head and hand back again with a new op id (the same report under a new
+revision is a new hand-back). Closing voids the pending amendments.

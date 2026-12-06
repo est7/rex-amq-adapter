@@ -60,7 +60,15 @@ type HandBackRef struct {
 	// --op-id), so each stays bound to this hand-back (Accepts).
 	OpHash   string   `json:"op_hash,omitempty"`
 	OpHashes []string `json:"op_hashes,omitempty"`
+	// GrantRevision and GrantSHA256 are the hand-back's declaration
+	// (HandBack.GrantRevision); 0 and "" for an undeclared one.
+	GrantRevision int    `json:"grant_revision,omitempty"`
+	GrantSHA256   string `json:"grant_sha256,omitempty"`
 }
+
+// DeclaredRevision is the grant revision the hand-back was made against:
+// the declared one, or 1 for an undeclared hand-back.
+func (r HandBackRef) DeclaredRevision() int { return max(r.GrantRevision, 1) }
 
 // Accepts reports whether the op id whose hash is opHash recorded, or was
 // accepted for, this hand-back.
@@ -132,7 +140,7 @@ func (l *EpicLifecycle) Advance(state string, at time.Time) bool {
 // keeps it: noting another digest under it panics, so the caller numbers a
 // different report after the latest (LatestHandBack).
 func (l *EpicLifecycle) NoteHandBack(h HandBack) {
-	ref := HandBackRef{Seq: h.Seq, Digest: h.Digest, By: h.By, At: h.At, OpHash: h.OpHash}
+	ref := HandBackRef{Seq: h.Seq, Digest: h.Digest, By: h.By, At: h.At, OpHash: h.OpHash, GrantRevision: h.GrantRevision, GrantSHA256: h.GrantSHA256}
 	if i := slices.IndexFunc(l.HandBacks, func(r HandBackRef) bool { return r.Seq == h.Seq }); i >= 0 {
 		prev := l.HandBacks[i]
 		if prev.Digest != h.Digest {
@@ -357,6 +365,18 @@ func (s Store) PutEpicOp(r EpicOpRecord) error {
 // "sha256:<hex>" of the body with CRLF line ends made LF and the surrounding
 // whitespace trimmed, so the same report saved twice by another editor is
 // the same report.
+// HandBackWithGrant folds the grant revision a hand-back declares into its
+// digest d, so the same report under another revision is another
+// hand-back: a new Seq under a new op id, and a conflict under the old
+// one. An undeclared hand-back (revision 0) keeps d.
+func HandBackWithGrant(d string, revision int, sha string) string {
+	if revision == 0 {
+		return d
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\ngrant r%d %s\n", d, revision, sha))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func HandBackDigest(body string) string {
 	norm := strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
 	sum := sha256.Sum256([]byte(norm))

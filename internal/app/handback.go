@@ -31,6 +31,11 @@ type HandBackRequest struct {
 	Body      string
 	Artifacts []store.ArtifactBlob
 	OpID      string
+	// GrantRevision and GrantSHA256 declare the grant revision the lead
+	// verified the report against (--grant-revision, --grant-sha256): both
+	// or neither, matching r<N> as kept (checkGrantDeclaration).
+	GrantRevision int
+	GrantSHA256   string
 }
 
 // RecordHandBack records body, with no artifacts, as the hand-back of the
@@ -66,8 +71,15 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 	if err := ValidOpID(r.OpID); err != nil {
 		return h, false, err
 	}
+	if err := checkDeclarationShape(r); err != nil {
+		return h, false, err
+	}
 	unlock, err := e.Store.LockEpicLifecycle(ctx)
 	if err != nil {
+		return h, false, err
+	}
+	if err := e.checkGrantDeclaration(rec.SessionID, r); err != nil {
+		unlock()
 		return h, false, err
 	}
 	h, changed, err = e.recordHandBack(ctx, rec, r)
@@ -89,7 +101,7 @@ func (e Env) RecordHandBackWith(ctx context.Context, loc Location, r HandBackReq
 // caller holds LockEpicLifecycle.
 func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (h store.HandBack, changed bool, err error) {
 	entries := store.Entries(r.Artifacts)
-	digest := store.HandBackWithArtifacts(store.HandBackDigest(r.Body), entries)
+	digest := store.HandBackWithGrant(store.HandBackWithArtifacts(store.HandBackDigest(r.Body), entries), r.GrantRevision, r.GrantSHA256)
 	opHash := ""
 	if r.OpID != "" {
 		opHash = store.ContractDigest([]byte(r.OpID))
@@ -101,7 +113,8 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 	lc, _, lcErr := e.Store.EpicLifecycle(rec.SessionID)
 	now := e.Now().UTC()
 	fresh := func(seq int) store.HandBack {
-		return store.HandBack{By: rec.Handle, At: now, Body: r.Body, Seq: seq, Digest: digest, Artifacts: entries, OpHash: opHash}
+		return store.HandBack{By: rec.Handle, At: now, Body: r.Body, Seq: seq, Digest: digest, Artifacts: entries, OpHash: opHash,
+			GrantRevision: r.GrantRevision, GrantSHA256: r.GrantSHA256}
 	}
 	if lcErr != nil {
 		// With the history unreadable, only a first report is stored, as
@@ -158,7 +171,8 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 			}
 			if latest, _ := lc.LatestHandBack(); latest.Seq != ref.Seq || !hasPrev || prev.Seq != ref.Seq {
 				// An earlier hand-back, since replaced: the op is done.
-				return store.HandBack{By: ref.By, At: ref.At, Body: r.Body, Seq: ref.Seq, Digest: ref.Digest, Artifacts: entries, OpHash: ref.OpHash}, false, nil
+				return store.HandBack{By: ref.By, At: ref.At, Body: r.Body, Seq: ref.Seq, Digest: ref.Digest, Artifacts: entries, OpHash: ref.OpHash,
+					GrantRevision: ref.GrantRevision, GrantSHA256: ref.GrantSHA256}, false, nil
 			}
 		}
 	}
@@ -196,7 +210,8 @@ func (e Env) recordHandBack(ctx context.Context, rec agent, r HandBackRequest) (
 	case latest.Digest == digest:
 		// The latest the lifecycle lists, which an earlier run failed to
 		// store: stored now, under its Seq and time.
-		h = store.HandBack{By: latest.By, At: latest.At, Body: r.Body, Seq: latest.Seq, Digest: digest, Artifacts: entries, OpHash: latest.OpHash}
+		h = store.HandBack{By: latest.By, At: latest.At, Body: r.Body, Seq: latest.Seq, Digest: digest, Artifacts: entries, OpHash: latest.OpHash,
+			GrantRevision: latest.GrantRevision, GrantSHA256: latest.GrantSHA256}
 	default:
 		h = fresh(latest.Seq + 1)
 	}
@@ -227,7 +242,47 @@ func (e Env) storeHandBack(session string, h store.HandBack, blobs []store.Artif
 
 // sameHandBack reports whether a and b are the same record.
 func sameHandBack(a, b store.HandBack) bool {
-	return a.By == b.By && a.At.Equal(b.At) && a.Body == b.Body && a.Seq == b.Seq && a.Digest == b.Digest && a.OpHash == b.OpHash
+	return a.By == b.By && a.At.Equal(b.At) && a.Body == b.Body && a.Seq == b.Seq && a.Digest == b.Digest && a.OpHash == b.OpHash &&
+		a.GrantRevision == b.GrantRevision && a.GrantSHA256 == b.GrantSHA256
+}
+
+// checkDeclarationShape refuses a declaration of half a grant revision.
+func checkDeclarationShape(r HandBackRequest) error {
+	switch {
+	case r.GrantRevision < 0:
+		return fmt.Errorf("%w: --grant-revision is 1 or more", ErrUsage)
+	case (r.GrantRevision == 0) != (r.GrantSHA256 == ""):
+		return fmt.Errorf("%w: --grant-revision and --grant-sha256 go together: the revision epic grant returned and its grant_sha256", ErrUsage)
+	}
+	return nil
+}
+
+// checkGrantDeclaration refuses r's declared grant revision unless it is
+// one session's grant chain keeps, with that digest, and holds. An
+// undeclared hand-back passes: it counts as revision 1, which close
+// checks against the head.
+func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
+	if r.GrantRevision == 0 {
+		return nil
+	}
+	chain, err := e.grantChain(session)
+	if err != nil {
+		return err
+	}
+	head := chain.Head().Revision
+	if r.GrantRevision > head {
+		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (rex-amq-adapter epic grant)", r.GrantRevision, head).
+			With("head_revision", head)
+	}
+	link := chain.Links[r.GrantRevision-1]
+	if link.SHA256 != r.GrantSHA256 {
+		return refusal(fault.Conflict, "grant_mismatch", "r%d's grant_sha256 is %s, not %s: read it again with rex-amq-adapter epic grant", r.GrantRevision, link.SHA256, r.GrantSHA256).
+			With("head_revision", head)
+	}
+	if !link.OK {
+		return refusal(fault.Conflict, "chain_broken", "r%d does not verify (%s): stop until the user settles it", r.GrantRevision, link.Note)
+	}
+	return nil
 }
 
 func errHandBackOpConflict(opID string) error {
@@ -261,9 +316,15 @@ func (e Env) PreviewHandBackWith(loc Location, r HandBackRequest) (store.HandBac
 	if err := ValidOpID(r.OpID); err != nil {
 		return store.HandBack{}, err
 	}
+	if err := checkDeclarationShape(r); err != nil {
+		return store.HandBack{}, err
+	}
+	if err := e.checkGrantDeclaration(rec.SessionID, r); err != nil {
+		return store.HandBack{}, err
+	}
 	entries := store.Entries(r.Artifacts)
-	return store.HandBack{By: rec.Handle, At: e.Now().UTC(), Body: r.Body, Artifacts: entries,
-		Digest: store.HandBackWithArtifacts(store.HandBackDigest(r.Body), entries)}, nil
+	return store.HandBack{By: rec.Handle, At: e.Now().UTC(), Body: r.Body, Artifacts: entries, GrantRevision: r.GrantRevision, GrantSHA256: r.GrantSHA256,
+		Digest: store.HandBackWithGrant(store.HandBackWithArtifacts(store.HandBackDigest(r.Body), entries), r.GrantRevision, r.GrantSHA256)}, nil
 }
 
 // handBackCaller is the live lead in loc that may record body as its
