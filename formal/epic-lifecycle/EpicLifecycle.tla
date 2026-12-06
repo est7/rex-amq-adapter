@@ -101,7 +101,7 @@ VARIABLES
     openCurOp,       \* OpenOps \cup {NONE}
     openCurSess,     \* Sessions \cup {NONE}
     \* In-flight CloseEpicFor state while holding epicLock = "close":
-    closePC,         \* "idle" | "op_recorded" | "killed" | "links_persisted" | "tombstone_written"
+    closePC,         \* "idle" | "op_recorded" | "fenced" | "settled" | "killed" | "links_persisted" | "tombstone_written"
     closeCurOp,      \* CloseOps \cup {NONE} (NONE = unkeyed close)
     closeCurSess,    \* Sessions \cup {NONE}
     closeSnapLinks,  \* SUBSET Links computed in finishClose
@@ -192,9 +192,8 @@ VARIABLES
     amState,           \* [Amends -> {"none","proposed","approved","void","dropped"}]: its outcome
     amBase,            \* [Amends -> 0..MaxRev]: the head it was proposed on
     closingFence,      \* BOOLEAN: sessions/<id>/closing.json, written before a close kills the session
-    \* Ghosts
-    epicKilled,        \* BOOLEAN: a close killed PrimarySession's Rex session
-    commitAfterKill    \* BOOLEAN: a revision was notarized after that kill
+    \* Ghost
+    commitAfterFence   \* BOOLEAN: a revision was notarized while closing.json stood
 
 coreVars == <<
     epicLock, openPC, openCurOp, openCurSess,
@@ -215,7 +214,7 @@ coreVars == <<
 
 slotVars == <<gsLease, gsMinted, gsPending, acqState, acqLease, acqSess, acqPC, acqAnswer, ourLeases, slotViol>>
 
-grantVars == <<grantHead, revOf, amState, amBase, closingFence, epicKilled, commitAfterKill>>
+grantVars == <<grantHead, revOf, amState, amBase, closingFence, commitAfterFence>>
 
 vars == <<coreVars, slotVars, grantVars>>
 
@@ -408,8 +407,7 @@ Init ==
     /\ amState = [a \in Amends |-> "none"]
     /\ amBase = [a \in Amends |-> 0]
     /\ closingFence = FALSE
-    /\ epicKilled = FALSE
-    /\ commitAfterKill = FALSE
+    /\ commitAfterFence = FALSE
 
 \* SettledOnClose: what close's VoidPending leaves of amendment a: one the
 \* chain approved is recorded approved (never void), any other pending one
@@ -909,6 +907,8 @@ StrangerClose(s) ==
 \* =========================================================================
 \* Runs on PrimarySession once PrimarySession has been created (including
 \* racing after Close when handBackCaller passed before Close took the lock).
+\* Each step that starts one (hbPC = "idle") is refused once closing.json
+\* stands (refuseHandBackAfterFence, handback.go, under the same lock).
 
 \* HandBackBackfill: if storedHB exists on disk (e.g., first hand-back whose
 \* PutEpicLifecycle failed) and is not yet listed under (seq, digest) in
@@ -917,6 +917,7 @@ StrangerClose(s) ==
 HandBackBackfill ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
+    /\ ~closingFence
     /\ storedHBSeq > 0
     /\ ~HasHB(storedHBSeq, storedHBDigest)
     /\ LET latest == LatestHBSeq
@@ -958,6 +959,7 @@ HandBackBackfill ==
 HandBackFirstStore(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
+    /\ ~closingFence
     /\ PrimarySession \in everAllocated
     /\ sessionIsEpic[PrimarySession]
     /\ LatestHBSeq = 0
@@ -1052,6 +1054,7 @@ HandBackCrashMidOp ==
 HandBackSameReportBindOp(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
+    /\ ~closingFence
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
     /\ LET latest == LatestHBSeq
@@ -1087,6 +1090,7 @@ HandBackSameReportBindOp(d, hop) ==
 HandBackListInLifecycle(d, hop) ==
     /\ epicLock = "free"
     /\ hbPC = "idle"
+    /\ ~closingFence
     /\ LatestHBSeq > 0
     /\ (storedHBSeq = 0 \/ HasHB(storedHBSeq, storedHBDigest))
     \* Op-id check (handback.go:147-158): if hop already accepted for any Seq,
@@ -1274,21 +1278,69 @@ CloseStartNoOp(s) ==
         slotVars, grantVars
        >>
 
+\* CloseFence: finishClose, under LockEpicLifecycle, writes closing.json
+\* (MarkClosing) once the hand-back it closes on passed refuseStaleHandBack.
+\* From here no amendment is proposed or approved and no hand-back is
+\* recorded, even if the run dies before the kill and leaves the session
+\* live. The hand-back eligibility itself (its pin against the head, and
+\* that the latest listed one was published) is checked in Go before this
+\* step and not modelled; HandBackFrozenAfterFence is what makes that
+\* pre-fence check enough. Maps to epic_lifecycle.go finishClose.
+CloseFence ==
+    /\ epicLock = "close"
+    /\ closePC = "op_recorded"
+    /\ closePC' = "fenced"
+    /\ IF closeCurSess = PrimarySession
+       THEN closingFence' = TRUE
+       ELSE UNCHANGED closingFence
+    /\ UNCHANGED <<grantHead, revOf, amState, amBase, commitAfterFence>>
+    /\ UNCHANGED <<rexSessions, closeReviveOverlap,
+        epicLock, openPC, openCurOp, openCurSess,
+        closeCurOp, closeCurSess, closeSnapLinks,
+        revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
+        everAllocated, sessionIsEpic, epicPolicy, epicPolicyOpenOp, activeLinks,
+        lcExists, lcState, lcOpenOp, lcOpenedAt, lcClosedLinks,
+        lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
+        openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
+        createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
+        hbPanicked, hbLostStored, revivedClosed, unlinkEffective,
+        slotVars
+       >>
+
+\* CloseSettle: VoidPending, still under the lock: every pending proposal
+\* of the Epic is void (epic_closed), one the chain approved recorded
+\* approved. Maps to amend.go VoidPending.
+CloseSettle ==
+    /\ epicLock = "close"
+    /\ closePC = "fenced"
+    /\ closePC' = "settled"
+    /\ IF closeCurSess = PrimarySession
+       THEN amState' = [a \in Amends |-> SettledOnClose(a)]
+       ELSE UNCHANGED amState
+    /\ UNCHANGED <<grantHead, revOf, amBase, closingFence, commitAfterFence>>
+    /\ UNCHANGED <<rexSessions, closeReviveOverlap,
+        epicLock, openPC, openCurOp, openCurSess,
+        closeCurOp, closeCurSess, closeSnapLinks,
+        revivePC, reviveCurSess, hbPC, hbCurDigest, hbCurOp, hbCurSeq,
+        everAllocated, sessionIsEpic, epicPolicy, epicPolicyOpenOp, activeLinks,
+        lcExists, lcState, lcOpenOp, lcOpenedAt, lcClosedLinks,
+        lcHBDigest, lcHBOps, storedHBSeq, storedHBDigest, storedHBOp,
+        openOpState, openOpSess, openOpPrior, closeOpState, closeOpSess, closeOpLinks,
+        createdByOp, maxLCRankSeen, everClosed, everSeqDigest, everHBOpSeq,
+        hbPanicked, hbLostStored, revivedClosed, unlinkEffective,
+        slotVars
+       >>
+
 \* CloseKillAndPark: finishClose kills session s in Rex (idempotent if already
 \* gone) and parks its agents under LockEpicLifecycle -> LockLifecycle.
 \* Maps to epic_lifecycle.go:432-438.
 CloseKillAndPark ==
     /\ epicLock = "close"
-    /\ closePC = "op_recorded"
+    /\ closePC = "settled"
     /\ closeReviveOverlap' = (closeReviveOverlap \/ revivePC # "idle")
     /\ rexSessions' = rexSessions \ {closeCurSess}
     /\ closePC' = "killed"
-    /\ IF closeCurSess = PrimarySession
-       THEN /\ closingFence' = TRUE
-            /\ epicKilled' = TRUE
-            /\ amState' = [a \in Amends |-> SettledOnClose(a)]
-       ELSE UNCHANGED <<closingFence, epicKilled, amState>>
-    /\ UNCHANGED <<grantHead, revOf, amBase, commitAfterKill>>
+    /\ UNCHANGED grantVars
     /\ UNCHANGED <<
         epicLock, openPC, openCurOp, openCurSess,
         closeCurOp, closeCurSess, closeSnapLinks,
@@ -1423,7 +1475,7 @@ CloseFinishOp ==
 \* LockEpicLifecycle while leaving durable writes on disk for retry.
 CloseCrashMidOp ==
     /\ epicLock = "close"
-    /\ closePC \in {"op_recorded", "killed", "links_persisted", "tombstone_written"}
+    /\ closePC \in {"op_recorded", "fenced", "settled", "killed", "links_persisted", "tombstone_written"}
     /\ epicLock' = "free"
     /\ closePC' = "idle"
     /\ closeCurOp' = NONE
@@ -1665,7 +1717,7 @@ GrantPropose(a) ==
     /\ lcState[PrimarySession] # "closed"
     /\ amState' = [amState EXCEPT ![a] = "proposed"]
     /\ amBase' = [amBase EXCEPT ![a] = grantHead]
-    /\ UNCHANGED <<grantHead, revOf, closingFence, epicKilled, commitAfterKill>>
+    /\ UNCHANGED <<grantHead, revOf, closingFence, commitAfterFence>>
     /\ UNCHANGED <<coreVars, slotVars>>
 
 \* GrantApprove(a, crash): ApproveAmendment. One the chain approved
@@ -1679,23 +1731,23 @@ GrantApprove(a, crash) ==
     /\ IF revOf[a] # 0
        THEN /\ ~crash
             /\ amState' = [SettledBelow(revOf[a]) EXCEPT ![a] = "approved"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterKill>>
+            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
        ELSE IF closingFence \/ lcState[PrimarySession] = "closed"
        THEN /\ ~crash
             /\ amState' = [amState EXCEPT ![a] = "void"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterKill>>
+            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
        ELSE IF amBase[a] # grantHead
        THEN /\ ~crash
             /\ amState' = [amState EXCEPT ![a] = "void"]
-            /\ UNCHANGED <<grantHead, revOf, commitAfterKill>>
+            /\ UNCHANGED <<grantHead, revOf, commitAfterFence>>
        ELSE /\ grantHead < MaxRev
             /\ grantHead' = grantHead + 1
             /\ revOf' = [revOf EXCEPT ![a] = grantHead + 1]
-            /\ commitAfterKill' = (commitAfterKill \/ epicKilled)
+            /\ commitAfterFence' = (commitAfterFence \/ closingFence)
             /\ IF crash
                THEN UNCHANGED amState
                ELSE amState' = [SettledBelow(grantHead + 1) EXCEPT ![a] = "approved"]
-    /\ UNCHANGED <<amBase, closingFence, epicKilled>>
+    /\ UNCHANGED <<amBase, closingFence>>
     /\ UNCHANGED <<coreVars, slotVars>>
 
 \* GrantDrop: DropAmendment; one the chain approved is approved, not dropped.
@@ -1703,7 +1755,7 @@ GrantDrop(a) ==
     /\ epicLock = "free"
     /\ amState[a] = "proposed"
     /\ amState' = [amState EXCEPT ![a] = IF revOf[a] # 0 THEN "approved" ELSE "dropped"]
-    /\ UNCHANGED <<grantHead, revOf, amBase, closingFence, epicKilled, commitAfterKill>>
+    /\ UNCHANGED <<grantHead, revOf, amBase, closingFence, commitAfterFence>>
     /\ UNCHANGED <<coreVars, slotVars>>
 
 \* Done: valid quiescent step when LockEpicLifecycle is free (no lock-held
@@ -1746,6 +1798,8 @@ Next ==
     \/ HandBackStoreListed
     \/ \E cid \in CloseOps, s \in Sessions : CloseStartWithOp(cid, s)
     \/ \E s \in Sessions : CloseStartNoOp(s)
+    \/ CloseFence
+    \/ CloseSettle
     \/ CloseKillAndPark
     \/ ClosePersistClosedLinks
     \/ \E l \in Links : CloseDeleteOneLink(l)
@@ -1880,12 +1934,18 @@ OneCommitPerBase ==
 CommittedNeverVoid ==
     \A a \in Amends : revOf[a] # 0 => amState[a] \in {"proposed", "approved"}
 
-NoCommitAfterCloseBegan == ~commitAfterKill
+NoCommitAfterCloseBegan == ~commitAfterFence
 
 ClosedLeavesNothingPending ==
     PrimarySession \in everClosed => \A a \in Amends : amState[a] # "proposed"
 
 \* The head never moves back (an action property: PROPERTY in the cfg).
 GrantHeadMonotonic == [][grantHead' >= grantHead]_grantHead
+
+\* Once a close fenced the grant, the hand-back it checked stays the one
+\* stored and listed: no hand-back step runs (RecordHandBackWith refuses
+\* epic_closed under the lock), crash and retry included.
+HandBackFrozenAfterFence ==
+    [][closingFence => UNCHANGED <<storedHBSeq, storedHBDigest, storedHBOp, lcHBDigest, lcHBOps>>]_vars
 
 =============================================================================

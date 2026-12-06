@@ -2185,8 +2185,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
 - **Hand-backs** (`handback`): under `epic-lifecycle.lock`, before a new
   hand-back is recorded and after, any stored hand-back not yet in the
   lifecycle is backfilled into it and kept as `handback:<session>#<seq>`
-  (its seq, digest, by, at, and the grant revision and sha256 it declared;
-  no body), not gated on whether the run changed
+  (its seq, digest, by, at, the report's body whole, and the grant revision
+  and sha256 it declared), not gated on whether the run changed
   it, so a retry after a failed write keeps it; a report the lifecycle lists
   but that was never stored is not kept. If the stored one cannot be kept,
   nothing replaces it.
@@ -2535,8 +2535,9 @@ close: the first approval on a base commits and voids the others
 (`closing.json`, written before the kill) is refused `epic_closed`; a close
 voids every pending proposal. Every reader of the grant (`epic grant`,
 `epic show`, `epic list`, the cockpit, the lead's start notice and
-receipt) names the head revision and whether its chain verifies
-(`chain_ok`).
+receipt) names the head revision; `epic grant` also reports whether the
+chain verifies (`chain_ok`), and a chain that does not makes the start
+receipt incomplete.
 
 `epic close` refuses a hand-back declared against a revision below the head,
 or undeclared once the head is above r1 (`stale_hand_back`, which `--force`
