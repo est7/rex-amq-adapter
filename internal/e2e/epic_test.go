@@ -45,15 +45,12 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		Lead    struct {
 			Role, Block, Status, Handle string
 		} `json:"lead"`
-		Narrator struct {
-			Block, Status, Handle string
-		} `json:"narrator"`
 	}
 	line, _, _ := strings.Cut(out, "\n")
 	if err := envelopeData(line, &res); err != nil {
 		t.Fatalf("output %q: %v", out, err)
 	}
-	if !res.Linked || res.Lead.Role != "implementer" || res.Lead.Status != "adopted" || res.Narrator != (struct{ Block, Status, Handle string }{}) ||
+	if !res.Linked || res.Lead.Role != "implementer" || res.Lead.Status != "adopted" ||
 		res.Lead.Handle != w.handleOf("lead") {
 		t.Fatalf("result %+v\n%s", res, w.dump())
 	}

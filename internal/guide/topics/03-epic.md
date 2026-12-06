@@ -22,8 +22,8 @@ rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id
 `--crew design` an `architect` (Design Epics below). It links the Epic to your
 Hub (`--hub <dir>`, else yours or the default Hub; with none, `no_hub`) and
 exits 0 once the lead is adopted. The JSON names `session_id`, `lead` (`role`,
-`block`, `status`, `handle`), and `goal_path`; its `narrator` key is always
-empty. A failure part way exits 7 with what started in `data`.
+`block`, `status`, `handle`), and `goal_path`. A failure part way exits 7
+with what started in `data`.
 
 A delivery Epic whose `--cwd` is in a git repository starts its lead in a
 git-slot worktree of its own, on a new branch `epic/<name>-<hex>` from HEAD;

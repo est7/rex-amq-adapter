@@ -1939,6 +1939,9 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 │       ├── sessions/<session_id>/goal.md     a goal contract piped in with epic open --goal - (0444, written once)
 │       ├── sessions/<session_id>/grant.json  the Epic's notarized grant: asked, relayed_by, relayed_at, contract, contract_sha256 (0444, written once)
 │       ├── sessions/<session_id>/grant.md    the same grant for agents to read, the user's words quoted verbatim (0444)
+│       ├── sessions/<session_id>/grants/r<K>.{json,md,goal.md}  revision K >= 2 of the grant: its record (the commit point), the same for agents, its contract snapshot (0444, written once)
+│       ├── sessions/<session_id>/amendments/<sha256(hub dir)>/am-N.{json,goal.md,outcome.json}  one proposal, its --goal snapshot, and what became of it (0444, written once)
+│       ├── sessions/<session_id>/closing.json  the close fence: written before a close kills the session; no amendment commits after it
 │       ├── epic-ops/<open|close|revive>-<sha256(op_id)>.json  one epic open, close, or revive --op-id request and how far it got
 │       └── epic-slots/<op-…|anon-…>.json  one Epic worktree: git-slot's slot, path, and lease, and how far its release got
 ├── bin/inject                the wrapper amq wake runs as --inject-via
@@ -2168,7 +2171,8 @@ the Hub's canonical directory (not its key, which names a Rex server a reader
 outside Rex does not know), so reading it needs no Rex. Each line is one
 entry (`store.HubInboxEntry`: `schema`, `seq` from 1, `at`, `epic`,
 `hub_key`, `kind`, `msg_id`, `thread`, `subject`, `hand_back_seq`, `digest`,
-`body`, `in_reply_to`, `by`, `dedupe_key`, `delivery`), appended
+`body`, `in_reply_to`, `amend_id`, `amend_state`, `grant_revision`,
+`grant_sha256`, `by`, `dedupe_key`, `delivery`), appended
 whole under `inbox.lock`, a leaf: its holder takes no other lock and does no
 Rex or amq I/O (`epic-lifecycle.lock` and the lifecycle lock come first
 wherever they are held with it; per-request `ops/<hash>.lock` serialises
@@ -2181,7 +2185,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
 - **Hand-backs** (`handback`): under `epic-lifecycle.lock`, before a new
   hand-back is recorded and after, any stored hand-back not yet in the
   lifecycle is backfilled into it and kept as `handback:<session>#<seq>`
-  (its seq, digest, by, at; no body), not gated on whether the run changed
+  (its seq, digest, by, at, the report's body whole, and the grant revision
+  and sha256 it declared), not gated on whether the run changed
   it, so a retry after a failed write keeps it; a report the lifecycle lists
   but that was never stored is not kept. If the stored one cannot be kept,
   nothing replaces it.
@@ -2208,13 +2213,18 @@ at a trailing line with no newline; the next writer cuts such a line off.
   dead-letter, quarantine) so retries send once, failing
   closed (`relay_delivery_pending`) when an attempt is unresolved, mailbox
   reads are uncertain, or the sidecar is unreadable or invalid.
+- **Amendments** (`amendment`): each proposal, approval, drop, and void of
+  an amendment of one of the Hub's Epics (below, Amending a grant), with its
+  `amend_id`, `amend_state` (`proposed`, `approved`, `dropped`, `void`), and
+  for an approval the `grant_revision` it made; `dedupe_key`
+  `amendment:<session>:<am-N>:<state>` keeps each change once.
 
 Each entry kept for a hand-back as it is recorded, a wait, or a lead's
 departure rings the Hub's personal agent the user spoke to last (`ringHub`, through `hub notify`'s path with the entry's dedupe key
 as its event id), after every lock is released; with none live nothing
 rings, and the inbox keeps the entry. Lines of the kinds `narrator` and
 `reply`, which older versions wrote, still read as they are (their
-`request_hash` ignored); `--kind` filters only the three kinds above.
+`request_hash` ignored); `--kind` takes only the four kinds above.
 
 `hub inbox [--hub DIR] [--since SEQ] [--wait DUR] [--epic S] [--kind K]
 [--limit N]` reads it for the Operator; `--epic` must be an Epic of the Hub
@@ -2375,9 +2385,8 @@ session is created; the lifecycle lock is taken only for the records, after
 Rex created the session. Then the session is linked to the
 caller's Hub, or its session with none (before adoption, so the Operator can write to the lead the
 moment it is adopted), and the lead's startup is awaited (`AwaitStartup`).
-The result (`session_id`, the lead's block and startup, `linked`, and a
-`narrator` key that is always the zero agent, kept for callers that decode
-it) is printed even when part of it failed;
+The result (`session_id`, the lead's block and startup, `linked`,
+`goal_path`, and `grant_path`) is printed even when part of it failed;
 nothing started is torn down, and the command exits 0 only when the lead is
 adopted and the Epic linked. The lead starts outside any summon chain, as
 the user's own agent would: it is depth 0 in its session.
@@ -2506,6 +2515,40 @@ shell, after stripping it from the test's own environment. In an Epic with no
 recorded policy, a summon or resume gets the marker only from an unattended
 caller or an agent that ran unattended before.
 
+### Amending a grant
+
+A running Epic's grant changes only through an amendment (`app/amend.go`,
+`store/revision.go`); mail steers within it and never widens it. An
+Operator proposes one (`epic amend <session> --goal F | --release
+"<item>=<target>" --asked W --op-id ID`): a replacement contract must have
+GOAL and DONE WHEN and name the contract it replaces in `supersedes:`, and
+its bytes are snapshotted at once. The proposal is `am-N`, numbered per Hub,
+stored under its Hub's directory hash, immutable, and named by its
+`proposal_sha256`. Approving it (`epic amend approve am-N --expected-sha256
+H --asked W`, `GuardApprover`: an attended personal agent on the user's
+words, or the hardened human gate) notarizes the next revision
+`grants/r<K>.json` (with its `.md` and its contract snapshot `.goal.md`),
+chained to the one before by digest, and mails the lead a pointer. All of it
+runs under `epic-lifecycle.lock`, so it is ordered with open, hand-back, and
+close: the first approval on a base commits and voids the others
+(`stale_base`), and a proposal or approval after a close began
+(`closing.json`, written before the kill) is refused `epic_closed`; a close
+voids every pending proposal. Every reader of the grant (`epic grant`,
+`epic show`, `epic list`, the cockpit, the lead's start notice and
+receipt) names the head revision; `epic grant` also reports whether the
+chain verifies (`chain_ok`), and a chain that does not makes the start
+receipt incomplete.
+
+`epic close` refuses a hand-back declared against a revision below the head,
+or undeclared once the head is above r1 (`stale_hand_back`, which `--force`
+does not pass), and a hand-back the lifecycle lists but that was never
+stored (`hand_back_unpublished`). The check runs again in `finishClose`
+under the lock before the fence, so a keyed close retried after an approval
+is held to it too; past the fence a new hand-back is refused (`epic_closed`),
+so the one the close checked is the one it closes on. `formal/epic-lifecycle` (`EpicLifecycleGrant.cfg`) checks
+that the head only moves forward, one commit per base, a committed proposal
+is never void, and nothing commits after a close began.
+
 ### Closing an Epic
 
 Nothing closes an Epic on its own: a hand-back can leave items only the user
@@ -2515,7 +2558,10 @@ phases. The Epic's lead records its final report, whole, with
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,
-`seq`, `digest`), replacing the one before only once the Epic's lifecycle
+`seq`, `digest`, and with `--grant-revision K --grant-sha256 <hex>` the
+grant revision its lead verified DONE WHEN against, checked against the kept
+revision under the lock (`grant_mismatch`, `chain_broken`) and folded into
+the digest; absent, it counts as r1), replacing the one before only once the Epic's lifecycle
 lists both (below; a lifecycle that cannot be written keeps the stored one
 and fails the command; a report whose store fails after the lifecycle listed
 it is stored when the same report is recorded again, under its `seq` and

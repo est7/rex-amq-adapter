@@ -83,9 +83,6 @@ type EpicResult struct {
 	// Lead is the agent that runs the goal (epicLead): an implementer, or a
 	// design Epic's architect.
 	Lead EpicLead `json:"lead"`
-	// Narrator is always the zero agent: an Epic starts none. The key stays
-	// because deployed callers decode it (an empty one reads as no narrator).
-	Narrator EpicAgent `json:"narrator"`
 	// Worktree is where the lead started when git-slot gave it a worktree
 	// (worktree.go); otherwise NoWorktree says why it started in Dir.
 	Worktree   *EpicWorktree `json:"worktree,omitempty"`

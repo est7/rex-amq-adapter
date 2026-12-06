@@ -784,7 +784,8 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if code, env := machine(t, "hub", "inbox", "--hub", hub, "--since", "1", "--kind", "attention"); code != 0 || !strings.Contains(string(env.Data), `"seq":2`) || strings.Contains(string(env.Data), `"seq":1,`) {
 		t.Errorf("--since 1 --kind attention: exit %d %s", code, env.Data)
 	}
-	// Rows of the kinds an adapter with narrators kept stay readable by kind.
+	// Rows of the kinds an adapter with narrators kept stay readable, but
+	// --kind no longer names them.
 	if _, _, err := s.AppendHubInbox(context.Background(), hub, store.HubInboxEntry{Epic: "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", HubKey: key, Kind: store.InboxHandBack, By: "agy-01", DedupeKey: "k-old"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -804,15 +805,15 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if err := os.WriteFile(s.P.HubInboxPath(hub), append(bytes.Join(lines, []byte("\n")), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for kind, n := range map[string]int{"narrator": 1, "reply": 0} {
-		var p struct {
-			Items []struct{ Kind string } `json:"items"`
-		}
-		if code, env := machine(t, "hub", "inbox", "--hub", hub, "--kind", kind); code != 0 || json.Unmarshal(env.Data, &p) != nil || len(p.Items) != n {
-			t.Errorf("--kind %s: exit %d %s", kind, code, env.Data)
-		}
+	var all struct {
+		Items []struct{ Kind string } `json:"items"`
+	}
+	if code, env := machine(t, "hub", "inbox", "--hub", hub); code != 0 || json.Unmarshal(env.Data, &all) != nil || len(all.Items) != 3 || all.Items[2].Kind != "narrator" {
+		t.Errorf("an old narrator row: exit %d %s", code, env.Data)
 	}
 	check(t, []want{
+		{[]string{"hub", "inbox", "--hub", hub, "--kind", "narrator"}, 2, "invalid_input"},
+		{[]string{"hub", "inbox", "--hub", hub, "--kind", "reply"}, 2, "invalid_input"},
 		{[]string{"hub", "inbox", "--hub", hub, "--epic", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec4"}, 3, "permission_denied"},
 		{[]string{"hub", "inbox", "--hub", hub, "--kind", "gossip"}, 2, "invalid_input"},
 	})
