@@ -794,26 +794,27 @@ learns both with its identity, at adoption:
   anywhere is still briefed. An agent without a role in such a session hears
   nothing more.
 - The built-in reviewer (borrowing tstack's single-seat review loop, here
-  `solo-loop`, its `council`, and
-  pstack's `interrogate`) replies `VERDICT: APPROVE | CHANGES`, `SCORE:
-  <n>/10` when the request asks (a council), and findings with ids stable
-  across rounds, `S1 [blocker|should|nit] <file>:<line> <claim>. Fix: …`; a
-  `blocker` or `should` needs a run or a traced path, else it is a `nit`. It
-  builds or tests only in a temporary detached worktree of its own, since
-  council seats share one checkout.
-- Review tiers, in an Epic lead's brief and the guide's `epic` topic (tstack's single-seat loop, here `solo-loop`,
-  and `council`, taken as written, with no round cap or default score of our
-  own): by default (`solo-loop`) one seat of
-  another family, 3 rounds, extended to 5 only for security, permissions,
-  auth, data loss, or state/concurrency while a `blocker` or `should` stays
-  open with evidence (or when the user asks), stopping when only nits
-  remain; when the user says "council" (a score after it is the bar),
-  `agent summon reviewer --council`, rounds until every seat is satisfied or
-  reaches that score, no editing the checkout while a seat reads it, no
-  substitute for a missing seat, and a `## Council review` table of scores
-  per seat and round (`no score` where none was given) in the PR description
-  or the final reply. In both, fight scope creep, and an item disputed after
-  two replies (or the one-seat budget's end) goes to the user with both sides.
+  `solo-loop`, its `council`, and pstack's `interrogate`) advises; whoever
+  asked rules on each finding. It grades inside the brief's `Assume:` lines
+  and replies `VERDICT: CLEAN | FINDINGS`, `SCORE: <n>/10` when the request
+  asks (a council), and findings with ids stable across rounds,
+  `S1 [blocker|should|nit] [executed|reproduced|located|speculative]
+  <file>:<line> <claim>. Fix: …`; a `blocker` or `should` needs `executed`,
+  `reproduced`, or `located` proof, else it is a `nit`. A follow-up reads
+  `<last reviewed tip>..<new tip>` and the open ids only. It builds or tests
+  only in a temporary detached worktree of its own, since council seats
+  share one checkout. The implementer checks each finding before changing
+  code and answers the ones that do not hold
+  `rejected[disproved|baseline|scope|cost]`; its next hand-off is the last
+  round.
+- Review in an Epic follows skill `run-goal`, as the guide's `epic` topic
+  says: one round per Slice and at most one follow-up, and the lead rules on
+  each finding. When the user says "council" (a score after it is the bar),
+  `agent summon reviewer --council`, no editing the checkout while a seat
+  reads it, no substitute for a missing seat, and a `## Council review` table
+  of scores per seat and round (`no score` where none was given) in the PR
+  description or the final reply; a bar still unmet after the follow-up goes
+  to the user with the open findings.
 - Briefings are advice, like mates: a lookup that fails is logged and left
   out. A prompt over 4,000 bytes (`MaxInline`) is named by its pointer
   instead of inlined.

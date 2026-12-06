@@ -82,13 +82,17 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	if !strings.Contains(design.Text, "safe, self-cleaning probes outside the repository") {
 		t.Errorf("design conventions missing disposable probe allowance: %s", design.Text)
 	}
-	// The design crew keeps the seal, the verbatim broadcast, members mailing
-	// only the lead, the idle-seat drop, and one closing round bound to the
-	// spec's sha256; it no longer numbers claims, caps rounds, or votes.
+	// The design crew keeps the seal (carrying the brief's Assume: lines), the
+	// verbatim broadcast, members mailing only the lead, a debate bounded to
+	// one rebuttal round plus one for new facts, the idle-seat drop, and one
+	// closing round bound to the spec's sha256; it never numbers claims or votes.
 	for _, want := range []string{
 		"Members mail only the lead",
 		"The lead writes and holds its own proposal",
+		"with the brief's `Assume:` lines, to every member",
 		"each relayed verbatim",
+		"one rebuttal round, and one more only when a seat brings a new `file:line` or probe fact",
+		"a split on policy or risk stays a split",
 		"One closing round",
 		"`sign-off <sha256>` or a dissent of at most five lines naming that path and sha256",
 		"The report includes every dissent verbatim",
@@ -154,5 +158,52 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 				t.Errorf("crew %q teaches v1 forms %v", e.Crew, m)
 			}
 		}
+	}
+}
+
+// The reviewer advises inside the brief's Assume: lines and tags each finding's
+// proof; the implementer rules on each finding with the shared vocabulary and
+// hands off once more at most.
+func TestReviewProtocolInBuiltinRoles(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	lib := crew.Load("")
+
+	rev, ok, err := lib.Role("", "reviewer")
+	if err != nil || !ok {
+		t.Fatalf("reviewer role: ok=%v err=%v", ok, err)
+	}
+	for _, want := range []string{
+		"whoever asked rules on each finding",
+		"Grade inside the brief's `Assume:` lines",
+		"VERDICT: CLEAN | FINDINGS",
+		"[executed|reproduced|located|speculative]",
+		"`<last reviewed tip>..<new tip>` and the open ids only",
+		"is `accepted` unless you bring new executed evidence",
+	} {
+		if !strings.Contains(rev.Text, want) {
+			t.Errorf("reviewer prompt lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"APPROVE", "CHANGES", "wontfix"} {
+		if strings.Contains(rev.Text, gone) {
+			t.Errorf("reviewer prompt still has %q", gone)
+		}
+	}
+
+	impl, ok, err := lib.Role("", "implementer")
+	if err != nil || !ok {
+		t.Fatalf("implementer role: ok=%v err=%v", ok, err)
+	}
+	for _, want := range []string{
+		"A finding is a claim to check, not an order",
+		"`rejected[disproved|baseline|scope|cost]`",
+		"that is the last round",
+	} {
+		if !strings.Contains(impl.Text, want) {
+			t.Errorf("implementer prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(impl.Text, "wontfix") {
+		t.Error("implementer prompt still has the wontfix vocabulary")
 	}
 }
