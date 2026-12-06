@@ -50,6 +50,9 @@ const (
 	// GuardOperatorOrSelf is GuardOperator that also admits an Epic's own
 	// lead, whose command reads its own session only.
 	GuardOperatorOrSelf Guard = "operator_or_epic_self"
+	// GuardApprover refuses (exit 6) every caller but an attended personal
+	// agent and one past the human gate (app.Env.ResolveApprover).
+	GuardApprover Guard = "approver"
 )
 
 // Value is the declared kind of an argument or flag value.

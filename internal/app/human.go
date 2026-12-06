@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/core"
 	"github.com/est7/rex-amq-adapter/internal/fault"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
@@ -22,13 +25,19 @@ const (
 // stream panel, and epic list|show from outside Rex):
 //
 //  1. a harness session the environment names (sessionVars), adopted or not;
-//  2. ME_UNATTENDED=1;
+//  2. a run that is unattended (unattendedMarker): ME_UNATTENDED=1, or an
+//     agy unattended run or an Owl dispatch;
 //  3. a REX_BLOCK holding a live agent of any role, personal and lead
 //     included;
 //  4. this process descending from a live agent of any role, so `env -i`
 //     under an agent is refused too; a walk up the process tree that stopped
 //     at its bound (maxAncestors) before the root proves nothing, so it is
-//     refused as well.
+//     refused as well;
+//  5. this process descending from an agent harness (harnessProcess), whether
+//     or not the adapter recorded it as an agent: `env -i sh -c …` from the
+//     tool shell of a harness no hook adopted (Her's agy, a Desktop app's
+//     agent) is refused too. A harness this process started is no
+//     ancestor, so a program that runs one (Her's bridge) still passes.
 //
 // A refusal is guard_denied (exit 6) and still matches ErrRefused.
 func (e Env) HumanGate(getenv func(string) string) error {
@@ -40,8 +49,8 @@ func (e Env) HumanGate(getenv func(string) string) error {
 			return humanRefused(GuardHumanOnly, "this command is the human's, and it runs in a %s session (%s is set)", v.kind, v.name)
 		}
 	}
-	if getenv(UnattendedEnv) == "1" {
-		return humanRefused(GuardUnattended, "this command is the human's, and it runs unattended (%s=1)", UnattendedEnv)
+	if m := unattendedMarker(getenv); m != "" {
+		return humanRefused(GuardUnattended, "this command is the human's, and it runs unattended (%s)", m)
 	}
 	if block := getenv("REX_BLOCK"); block != "" {
 		rec, ok, err := e.agentAt(block)
@@ -62,6 +71,9 @@ func (e Env) HumanGate(getenv func(string) string) error {
 	}
 	if rec, ok := agentAncestor(ancestors, recs, func(agent) bool { return true }); ok {
 		return agentRefused(rec)
+	}
+	if p, ok := harnessAncestor(ancestors); ok {
+		return humanRefused(GuardHumanOnly, "this command is the human's, and it runs under the %s harness (pid %d), recorded as an agent or not", p.Name, p.PID)
 	}
 	// The walkers stop at maxAncestors without an error, so a full walk may
 	// have left an agent above it unread. A chain that reaches the root in
@@ -86,6 +98,24 @@ func HumanGate(getenv func(string) string) error {
 	}
 	e := Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now, Getenv: os.Getenv, LookPath: exec.LookPath}
 	return e.HumanGate(getenv)
+}
+
+// harnessProcess reports whether a process of this name is an agent
+// harness: the name of a harness kind (core.Kinds), as the process table
+// names the binary.
+func harnessProcess(name string) bool {
+	return slices.Contains(core.Kinds(), core.Kind(strings.TrimPrefix(name, "-")))
+}
+
+// harnessAncestor is the nearest process above this one that is an agent
+// harness; ok is false when none is.
+func harnessAncestor(ancestors []proc) (proc, bool) {
+	for i, p := range ancestors {
+		if i > 0 && harnessProcess(p.Name) {
+			return p, true
+		}
+	}
+	return proc{}, false
 }
 
 func humanRefused(reason, format string, a ...any) error {
