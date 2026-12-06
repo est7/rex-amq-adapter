@@ -452,6 +452,10 @@ func linkOrWriteOnce(from, path string, data []byte) error {
 
 // Markdown is rec as grants/r<K>.md: its metadata, the proposal's words as
 // a verbatim quote, its releases, its contract, and its approval.
+//
+// It is total: a record whose contract and digest do not go together
+// (which the chain reports broken) still renders, with "(none)" for the
+// missing one.
 func (rec Revision) Markdown() string {
 	p, a := rec.Proposal, rec.Approval
 	var b strings.Builder
@@ -467,8 +471,8 @@ func (rec Revision) Markdown() string {
 		b.WriteString("- approved_by: (none: a caller past the human gate)\n")
 	}
 	fmt.Fprintf(&b, "- approved_at: %s\n", a.ApprovedAt.UTC().Format(time.RFC3339))
-	if rec.Contract != nil {
-		fmt.Fprintf(&b, "- contract: %s\n- contract_sha256: %s\n", *rec.Contract, *rec.ContractSHA256)
+	if rec.Contract != nil || rec.ContractSHA256 != nil {
+		fmt.Fprintf(&b, "- contract: %s\n- contract_sha256: %s\n", orNone(deref(rec.Contract)), orNone(deref(rec.ContractSHA256)))
 	} else {
 		b.WriteString("- contract: (none)\n- contract_sha256: (none)\n")
 	}
@@ -493,9 +497,9 @@ func (rec Revision) Markdown() string {
 	case rec.Contract == nil:
 		b.WriteString("(none: the words of the grant are the brief)\n")
 	case p.ContractSHA256 != nil:
-		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of the new contract the amendment carried; its SHA-256 is %s.\n", *rec.Contract, *rec.ContractSHA256)
+		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of the new contract the amendment carried; its SHA-256 is %s.\n", *rec.Contract, orNone(deref(rec.ContractSHA256)))
 	default:
-		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of revision %d's contract, checked as it was copied; its SHA-256 is %s.\n", *rec.Contract, rec.Supersedes.Revision, *rec.ContractSHA256)
+		fmt.Fprintf(&b, "Run the goal contract at %s, this revision's own snapshot of revision %d's contract, checked as it was copied; its SHA-256 is %s.\n", *rec.Contract, rec.Supersedes.Revision, orNone(deref(rec.ContractSHA256)))
 	}
 	return b.String()
 }
@@ -746,4 +750,11 @@ func (s Store) ClosingOf(id string) (Closing, bool, error) {
 	var c Closing
 	ok, err := readJSON(s.P.closingPath(id), &c)
 	return c, ok, err
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
