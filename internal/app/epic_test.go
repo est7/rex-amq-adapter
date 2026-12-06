@@ -65,7 +65,7 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Ready() || res.SessionID != "session:epic-1" || res.Lead.Handle != "claude-03" || res.Narrator != (EpicAgent{}) {
+	if !res.Ready() || res.SessionID != "session:epic-1" || res.Lead.Handle != "claude-03" {
 		t.Fatalf("result %+v", res)
 	}
 	if len(term.sessions_) != 1 {
@@ -136,7 +136,7 @@ func TestOpenEpicReportsAMidwayFailureWithoutTearingDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Ready() || res.Lead.Status != core.StartupTimeout || !res.Linked || res.Lead.Block != "block:epic-1-1" || res.Narrator != (EpicAgent{}) {
+	if res.Ready() || res.Lead.Status != core.StartupTimeout || !res.Linked || res.Lead.Block != "block:epic-1-1" {
 		t.Fatalf("result %+v", res)
 	}
 	// The user's words whole, then where the lead starts: no worktree

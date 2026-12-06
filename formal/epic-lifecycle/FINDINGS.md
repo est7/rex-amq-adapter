@@ -66,6 +66,7 @@ Every bound below is checked by `./formal/epic-lifecycle/check.sh` with zero err
 | `EpicLifecycleMultiOpen.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleMultiOpen.cfg` | All 7 invariants + `NoDeadlock` (2 competing open ops `o1`/`o2`, stranger sessions `AllowStranger=TRUE`, unkeyed close, manual link) | 2,661,114 | 7,500,991 | 34 | Pass (~10s) |
 | `EpicLifecycleHandBackSeq3.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleHandBackSeq3.cfg` | All 7 invariants + `NoDeadlock` (`MaxSeq=3`, 2 hand-back op-ids `h1`/`h2`, 2 digests, 1 session, 1 link, keyed close) | 98,200 | 316,881 | 24 | Pass (~1s) |
 | `EpicLifecycleChart.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleChart.cfg` | All 7 invariants + `NoDeadlock` (compact single-session chart model) | 382 | 976 | 15 | Pass (<1s) |
+| `EpicLifecycleGrant.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleGrant.cfg` | All 7 invariants + the 5 grant invariants + `GrantHeadMonotonic` (action property) + `NoDeadlock` (`Amends={a1,a2}`, `MaxRev=3`, 1 session, keyed + unkeyed close with crashes, approve with a crash after its commit; goal 03) | 45,676 | 134,215 | 24 | Pass (~1s) |
 | `EpicLifecycleSlots.cfg` | `./formal/epic-lifecycle/check.sh formal/epic-lifecycle/EpicLifecycleSlots.cfg` | All 7 invariants + `SlotOccupancyListed` + `SlotRulesHold` + `NoDeadlock` (`ModelSlots=TRUE`, `MaxLeases=3`, 1 open op, 2 sessions, strangers, keyed close, close releases after the tombstone, successor assigns, user parks; OWL-37 04) | 2,203,533 | 7,868,548 | 37 | Pass (~10s) |
 
 Across all checked-in bounds above, TLC exhaustively verified:
@@ -77,4 +78,13 @@ Across all checked-in bounds above, TLC exhaustively verified:
 5. **`CloseReviveMutualExclusion`**: `LockEpicLifecycle` + `Rex.InspectSession` keep Close and Revive mutually exclusive and prevent Revive from launching agents into a closed or killed session.
 6. **`ClosedLinksPreserved`**: Every link effective when `finishClose` enters its unlink phase is preserved durably on the closed `lifecycle.json` tombstone, even when `lifecycle.json` was initially absent and close crashes mid-unlink or races with an unkeyed close.
 7. **`ClosedHasNoActiveLinks`**: `linkEpic` and `Env.link` serialize under `LockEpicLifecycle` and check `lcState != "closed"` + `Rex.InspectSession` before `PutLink`, so no closed Epic ever holds an active link.
-8. **Static Flock Lock-Order DAG (`TestFlockLockOrderAcyclic`)**: All 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 lock domains and 31 extracted interprocedural lock-order edges form a strict DAG with zero cycles.
+8. **The grant chain** (goal 03, `EpicLifecycleGrant.cfg`; every other configuration sets `Amends = {}`):
+   - `GrantChainConsistent`: the head is r1 plus one revision per approved amendment, each its own number, made on the head it superseded.
+   - `OneCommitPerBase`: two proposals on one base never both commit (the other is `stale_base`).
+   - `CommittedNeverVoid`: a proposal the chain approved is never void or dropped, even when the approval died after its commit and a sibling's approval, a drop, or a close settles it first.
+   - `NoCommitAfterCloseBegan`: no revision is notarized once a close killed the Epic's session, whether or not that close finished.
+   - `ClosedLeavesNothingPending`: a closed Epic has no pending proposal.
+   - `GrantHeadMonotonic` (`PROPERTY`): the head never moves back.
+
+   Each was checked against a mutant that weakens its guard, run on a scratch copy at the S3 commit: voiding a committed sibling (`SettledBelow` without the chain check) violates `CommittedNeverVoid`; approving off a moved head violates `GrantChainConsistent`; dropping the fence check in both `GrantPropose` and `GrantApprove` violates `NoCommitAfterCloseBegan` (with only `GrantApprove`'s removed, close's own void of every pending proposal still holds it); a drop that rolls the last revision back violates `GrantHeadMonotonic`.
+9. **Static Flock Lock-Order DAG (`TestFlockLockOrderAcyclic`)**: All 20 production `fsutil.Flock` / `FlockShared` / `FlockDir` call sites across 19 lock domains and 31 extracted interprocedural lock-order edges form a strict DAG with zero cycles.

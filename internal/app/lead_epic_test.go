@@ -44,14 +44,11 @@ func TestEpicOpensItsLeadAlone(t *testing.T) {
 			if !res.Ready() || res.Lead.Role != implementerRole || res.Lead.Handle != "claude-03" || res.Lead.Block != "block:epic-1-1" {
 				t.Fatalf("result %+v", res)
 			}
-			if res.Narrator != (EpicAgent{}) {
-				t.Errorf("a narrator was reported: %+v", res.Narrator)
-			}
 			var wire map[string]json.RawMessage
 			if b, err := json.Marshal(res); err != nil || json.Unmarshal(b, &wire) != nil {
 				t.Fatalf("marshal %v", err)
-			} else if _, ok := wire["narrator"]; !ok {
-				t.Errorf("the result lost its narrator key: %s", b)
+			} else if _, ok := wire["narrator"]; ok {
+				t.Errorf("the result names a narrator, which no Epic starts: %s", b)
 			}
 			panes := term.sessions_[0].panes
 			if len(panes) != 1 || panes[0].Label != implementerRole+" | one slice" {

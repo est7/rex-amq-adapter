@@ -26,13 +26,17 @@ import (
 //   - sessions/<id>/grants/r<K>.json (K >= 2) is the Revision record: its
 //     commit point, written last. r<K>.md is the same record for agents to
 //     read, and r<K>.goal.md the snapshot of its contract, when it has one.
-//   - sessions/<id>/amendments/am-N.json is the proposal (Amendment),
+//   - sessions/<id>/amendments/<sha256(hub dir)>/am-N.json is the proposal
+//     (Amendment), under the Hub that numbered it,
 //     am-N.goal.md the bytes of its --goal as read when it was proposed, and
 //     am-N.outcome.json what became of it (AmendOutcome): approved, dropped,
 //     or void, the first written for good.
 //   - hub-inbox/<hub>/amendments/am-N.json names the session of am-N: the
 //     numbers count up per Hub, so the Hub's Operator names an amendment by
 //     am-N alone.
+//   - sessions/<id>/closing.json (Closing) is the close fence: written
+//     before a close kills the session, it refuses every proposal and
+//     approval after it.
 //
 // A file of a revision or a proposal found without its record (a run died
 // between them) is no part of it: the next writer removes it first.
