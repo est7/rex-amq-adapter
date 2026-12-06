@@ -51,7 +51,8 @@ type stubState struct {
 	// switches the slot's checkout, then fails to write its lease mark
 	// (changed, not attached, no lease); "kill-before" kills the caller
 	// before acting, "kill-after" right after attaching; "die" exits with
-	// no envelope after attaching.
+	// no envelope after attaching; "timeout" sleeps for --timeout and emits
+	// a cancelled envelope; "hang" ignores --timeout and sleeps a minute.
 	Assign string `json:"assign"`
 	// Park: "" releases; "refuse:<code>" refuses, changing nothing;
 	// "partial:<code>" releases, then fails (exit 7); "die" exits with no
@@ -143,6 +144,18 @@ func runGitSlotStub(dir string, args []string) int {
 		if mode == "kill-before" {
 			_ = syscall.Kill(os.Getppid(), syscall.SIGKILL)
 			time.Sleep(time.Minute)
+		}
+		if mode == "timeout" {
+			d, err := time.ParseDuration(flag("--timeout"))
+			if err != nil || d <= 0 {
+				return out(2, stubEnvelope(false, 2, false, nil, "invalid_input", "invalid --timeout "+flag("--timeout"), nil))
+			}
+			time.Sleep(d)
+			return out(1, stubEnvelope(false, 1, false, nil, "cancelled", "assign timed out after "+d.String(), nil))
+		}
+		if mode == "hang" {
+			time.Sleep(time.Minute)
+			return 1
 		}
 		if code, ok := strings.CutPrefix(mode, "fail:"); ok {
 			return out(5, stubEnvelope(false, 5, false, nil, code, "refused", nil))
