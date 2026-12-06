@@ -21,7 +21,8 @@ import (
 func TestGrantReadersNameTheHead(t *testing.T) {
 	e, _, goal := amendWorld(t)
 	v2 := strings.NewReplacer("SCOPE: propose", "SCOPE: land", "title: v1", "title: v2\nsupersedes: [goal.md]").Replace(amendContract)
-	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1"})
+	p := proposeOK(t, e, userEnv, AmendRequest{Goal: []byte(v2), Asked: "merge it yourself", OpID: "op-1",
+		Releases: []string{"Reserved: merging to main=repo x PR 3 base main head abc123"}})
 	lead := recordNamed(t, e, "agy-05")
 	if n := e.grantNotice(lead); !strings.Contains(n, "Goal: "+goal) || !strings.Contains(n, "Grant: "+e.Paths.GrantPath("session:e")) {
 		t.Fatalf("the start notice at r1: %s", n)
@@ -43,8 +44,14 @@ func TestGrantReadersNameTheHead(t *testing.T) {
 		t.Fatal("the lead has no grant")
 	}
 	r := grantReceipt(g)
-	if !r.Complete() || !strings.Contains(r.Render(), "revision r2") || !strings.Contains(r.Render(), "> merge it yourself") || !strings.Contains(r.Render(), "- contract_path: "+snap) {
+	if !r.Complete() || !strings.Contains(r.Render(), "revision r2") || !strings.Contains(r.Render(), "> merge it yourself") || !strings.Contains(r.Render(), "- contract_path: "+snap) ||
+		!strings.Contains(r.Render(), "- releases:\n> Reserved: merging to main = repo x PR 3 base main head abc123\n") {
 		t.Errorf("the receipt:\n%s", r.Render())
+	}
+	// Withheld (no room in the start notice), it carries neither the words
+	// nor the releases, and sends the lead to epic grant.
+	if w := r.Withheld(); w.Complete() || strings.Contains(w.Render(), "abc123") || !strings.Contains(w.Render(), "next_action: rex-amq-adapter epic grant") {
+		t.Errorf("the withheld receipt:\n%s", w.Render())
 	}
 
 	raw, err := e.ReadCockpitView(context.Background(), userEnv, CockpitViewRequest{Session: "session:e"})
@@ -232,4 +239,97 @@ func chmodWrite(path, old, new string) error {
 		return err
 	}
 	return os.WriteFile(path, []byte(strings.Replace(string(b), old, new, 1)), 0o644)
+}
+
+// A keyed close recorded before an amendment, whose run died before its
+// fence, is checked again when retried: the hand-back it would close on is
+// below the head now, preview and retry alike.
+func TestKeyedCloseReplayChecksTheHandBack(t *testing.T) {
+	e, personal, lead, closeLoc := handBackWorld(t)
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	req := CloseRequest{Session: "session:epic", Asked: "关掉", Force: true, OpID: "close-1"}
+	op, err := e.operatorIn(closeLoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := closer{op: op}
+	if c.me, err = e.gatewayEndpoint(*op.Agent); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := e.closeHash(c, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubs, err := e.epicHubDirs("session:epic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := e.Now().UTC()
+	// What the first run left: its op record, and nothing after it.
+	if err := e.Store.PutEpicOp(store.EpicOpRecord{Kind: store.EpicOpClose, OpID: req.OpID, RequestHash: hash, SessionID: "session:epic", Server: fakeServer, HubDirs: hubs,
+		PersonalHandle: op.Agent.Handle, PersonalSessionID: op.Agent.SessionID, State: store.EpicClosing, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	dry := req
+	dry.DryRun = true
+	if _, err := closeEpic(e, closeLoc, dry); reasonOf(err) != "stale_hand_back" {
+		t.Errorf("a preview of the retry: %v", err)
+	}
+	if _, err := closeEpic(e, closeLoc, req); reasonOf(err) != "stale_hand_back" {
+		t.Errorf("the retry: %v", err)
+	}
+	if lc, _, _ := e.Store.EpicLifecycle("session:epic"); lc.State == store.EpicClosed {
+		t.Error("the retry closed the Epic")
+	}
+	r2 := headSHA(t, e, 2)
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done", OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := closeEpic(e, closeLoc, req); err != nil || res.LifecycleState != store.EpicClosed {
+		t.Errorf("the retry on a hand-back under r2: %+v %v", res, err)
+	}
+}
+
+// A hand-back the lifecycle lists but that was never published (a run
+// that died between the two) closes nothing: the report the Hub reads is
+// still the old one.
+func TestCloseRefusesAnUnpublishedHandBack(t *testing.T) {
+	e, personal, lead, closer := handBackWorld(t)
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.ProposeAmendment(context.Background(), personal, AmendRequest{Session: "session:epic", Asked: "also cover logout", OpID: "am-op-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApproveAmendment(context.Background(), personal, ApproveRequest{AmID: p.AmID, ExpectedSHA256: p.ProposalSHA256, Asked: "批准"}); err != nil {
+		t.Fatal(err)
+	}
+	r2 := headSHA(t, e, 2)
+	lc, _, _ := e.Store.EpicLifecycle("session:epic")
+	lc.NoteHandBack(store.HandBack{By: "pi-01", At: e.Now().UTC(), Seq: 2, Digest: "sha256:listed-only", GrantRevision: 2, GrantSHA256: r2})
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	if hb, _, _ := e.Store.HandBack("session:epic"); numbered(hb).Seq != 1 {
+		t.Fatalf("the published hand-back %+v", hb)
+	}
+	if err := dryClose(e, closer); reasonOf(err) != "hand_back_unpublished" {
+		t.Errorf("close on an unpublished r2 hand-back: %v", err)
+	}
+	if _, _, err := recordPinned(e, lead, HandBackRequest{Body: "done again", OpID: "hb-2", GrantRevision: 2, GrantSHA256: r2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dryClose(e, closer); err != nil {
+		t.Errorf("close once an r2 hand-back is published: %v", err)
+	}
 }

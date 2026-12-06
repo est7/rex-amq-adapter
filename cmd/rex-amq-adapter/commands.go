@@ -571,7 +571,7 @@ func commands() []*cli.Command {
 				enum("kind", []string{"handback", "attention", "operator", "amendment", "narrator", "reply"}, "only entries of this kind (narrator and reply: rows an older adapter kept)"),
 				num("limit", "100", 1, 1000, "at most this many entries")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
-			Result:   "{hub, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, amend_id, amend_state, grant_revision, by, dedupe_key}], next_since, truncated}; kind is handback, attention, operator, or amendment; an amendment entry's amend_state is proposed, approved, dropped, or void, and grant_revision the revision an approval made; its dedupe_key is amendment:<session>:<am-N>:<state>",
+			Result:   "{hub, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, amend_id, amend_state, grant_revision, grant_sha256, by, dedupe_key}], next_since, truncated}; kind is handback, attention, operator, or amendment; an amendment entry's amend_state is proposed, approved, dropped, or void, and grant_revision the revision an approval made; its dedupe_key is amendment:<session>:<am-N>:<state>; a handback entry's optional grant_revision and grant_sha256 are the revision its lead declared (absent: undeclared, counted as r1)",
 			Examples: []string{"rex-amq-adapter hub inbox --since 12", "rex-amq-adapter hub inbox --hub ~/me --wait 5m --kind handback"},
 			Run:      hubInbox,
 		},

@@ -62,10 +62,21 @@ type GrantReceipt struct {
 	ProposedBy  Handle
 	ApprovedVia string
 	ApprovedBy  Handle
+	// Releases are the reserved actions a later revision releases, each
+	// for its exact target; the receipt carries them whole or, withheld,
+	// not at all.
+	Releases []GrantRelease
 	// ChainBroken says the grant's revision chain does not verify, read now.
 	ChainBroken bool
 	// withheld is set when the start notice had no room for Asked.
 	withheld bool
+}
+
+// GrantRelease is one reserved action a grant revision releases: the exact
+// Reserved: line or Blocked on me entry, and the exact target it is
+// released for.
+type GrantRelease struct {
+	Item, Target string
 }
 
 // Complete reports whether the receipt carries the whole grant: the user's
@@ -118,6 +129,16 @@ func (r GrantReceipt) Render() string {
 		}
 		fmt.Fprintf(&b, "- next_action: rex-amq-adapter epic grant %s (%s: read the whole grant before you act)", r.SessionID, why)
 		return b.String()
+	}
+	if r.Revision > 1 {
+		b.WriteString("- releases:")
+		if len(r.Releases) == 0 {
+			b.WriteString(" (none: no reserved action is released)")
+		}
+		for _, rel := range r.Releases {
+			b.WriteString("\n> " + EscapeVisible(rel.Item) + " = " + EscapeVisible(rel.Target))
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString("- asked_verbatim:")
 	if r.Asked == "" {

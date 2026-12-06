@@ -386,25 +386,44 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 // changed what DONE WHEN means. An undeclared hand-back counts as r1, so
 // it stands while the head is r1. An Epic with no hand-back, or no grant,
 // has nothing to check. --force does not pass it: the lead re-verifies.
+//
+// The hand-back judged is the one published (hand-back.json, what the Hub
+// and the Operator read), and it must be the lifecycle's latest: one the
+// lifecycle lists but that was never published (a run that died between
+// the two) is refused until the lead records it again. Once a close has
+// fenced the grant (closing.json) the head no longer moves and the check
+// that close passed stands, so a retry finishes it.
 func (e Env) refuseStaleHandBack(session string) error {
+	if _, fenced, err := e.Store.ClosingOf(session); err != nil || fenced {
+		return err
+	}
 	chain, ok, err := e.Store.GrantChain(session)
 	if err != nil || !ok {
 		return err
 	}
 	head := chain.Head().Revision
-	seq, rev := 0, 0
+	if head == 1 {
+		return nil // every hand-back counts as r1 at least
+	}
+	stored, hasStored, err := e.Store.HandBack(session)
+	if err != nil {
+		return err
+	}
 	lc, hasLC, err := e.Store.EpicLifecycle(session)
 	if err != nil {
 		return err
 	}
-	if latest, ok := lc.LatestHandBack(); hasLC && ok {
-		seq, rev = latest.Seq, latest.DeclaredRevision()
-	} else if hb, ok, err := e.Store.HandBack(session); err != nil {
-		return err
-	} else if ok {
-		seq, rev = numbered(hb).Seq, hb.DeclaredRevision()
+	latest, hasLatest := lc.LatestHandBack()
+	hasLatest = hasLC && hasLatest
+	if !hasStored && !hasLatest {
+		return nil
 	}
-	if seq == 0 || rev >= head {
+	if hasLatest && (!hasStored || latest.Seq != numbered(stored).Seq || latest.Digest != numbered(stored).Digest) {
+		return refusal(fault.Conflict, "hand_back_unpublished", "the Epic's lifecycle lists hand-back %d, which was never published: the lead records it again (epic handback, the same report and op id) before the Epic closes", latest.Seq).
+			With("head_revision", head).With("hand_back_seq", latest.Seq)
+	}
+	seq, rev := numbered(stored).Seq, stored.DeclaredRevision()
+	if rev >= head {
 		return nil
 	}
 	return refusal(fault.Conflict, "stale_hand_back", "the Epic's hand-back %d was verified against grant r%d, and the grant's head is r%d: the lead verifies DONE WHEN under r%d and hands back again (epic handback --grant-revision %d --grant-sha256 <its grant_sha256>)", seq, rev, head, head, head).
@@ -604,7 +623,13 @@ func (e Env) replayClose(ctx context.Context, c closer, r CloseRequest, hash str
 	}
 	if r.DryRun {
 		// What the retry would do, and nothing of it: the record is not
-		// advanced, the session not killed.
+		// advanced, the session not killed. A close not yet seen through
+		// checks the hand-back as finishClose will.
+		if op.State != store.EpicClosed {
+			if err := e.refuseStaleHandBack(op.SessionID); err != nil {
+				return CloseResult{OpID: opID}, true, err
+			}
+		}
 		res = CloseResult{SessionID: op.SessionID, OpID: opID, Parked: []core.Handle{}, Replayed: true, DryRun: true, Changed: op.State != store.EpicClosed}
 		if op.State == store.EpicClosed {
 			res.LifecycleState, res.Unlinked = store.EpicClosed, true

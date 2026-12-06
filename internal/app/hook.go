@@ -661,6 +661,9 @@ func grantReceipt(g GrantRead) core.GrantReceipt {
 		GrantPath: g.GrantPath, ContractPath: ptrOr(g.Contract), ContractSHA256: ptrOr(g.ContractSHA256),
 		ContractOK: g.Contract == nil || g.ContractSHA256OK, Asked: g.Words, Revision: g.Revision, ChainBroken: !g.ChainOK,
 	}
+	for _, rel := range g.Releases {
+		r.Releases = append(r.Releases, core.GrantRelease{Item: rel.Item, Target: rel.Target})
+	}
 	if g.Proposal != nil && g.Approval != nil {
 		r.AmID, r.ProposedBy, r.ApprovedVia = g.Proposal.AmID, g.Proposal.ProposedBy, g.Approval.ApprovedVia
 		if g.Approval.ApprovedBy != nil {

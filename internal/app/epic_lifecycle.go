@@ -666,6 +666,12 @@ func (e Env) finishClose(ctx context.Context, on Terminal, epic core.SessionKey,
 			return res, err
 		}
 	}
+	// Every close reaches its kill through here, a keyed retry included:
+	// the hand-back it closes on is checked against the grant's head, under
+	// the lock, before the fence.
+	if err := e.refuseStaleHandBack(epic.SessionID); err != nil {
+		return res, err
+	}
 	// The fence before the first destructive step: from here on the
 	// Epic's grant no longer changes (refuseClosed), even if this run dies
 	// before the closed tombstone. A kill that fails keeps it too, failing
