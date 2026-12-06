@@ -17,6 +17,8 @@ const awaitEvery = 250 * time.Millisecond
 // caller launched there, whose profile judges the screen before adoption; ""
 // when nothing launched it (`agent await`), and then only a status naming
 // its app identifies it: a quoted dialog on an unknown screen is never one.
+// One core.StartupWatch judges every look of the wait, so a blocked status
+// is reported only when it holds from one poll to the next.
 func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (core.Startup, error) {
 	// The block is one of the bound server's: a record of another server's
 	// block of the same id is not the agent started here.
@@ -31,6 +33,7 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 		return core.Startup{}, errors.New("the Rex server reports no endpoint, so the block's agent cannot be told from another server's")
 	}
 	at := Location{Server: srv.Endpoint, Block: block}
+	var watch core.StartupWatch
 	for {
 		o, err := e.observeStartup(ctx, at, kind)
 		if err != nil {
@@ -39,7 +42,7 @@ func (e Env) AwaitStartup(ctx context.Context, block string, kind core.Kind) (co
 			}
 			return core.Startup{}, err
 		}
-		if s, done := core.DecideStartup(o); done {
+		if s, done := watch.Look(o); done {
 			return s, nil
 		}
 		if !sleep(ctx, awaitEvery) {

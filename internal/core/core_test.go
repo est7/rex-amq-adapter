@@ -345,24 +345,53 @@ func TestDeliveryStatusOnlyCountsARefusedDoorbellWhileMailWaits(t *testing.T) {
 	}
 }
 
-func TestDecideStartup(t *testing.T) {
+// Each sequence is the looks of one startup wait; the outcome is the first
+// look that decides, with the 1-based look that decided it (0: none did).
+func TestAStartupWatchConfirmsAStatusOnlyBlockerOnTheNextLook(t *testing.T) {
+	blocked := func(kind string) StartupObservation {
+		return StartupObservation{Activity: AwaitingUser{Cause: AwaitStatus, Kind: kind}}
+	}
+	idle := StartupObservation{Activity: AtPrompt{}}
+	hooks := AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}
+	folderUnderBlocked := StartupObservation{Activity: AwaitingUser{Cause: AwaitStatus, Kind: "permission", Trust: detect.TrustFolder, TrustText: "Trust this folder?"}}
+	countdown := StartupObservation{Activity: AwaitingUser{Cause: AwaitCountdown, Kind: "permission", SelfDenying: true}}
+	deniedUnderBlocked := StartupObservation{Activity: AwaitingUser{Cause: AwaitStatus, Kind: "permission", SelfDenying: true}}
 	cases := []struct {
-		name string
-		o    StartupObservation
-		want StartupStatus
-		done bool
+		name  string
+		looks []StartupObservation
+		want  StartupStatus
+		at    int
+		note  string
 	}{
-		{"adopted wins over a stale dialog on screen", StartupObservation{Handle: "claude-01", Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}}, StartupAdopted, true},
-		{"block gone", StartupObservation{BlockGone: true}, StartupExited, true},
-		{"trust dialog", StartupObservation{Activity: AwaitingUser{Kind: "permission", Trust: detect.TrustFolder, TrustText: "Trust this folder?"}}, StartupTrust, true},
-		{"blocked", StartupObservation{Activity: AwaitingUser{Kind: "permission"}}, StartupBlocked, true},
-		{"working: keep waiting", StartupObservation{Activity: InTurn{}}, "", false},
-		{"nothing yet: keep waiting", StartupObservation{}, "", false},
+		{"adopted wins over a stale dialog on screen", []StartupObservation{{Handle: "claude-01", Activity: hooks}}, StartupAdopted, 1, ""},
+		{"block gone", []StartupObservation{{BlockGone: true}}, StartupExited, 1, ""},
+		{"trust dialog under a blocked status: first look", []StartupObservation{folderUnderBlocked}, StartupTrust, 1, "Trust this folder?"},
+		{"hooks review: first look", []StartupObservation{{Activity: hooks}}, StartupTrust, 1, "/hooks"},
+		{"countdown: first look", []StartupObservation{countdown}, StartupBlocked, 1, "(permission)"},
+		{"self-denying under a blocked status: first look", []StartupObservation{deniedUnderBlocked}, StartupBlocked, 1, "(permission)"},
+		{"held auth: second look", []StartupObservation{blocked("auth"), blocked("auth")}, StartupBlocked, 2, "(auth)"},
+		{"held permission: second look", []StartupObservation{blocked("permission"), blocked("permission")}, StartupBlocked, 2, "(permission)"},
+		{"held, no kind: second look", []StartupObservation{blocked(""), blocked("")}, StartupBlocked, 2, "the agent waits on the user"},
+		{"one blocked look, then idle, then adoption", []StartupObservation{blocked("auth"), idle, {Handle: "agy-01"}}, StartupAdopted, 3, ""},
+		{"auth, idle, auth, adoption", []StartupObservation{blocked("auth"), idle, blocked("auth"), {Handle: "agy-01"}}, StartupAdopted, 4, ""},
+		{"a changed kind starts over", []StartupObservation{blocked("auth"), blocked("permission"), idle}, "", 0, ""},
+		{"a changed kind is confirmed by its own next look", []StartupObservation{blocked("auth"), blocked("permission"), blocked("permission")}, StartupBlocked, 3, "(permission)"},
+		{"no kind and a kind differ", []StartupObservation{blocked(""), blocked("auth"), idle}, "", 0, ""},
+		{"a look of nothing yet starts over too", []StartupObservation{blocked("auth"), {}, blocked("auth"), idle}, "", 0, ""},
+		{"working: keep waiting", []StartupObservation{{Activity: InTurn{}}}, "", 0, ""},
+		{"nothing yet: keep waiting", []StartupObservation{{}}, "", 0, ""},
 	}
 	for _, c := range cases {
-		got, done := DecideStartup(c.o)
-		if done != c.done || got.Status != c.want {
-			t.Errorf("%s: got %q %v, want %q %v", c.name, got.Status, done, c.want, c.done)
+		var w StartupWatch
+		got, at := Startup{}, 0
+		for i, o := range c.looks {
+			if s, done := w.Look(o); done {
+				got, at = s, i+1
+				break
+			}
+		}
+		if got.Status != c.want || at != c.at || !strings.Contains(got.Note, c.note) {
+			t.Errorf("%s: %+v at look %d, want %q at look %d (note with %q)", c.name, got, at, c.want, c.at, c.note)
 		}
 	}
 }
@@ -615,11 +644,11 @@ var bareAmq = regexp.MustCompile(`\bamq (drain|send|reply)\b`)
 // Codex's hook review gets a note of its own: the user approves the hooks
 // with /hooks; any other dialog keeps the generic note.
 func TestStartupHooksNeedReviewNamesTheFix(t *testing.T) {
-	got, done := DecideStartup(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}})
+	got, done := new(StartupWatch).Look(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustHooks, TrustText: "Hooks need review"}})
 	if !done || got.Status != StartupTrust || !strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, "--harness") {
 		t.Fatalf("%+v %v", got, done)
 	}
-	got, _ = DecideStartup(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustFolder, TrustText: "Trust this folder?"}})
+	got, _ = new(StartupWatch).Look(StartupObservation{Activity: AwaitingUser{Cause: AwaitTrust, Trust: detect.TrustFolder, TrustText: "Trust this folder?"}})
 	if strings.Contains(got.Note, "/hooks") || !strings.Contains(got.Note, `"Trust this folder?"`) {
 		t.Fatalf("folder trust note: %+v", got)
 	}

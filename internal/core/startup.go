@@ -37,30 +37,47 @@ type StartupObservation struct {
 	Activity  AgentActivity // assessed activity before adoption, if observed
 }
 
-// DecideStartup says whether the startup has an outcome yet. A dialog ends the
-// wait because only the user can clear it.
-func DecideStartup(o StartupObservation) (Startup, bool) {
+// StartupWatch folds the successive looks of one startup wait into its
+// outcome. What the screen shows (a trust dialog, a self-denying countdown)
+// and adoption or exit end the wait on the look that sees them. A blocked
+// status with nothing on screen to back it is reported only when the next look
+// reports it again with the same kind: an agent may report blocked for a
+// moment while it starts (Antigravity's silent sign-in reports blocked (auth)
+// for ~16ms), and two looks are a poll interval apart. A look that is not
+// blocked, or blocked with another kind, starts over.
+type StartupWatch struct {
+	pending bool   // the previous look was a status-only blocker
+	kind    string // its kind as reported; "" is a kind
+}
+
+// Look takes the wait's next look and says whether the startup has an outcome
+// yet.
+func (w *StartupWatch) Look(o StartupObservation) (Startup, bool) {
 	switch {
 	case o.Handle != "":
 		return Startup{Status: StartupAdopted, Handle: o.Handle}, true
 	case o.BlockGone:
 		return Startup{Status: StartupExited, Note: "the block closed before the agent was adopted"}, true
 	}
-	if awaiting, ok := o.Activity.(AwaitingUser); ok {
-		switch {
-		case awaiting.Trust == detect.TrustHooks:
-			return Startup{Status: StartupTrust, Note: "Codex stopped on \"Hooks need review\": the user must approve the hooks with /hooks in that pane (nobody approves them for the user); until then it runs none of the adapter's hooks and is never adopted. A summon without --harness passes over a Codex whose hooks are unapproved"}, true
-		case awaiting.Trust != "":
-			return Startup{Status: StartupTrust, Note: fmt.Sprintf("the user must answer %q in that pane", awaiting.TrustText)}, true
-		default:
-			note := "the agent waits on the user"
-			if awaiting.Kind != "" {
-				note += " (" + awaiting.Kind + ")"
-			}
-			return Startup{Status: StartupBlocked, Note: note}, true
-		}
+	awaiting, ok := o.Activity.(AwaitingUser)
+	if !ok {
+		w.pending = false
+		return Startup{}, false
 	}
-	return Startup{}, false
+	switch {
+	case awaiting.Trust == detect.TrustHooks:
+		return Startup{Status: StartupTrust, Note: "Codex stopped on \"Hooks need review\": the user must approve the hooks with /hooks in that pane (nobody approves them for the user); until then it runs none of the adapter's hooks and is never adopted. A summon without --harness passes over a Codex whose hooks are unapproved"}, true
+	case awaiting.Trust != "":
+		return Startup{Status: StartupTrust, Note: fmt.Sprintf("the user must answer %q in that pane", awaiting.TrustText)}, true
+	case awaiting.Cause == AwaitStatus && !awaiting.SelfDenying && !(w.pending && w.kind == awaiting.Kind):
+		w.pending, w.kind = true, awaiting.Kind
+		return Startup{}, false
+	}
+	note := "the agent waits on the user"
+	if awaiting.Kind != "" {
+		note += " (" + awaiting.Kind + ")"
+	}
+	return Startup{Status: StartupBlocked, Note: note}, true
 }
 
 // StartupTimedOut is the outcome when nothing was decided in time.

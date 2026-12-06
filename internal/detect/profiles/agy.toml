@@ -55,5 +55,9 @@ name = "plan_review"
 [[states]]
 name = "permission"
 [[states]]
+name = "sign_in_menu"
+[[states]]
+name = "signing_in"
+[[states]]
 name = "trust_folder"
 unsupported = "no rex capture of an agy folder-trust dialog exists; the adapter starts agy with --settings carrying the folder's trust (internal/trust), and the only earlier test borrowed Codex's phrase"
