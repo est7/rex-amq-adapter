@@ -1559,6 +1559,14 @@ finished, `trust_screen`
 (a folder-trust, hooks, settings, or project MCP-server approval dialog on the block's screen), `blocked` (the program reports
 it), `exited` (the block is gone), or `timeout` (30 s unless `--timeout`). It
 names a block, not a window, so it also works for a peer placed in another tab.
+A trust dialog belongs to its harness: the screen is judged by the profile of
+the harness the caller launched there (`agent summon`, `consult`, `epic open`,
+`council`, `revive`) or of the agent the block's record names, else by the one
+whose app the block's OSC status names in its app or effective app (both, when
+both are known, must name the same harness). `agent await` launches nothing,
+so on a block no record or status identifies it reports no dialog: a pane that
+only quotes the question (a shell printing it, a log, a diff) and stays open
+with no other outcome waits on to `timeout`.
 The decision is `core.StartupWatch`, one per wait. What the screen shows (a
 trust dialog, a self-denying countdown), adoption, and exit decide on the look
 that sees them; a blocked status with nothing on screen to back it is reported

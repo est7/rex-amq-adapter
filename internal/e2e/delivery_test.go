@@ -45,15 +45,27 @@ func TestAwaitReportsWhatBecameOfAStartedAgent(t *testing.T) {
 		script string
 		code   int
 		want   string
+		shown  string // on screen before the wait starts
 	}{
-		{"exited", "exit 0", 7, `"status":"exited"`},
-		{"trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`},
-		{"blocked", "printf '\\033]7501;state=blocked:kind=permission\\033\\\\'; sleep 30", 7, `"status":"blocked"`},
-		{"silent", "sleep 30", 7, `"status":"timeout"`},
+		{"exited", "exit 0", 7, `"status":"exited"`, ""},
+		// Nothing launched these panes, so only a status naming the app
+		// identifies the harness whose dialog it is. The quoted case waits
+		// until the question is on screen, so its timeout is no early one.
+		{"trust", "printf '\\033]7501;state=idle:app=codex\\033\\\\Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`, ""},
+		{"quoted trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"timeout"`, "Do you trust the contents"},
+		{"blocked", "printf '\\033]7501;state=blocked:kind=permission\\033\\\\'; sleep 30", 7, `"status":"blocked"`, ""},
+		{"silent", "sleep 30", 7, `"status":"timeout"`, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out, code := w.adapterRun("agent", "await", w.program(c.script), "--timeout", "2s")
+			block := w.program(c.script)
+			if c.shown != "" {
+				w.until("the screen of "+block, 20*time.Second, func() bool {
+					screen, err := w.rexErr("capture", "-b", block, "--trim")
+					return err == nil && strings.Contains(screen, c.shown)
+				})
+			}
+			out, code := w.adapterRun("agent", "await", block, "--timeout", "2s")
 			if code != c.code || !strings.Contains(out, c.want) {
 				t.Fatalf("code=%d out=%s, want %d %s", code, out, c.code, c.want)
 			}
