@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/est7/rex-amq-adapter/internal/app"
 	"github.com/est7/rex-amq-adapter/internal/store"
 )
 
@@ -75,15 +76,19 @@ func TestConsultBootstrapFence(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("fence entries %v", entries)
 	}
-	// Outside the consult the same command passes the guard.
+	// Outside the consult the same command passes the consult fence. The
+	// human guard may still refuse it when `go test` itself runs under an
+	// agent harness; that guard is TestHumanGate's, not this test's.
 	out, err := exec.Command(bin, "trust", "grant", "/tmp", "--dry-run", "--json").CombinedOutput()
 	var env struct {
 		Error *struct {
-			Code string `json:"code"`
+			Details struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(out, &env)
-	if env.Error != nil && env.Error.Code == "guard_denied" {
+	if env.Error != nil && env.Error.Details.Reason == app.GuardConsult {
 		t.Errorf("the user was fenced: %v %s", err, out)
 	}
 	// A second bootstrap of the same launch is refused: one process only.
