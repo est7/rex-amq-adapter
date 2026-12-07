@@ -47,7 +47,10 @@ func TestAwaitReportsWhatBecameOfAStartedAgent(t *testing.T) {
 		want   string
 	}{
 		{"exited", "exit 0", 7, `"status":"exited"`},
-		{"trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`},
+		// Nothing launched these panes, so only a status naming the app
+		// identifies the harness whose dialog it is.
+		{"trust", "printf '\\033]7501;state=idle:app=codex\\033\\\\Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"trust_screen"`},
+		{"quoted trust", "printf 'Do you trust the contents of this directory?\\n'; sleep 30", 7, `"status":"timeout"`},
 		{"blocked", "printf '\\033]7501;state=blocked:kind=permission\\033\\\\'; sleep 30", 7, `"status":"blocked"`},
 		{"silent", "sleep 30", 7, `"status":"timeout"`},
 	}
