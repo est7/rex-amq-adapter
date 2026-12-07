@@ -150,8 +150,8 @@ type Verdict struct {
 	// with only line breaks added). OursInBox implies it. A caller asking
 	// whether the doorbell is gone reads this, never !OursInBox.
 	MayHoldDoorbell bool
-	Dialog    Dialog
-	Override  Override
+	Dialog          Dialog
+	Override        Override
 	// Blocker is set when the agent waits on the user: a blocked status no
 	// override reads as at rest, or a self-denying countdown.
 	Blocker Blocker

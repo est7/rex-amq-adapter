@@ -65,7 +65,9 @@ The lead of a delivery Epic runs its goal contract with skill `run-goal`:
   Checkpoints.
 - Keep one reviewer of another model family for every Slice:
   `rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
-  naming each branch and its base. Fix each must-fix as a new Checkpoint.
+  naming each branch and its base. Rule on each finding per `run-goal`: fix
+  with a new Checkpoint, reject with evidence, or hold, with at most one
+  follow-up.
 - Record each stage change in the view (below).
 - End with `rex-amq-adapter epic handback @<file>`.
 
