@@ -1,0 +1,256 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/est7/rex-amq-adapter/internal/store"
+)
+
+// ownerWorld is attentionWorld (lead codex-01 of the Epic session:s, its Hub
+// hub, and the Hub's personal agent claude-09) with a second live personal
+// agent of the Hub, claude-05, that the user spoke to after claude-09 and
+// that also wins the handle tie-break: the Hub's most recent personal agent
+// is claude-05 whatever the Epic's owner is. The Epic's lifecycle names
+// owner as the personal agent that opened it ("" for an Epic opened outside
+// Rex), and Diagnostics is captured.
+func ownerWorld(t *testing.T, owner core.Handle) (e Env, key core.SessionKey, hub string, diag *bytes.Buffer) {
+	t.Helper()
+	e, key, hub = attentionWorld(t)
+	hubKey := core.NewHubKey(fakeServer, hub)
+	if err := e.Store.PutEpicLifecycle(store.EpicLifecycle{SessionID: key.SessionID, Server: key.Server, Hub: hubKey, PersonalHandle: owner, State: store.EpicOpened}); err != nil {
+		t.Fatal(err)
+	}
+	putHub(t, e, "session:p", hubKey)
+	putHub(t, e, "session:p5", hubKey)
+	add(t, e, seed{Handle: "claude-05", Kind: core.Claude, Role: core.PersonalRole, Server: fakeServer, BlockID: "block:p5",
+		SessionID: "session:p5", Cwd: hub, AgentPID: os.Getpid(), AdoptedAt: e.Now()})
+	e.touchActivity(context.Background(), recordNamed(t, e, "claude-05"))
+	if got, ok := e.mostRecent([]agent{recordNamed(t, e, "claude-05"), recordNamed(t, e, "claude-09")}); !ok || got.Handle != "claude-05" {
+		t.Fatalf("the world's most recent personal agent is %s, want claude-05", got.Handle)
+	}
+	diag = &bytes.Buffer{}
+	old := Diagnostics
+	Diagnostics = diag
+	t.Cleanup(func() { Diagnostics = old })
+	return e, key, hub, diag
+}
+
+// hubRings is how many doorbells for the Hub's inbox h holds.
+func hubRings(t *testing.T, e Env, h core.Handle) (n int) {
+	t.Helper()
+	for _, m := range unreadMail(t, e, h) {
+		if strings.Contains(m, `"subject": "notify hub:`) {
+			n++
+		}
+	}
+	return n
+}
+
+// wantRings fails unless claude-09 and claude-05 hold owner and other
+// doorbells, and nothing in Diagnostics says a ring failed.
+func wantRings(t *testing.T, e Env, diag *bytes.Buffer, owner, other int) {
+	t.Helper()
+	if got09, got05 := hubRings(t, e, "claude-09"), hubRings(t, e, "claude-05"); got09 != owner || got05 != other {
+		t.Errorf("rings: claude-09 %d, claude-05 %d; want %d and %d", got09, got05, owner, other)
+	}
+	if strings.Contains(diag.String(), "ring the Hub") {
+		t.Errorf("a ring failed:\n%s", diag)
+	}
+}
+
+// waitOnTheHuman marks codex-03 of the Epic blocked on the user past
+// StuckFor and lets the watcher look, which keeps an attention entry.
+func waitOnTheHuman(t *testing.T, e Env, key core.SessionKey) {
+	t.Helper()
+	w := recordOf(t, e, "codex-03")
+	if err := e.Store.PutHealthMark(w.BlockID, store.HealthMark{BlockedSince: e.Now().Add(-time.Hour).UTC(), BlockedTold: true, BlockedBy: turnKey(w)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.watchAttention(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Epic's own personal agent (the one that opened it) hears each of its
+// Hub doorbells (a hand-back, an attention, and an amendment) even when the
+// user spoke to another personal agent of the Hub since.
+func TestHubDoorbellsRingTheEpicsOwnPersonalAgent(t *testing.T) {
+	e, key, hub, diag := ownerWorld(t, "claude-09")
+	ctx := context.Background()
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		t.Fatal(err)
+	}
+	wantRings(t, e, diag, 1, 0)
+	waitOnTheHuman(t, e, key)
+	wantRings(t, e, diag, 2, 0)
+	if _, err := e.Store.PutGrant(store.Grant{Asked: "fix it", RelayedBy: "claude-09", RelayedRole: core.GrantRolePersonal, RelayedAt: e.Now().UTC(), SessionID: key.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	// The Hub's Operator proposes to an Epic linked to it, from claude-09's
+	// pane, under no agent's process.
+	if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub), Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+		PreferredPersonal: "claude-09", Epic: key}); err != nil {
+		t.Fatal(err)
+	}
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: 9001}}, nil }
+	if _, err := e.ProposeAmendment(ctx, paneEnv("block:p"), AmendRequest{Session: key.SessionID, Asked: "merge it", OpID: "op-1"}); err != nil {
+		t.Fatal(err)
+	}
+	wantRings(t, e, diag, 3, 0)
+}
+
+// With its owner gone (departed, or its block unreachable), or with no
+// owner at all (an Epic opened outside Rex), a doorbell rings the Hub's
+// most recent live personal agent; with none live it rings nobody and the
+// inbox keeps the entry. An owner recorded only on the Hub's link to the
+// Epic is the owner too.
+func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
+	ctx := context.Background()
+	handBack := func(t *testing.T, e Env) {
+		t.Helper()
+		if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("owner departed", func(t *testing.T) {
+		e, _, _, diag := ownerWorld(t, "claude-09")
+		leave(t, e, "claude-09")
+		handBack(t, e)
+		wantRings(t, e, diag, 0, 1)
+	})
+	t.Run("owner unreachable", func(t *testing.T) {
+		e, _, _, diag := ownerWorld(t, "claude-09")
+		term := e.Rex.(*fakeTerm)
+		term.mu.Lock()
+		term.closed = append(term.closed, "block:p")
+		term.mu.Unlock()
+		handBack(t, e)
+		wantRings(t, e, diag, 0, 1)
+	})
+	t.Run("no owner", func(t *testing.T) {
+		e, _, _, diag := ownerWorld(t, "")
+		handBack(t, e)
+		wantRings(t, e, diag, 0, 1)
+	})
+	t.Run("owner on the link", func(t *testing.T) {
+		e, key, hub, diag := ownerWorld(t, "")
+		if err := e.Store.PutLink(core.Link{Hub: core.NewHubKey(fakeServer, hub), Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+			PreferredPersonal: "claude-09", Epic: key}); err != nil {
+			t.Fatal(err)
+		}
+		handBack(t, e)
+		wantRings(t, e, diag, 1, 0)
+	})
+	// claude-09 is first adopted at adopted; the Epic was opened (or linked)
+	// an hour ago by the claude-09 of that time.
+	recorded := func(t *testing.T, e Env, adopted time.Duration, onLink bool) {
+		t.Helper()
+		key, opened := core.SessionKey{Server: fakeServer, SessionID: "session:s"}, e.Now().Add(-time.Hour).UTC()
+		lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if onLink {
+			lc.PersonalHandle = ""
+			if err := e.Store.PutLink(core.Link{Hub: lc.Hub, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+				PreferredPersonal: "claude-09", Epic: key, CreatedAt: opened}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			lc.OpenedAt = opened
+		}
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+		s := seedOf(recordOf(t, e, "claude-09"))
+		s.FirstAdoptedAt = e.Now().Add(adopted).UTC()
+		if err := putSeed(e.Store, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, onLink := range []bool{false, true} {
+		where := map[bool]string{false: "lifecycle", true: "link"}[onLink]
+		t.Run("owner's handle taken afresh, on the "+where, func(t *testing.T) {
+			e, _, _, diag := ownerWorld(t, "claude-09")
+			recorded(t, e, 0, onLink)
+			handBack(t, e)
+			wantRings(t, e, diag, 0, 1)
+		})
+		t.Run("owner since before the record, on the "+where, func(t *testing.T) {
+			e, _, _, diag := ownerWorld(t, "claude-09")
+			recorded(t, e, -2*time.Hour, onLink)
+			handBack(t, e)
+			wantRings(t, e, diag, 1, 0)
+		})
+	}
+	t.Run("nobody live", func(t *testing.T) {
+		e, key, hub, diag := ownerWorld(t, "claude-09")
+		leave(t, e, "claude-09")
+		leave(t, e, "claude-05")
+		handBack(t, e)
+		wantRings(t, e, diag, 0, 0)
+		x, err := e.Store.HubInbox(hub)
+		if err != nil || len(x) != 1 || x[0].Kind != store.InboxHandBack || x[0].Epic != key.SessionID {
+			t.Errorf("the inbox: %+v %v; want the hand-back kept", x, err)
+		}
+	})
+}
+
+// A retry of a doorbell already rung answers from its record, even when its
+// owner left in between or the Epic's owner changed: nothing rings again,
+// and no ring fails as a reused event id.
+func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
+	e, key, hub, diag := ownerWorld(t, "claude-09")
+	ctx := context.Background()
+	if _, err := e.RecordHandBack(ctx, Location{Block: "block:o"}, "## Review queue\nPR #9\n"); err != nil {
+		t.Fatal(err)
+	}
+	wantRings(t, e, diag, 1, 0)
+	x, err := e.Store.HubInbox(hub)
+	if err != nil || len(x) != 1 || x[0].Epic != key.SessionID {
+		t.Fatalf("the inbox: %+v %v", x, err)
+	}
+	e.ringHub(ctx, x[0])
+	wantRings(t, e, diag, 1, 0)
+	leave(t, e, "claude-09")
+	e.ringHub(ctx, x[0])
+	wantRings(t, e, diag, 1, 0)
+	lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.PersonalHandle = "claude-05"
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
+	e.ringHub(ctx, x[0])
+	wantRings(t, e, diag, 1, 0)
+	if strings.Contains(diag.String(), "event_id_reused") {
+		t.Errorf("the retry was refused as a reused event id:\n%s", diag)
+	}
+}
+
+// `hub notify` from an outside producer keeps its rule: the Hub's most
+// recent personal agent, or the one --personal names, whoever owns the
+// Hub's Epics.
+func TestHubNotifyIgnoresTheEpicsOwner(t *testing.T) {
+	e, _, hub, _ := ownerWorld(t, "claude-09")
+	for _, c := range []struct {
+		r    NotifyRequest
+		want core.Handle
+	}{
+		{NotifyRequest{Ref: "inbox:1", EventID: "ev-hub", Hub: hub}, "claude-05"},
+		{NotifyRequest{Ref: "timer:1", EventID: "ev-any"}, "claude-05"},
+		{NotifyRequest{Ref: "inbox:2", EventID: "ev-named", Hub: hub, Personal: "claude-09"}, "claude-09"},
+	} {
+		if res, err := notify(t, e, c.r); err != nil || res.Status != NotifyNotified || res.To != c.want {
+			t.Errorf("%+v: %+v %v, want %s", c.r, res, err, c.want)
+		}
+	}
+}
