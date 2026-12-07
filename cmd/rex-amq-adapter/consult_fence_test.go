@@ -50,6 +50,13 @@ func TestConsultBootstrapFence(t *testing.T) {
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The control: what the guards say of the command before any consult's
+	// process is fenced. It passes in a user's shell; under an agent harness
+	// the human guard refuses it (human_only), which is TestHumanGate's.
+	control := outsideRefusal(t, bin)
+	if control.Reason == app.GuardConsult {
+		t.Fatalf("fenced before any consult ran: %+v", control)
+	}
 	cmd := exec.Command(bin, "__internal", "consult-exec", "rcpt", "--", "/bin/sh", probe)
 	cmd.Env = os.Environ()
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -76,23 +83,38 @@ func TestConsultBootstrapFence(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("fence entries %v", entries)
 	}
-	// Outside the consult the same command passes the consult fence. The
-	// human guard may still refuse it when `go test` itself runs under an
-	// agent harness; that guard is TestHumanGate's, not this test's.
-	out, err := exec.Command(bin, "trust", "grant", "/tmp", "--dry-run", "--json").CombinedOutput()
-	var env struct {
-		Error *struct {
-			Details struct {
-				Reason string `json:"reason"`
-			} `json:"details"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(out, &env)
-	if env.Error != nil && env.Error.Details.Reason == app.GuardConsult {
-		t.Errorf("the user was fenced: %v %s", err, out)
+	// Outside the consult the same command meets the guards as before it.
+	if got := outsideRefusal(t, bin); got != control {
+		t.Errorf("the user was fenced: %+v, before the consult %+v", got, control)
 	}
 	// A second bootstrap of the same launch is refused: one process only.
 	if out, err := exec.Command(bin, "__internal", "consult-exec", "rcpt", "--", "/bin/true").CombinedOutput(); err == nil {
 		t.Errorf("a second bootstrap ran: %s", out)
 	}
+}
+
+// refusal is how the guards answered a command: its error code and reason,
+// both "" when it ran.
+type refusal struct{ Code, Reason string }
+
+// outsideRefusal runs bin's `trust grant --dry-run`, a human-only command,
+// from the test's own process, outside any consult.
+func outsideRefusal(t *testing.T, bin string) refusal {
+	t.Helper()
+	out, _ := exec.Command(bin, "trust", "grant", "/tmp", "--dry-run", "--json").CombinedOutput()
+	var env struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Details struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil {
+		t.Fatalf("trust grant: %v %s", err, out)
+	}
+	if env.Error == nil {
+		return refusal{}
+	}
+	return refusal{Code: env.Error.Code, Reason: env.Error.Details.Reason}
 }
