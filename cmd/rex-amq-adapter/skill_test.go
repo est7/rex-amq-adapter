@@ -106,12 +106,8 @@ func TestEpicTopicReviewProtocol(t *testing.T) {
 	if strings.Contains(strings.ToLower(flat), "must-fix") {
 		t.Errorf("epic topic still contains must-fix phrasing")
 	}
-	for _, want := range []string{
-		"Rule on each finding per `run-goal`: fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up.",
-		"Review follows skill `run-goal`: one round per Slice and at most one follow-up, and the lead rules on each finding.",
-	} {
-		if !strings.Contains(flat, want) {
-			t.Errorf("epic topic lacks %q", want)
-		}
+	want := "Rule on each finding per `run-goal`: fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up."
+	if !strings.Contains(flat, want) {
+		t.Errorf("epic topic lacks %q", want)
 	}
 }

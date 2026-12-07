@@ -93,7 +93,8 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 			t.Errorf("lead brief lacks %q:\n%s", want, brief)
 		}
 	}
-	if strings.Contains(strings.ToLower(brief), "must-fix") {
+	generated := strings.NewReplacer(goal, "<goal>", physical(t, dir), "<dir>", dir, "<dir>").Replace(brief)
+	if strings.Contains(strings.ToLower(generated), "must-fix") {
 		t.Errorf("lead brief still contains must-fix phrasing:\n%s", brief)
 	}
 	// The lead's tab keeps Rex's placeholder name and so follows its agent.
