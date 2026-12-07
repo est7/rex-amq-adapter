@@ -94,3 +94,20 @@ func TestSkillTopicFilesAreEmbedded(t *testing.T) {
 		t.Error("internal/guide/skill.md, the old single-file guide, is still in the tree")
 	}
 }
+
+// The epic topic teaches the lead-ruling review protocol (no leftover must-fix
+// phrasing) while staying within the per-topic size cap.
+func TestEpicTopicReviewProtocol(t *testing.T) {
+	tp, ok := guide.Find("epic")
+	if !ok {
+		t.Fatal("missing epic topic")
+	}
+	flat := strings.Join(strings.Fields(tp.Markdown), " ")
+	if strings.Contains(strings.ToLower(flat), "must-fix") {
+		t.Errorf("epic topic still contains must-fix phrasing")
+	}
+	want := "Rule on each finding per `run-goal`: fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up."
+	if !strings.Contains(flat, want) {
+		t.Errorf("epic topic lacks %q", want)
+	}
+}

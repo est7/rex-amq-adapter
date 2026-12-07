@@ -83,10 +83,19 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	// either exit, so a run whose Slices are all blocked hands back instead
 	// of asking for more work (codex-01's s5 review).
 	brief := orch.Command[len(orch.Command)-1]
-	for _, want := range []string{"/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant.", "Done when every DONE WHEN line holds on fresh evidence", "or when every Slice left is blocked (a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me."} {
+	for _, want := range []string{
+		"/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant.",
+		"Done when every DONE WHEN line holds on fresh evidence",
+		"or when every Slice left is blocked (a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me.",
+		"rule on each finding per run-goal (fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up)",
+	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("lead brief lacks %q:\n%s", want, brief)
 		}
+	}
+	generated := strings.NewReplacer(goal, "<goal>", physical(t, dir), "<dir>", dir, "<dir>").Replace(brief)
+	if strings.Contains(strings.ToLower(generated), "must-fix") {
+		t.Errorf("lead brief still contains must-fix phrasing:\n%s", brief)
 	}
 	// The lead's tab keeps Rex's placeholder name and so follows its agent.
 	if tab, ok, err := e.Store.Tab("window:epic-1-1"); err != nil || ok && tab.Mode != core.WindowAuto {
