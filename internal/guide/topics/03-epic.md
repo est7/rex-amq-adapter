@@ -161,8 +161,9 @@ rex-amq-adapter hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 
 `hub inbox` needs no Rex. It keeps each hand-back once (`handback`, its body
 the whole report), `attention` rows (`waiting_on_the_human`, `lead_departed`),
-and your own messages (`operator`), and rings the Hub's personal agent;
-`--epic` and `--kind` narrow it. `hub send` and `hub reply` keep your words and
+and your own messages (`operator`), and rings the personal agent that
+opened the Epic, or the Hub's most recently active one when that agent is
+gone; `--epic` and `--kind` narrow it. `hub send` and `hub reply` keep your words and
 mail them to the linked Epic's live lead directly, as a control directive; a
 retry with the same `--op-id` sends it once.
 

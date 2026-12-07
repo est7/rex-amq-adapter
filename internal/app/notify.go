@@ -38,9 +38,13 @@ type Notify struct {
 	// own marks the adapter's own doorbell for an entry of the Hub's inbox
 	// (ringHub), which no outside producer can ask for. hubKey is that
 	// entry's Hub with its Rex server: two Hubs on different servers may
-	// share a directory, and only the entry's own rings.
+	// share a directory, and only the entry's own rings. prefer is the
+	// entry's Epic's own personal agent, rung while it is among the live
+	// ones; unlike personal it narrows nothing and is no part of the record
+	// a replay is checked against, so a retry after it left still dedupes.
 	own    bool
 	hubKey core.HubKey
+	prefer core.Handle
 }
 
 // Limits on what a producer passes through: ids short enough for a subject
@@ -171,7 +175,9 @@ type NotifyResult struct {
 // never reports a delivery outside what it asked for. With no live personal agent it
 // sends nothing and says so (no error); with more than one that --hub and
 // --personal leave, it rings the one the user spoke to last (its most
-// recent prompt, else its latest lease), never all of them.
+// recent prompt, else its latest lease), never all of them. The Hub's own
+// doorbell (ringHub) rings its Epic's personal agent first while that one
+// is live.
 //
 // Delivery is at least once: a run that dies after amq delivered and before
 // the record is written sends again on retry.
@@ -218,9 +224,14 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 	if err != nil {
 		return res, err
 	}
-	// Several live personal agents of the Hub: the one the user spoke to
-	// last rings (C26).
-	target, ok := e.mostRecent(targets)
+	// Several live personal agents of the Hub: the Epic's own rings for its
+	// doorbell, else the one the user spoke to last (C26).
+	target, ok := agent{}, false
+	if i := slices.IndexFunc(targets, func(r agent) bool { return n.prefer != "" && r.Handle == n.prefer }); i >= 0 {
+		target, ok = targets[i], true
+	} else {
+		target, ok = e.mostRecent(targets)
+	}
 	if !ok {
 		res.Status = NotifyNoLivePersonal
 		return res, nil

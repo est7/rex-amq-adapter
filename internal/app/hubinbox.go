@@ -15,8 +15,8 @@ import (
 // Operator whether or not a personal agent was live to hear it: each
 // hand-back as it is recorded (noteHandBackInHub), and each wait on the user
 // and lead departure the session's watcher sees (noteAttentionInHub). A new
-// entry rings the Hub's personal agent the user spoke to last (ringHub). The
-// Operator reads it with `hub inbox`, from anywhere, Rex down included
+// entry rings the Epic's own personal agent, else the Hub's personal agent
+// the user spoke to last (ringHub). The Operator reads it with `hub inbox`, from anywhere, Rex down included
 // (ReadHubInbox).
 
 // epicHub is the Hub the Epic session belongs to: the one its lifecycle
@@ -145,21 +145,48 @@ func (e Env) keepAttentionInHub(ctx context.Context, rec agent, event, key, body
 	return &x, nil
 }
 
-// ringHub rings the personal agent of x's Hub the user spoke to last that x,
-// an entry of its inbox, is there: once per entry (the notification is
-// recorded under the entry's dedupe key, so a retry rings again only when
-// the first ring went unrecorded). With no live personal agent nothing
-// rings; the inbox keeps the entry. A failure is reported, never returned:
-// the entry is kept.
+// ringHub rings a personal agent of x's Hub that x, an entry of its inbox,
+// is there: the Epic's own (epicOwner) while it is live, else the one the
+// user spoke to last. It rings once per entry (the notification is recorded
+// under the entry's dedupe key, so a retry rings again only when the first
+// ring went unrecorded, and answers from the record even when the owner
+// left since). With no live personal agent nothing rings; the inbox keeps
+// the entry. A failure is reported, never returned: the entry is kept.
 func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 	if x.HubKey == "" || x.Seq == 0 {
 		return
 	}
 	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: "hub-inbox:" + x.DedupeKey, hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
-		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
+		prefer: e.epicOwner(x), summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
 	if _, err := e.NotifyPersonal(ctx, n); err != nil {
 		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
 	}
+}
+
+// epicOwner is the personal agent that owns x's Epic: the one that opened
+// it (its lifecycle's personal_handle), else the one whose link put the
+// Epic in x's Hub (the link's preferred_personal); "" for an Epic opened
+// outside Rex and never linked by a personal agent. It orders who hears a
+// doorbell and grants nothing. A store it cannot read is reported and
+// leaves the doorbell to the Hub's most recent personal agent.
+func (e Env) epicOwner(x store.HubInboxEntry) core.Handle {
+	lc, ok, err := e.Store.EpicLifecycle(x.Epic)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
+		return ""
+	}
+	if ok && lc.PersonalHandle != "" {
+		return lc.PersonalHandle
+	}
+	links, err := e.linksToEpic(x.Epic)
+	if err != nil {
+		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
+		return ""
+	}
+	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == x.HubKey && l.PreferredPersonal != "" }); i >= 0 {
+		return links[i].PreferredPersonal
+	}
+	return ""
 }
 
 // latestHandBackSeq is the Epic's latest hand-back's Seq, 0 for none.
