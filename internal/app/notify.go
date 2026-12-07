@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -40,11 +41,14 @@ type Notify struct {
 	// entry's Hub with its Rex server: two Hubs on different servers may
 	// share a directory, and only the entry's own rings. prefer is the
 	// entry's Epic's own personal agent, rung while it is among the live
-	// ones; unlike personal it narrows nothing and is no part of the record
-	// a replay is checked against, so a retry after it left still dedupes.
-	own    bool
-	hubKey core.HubKey
-	prefer core.Handle
+	// ones (preferredTarget), and preferSince when it was recorded so;
+	// unlike personal they narrow nothing and are no part of the record a
+	// replay is checked against, so a retry after the owner left still
+	// dedupes.
+	own         bool
+	hubKey      core.HubKey
+	prefer      core.Handle
+	preferSince time.Time
 }
 
 // Limits on what a producer passes through: ids short enough for a subject
@@ -226,10 +230,8 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 	}
 	// Several live personal agents of the Hub: the Epic's own rings for its
 	// doorbell, else the one the user spoke to last (C26).
-	target, ok := agent{}, false
-	if i := slices.IndexFunc(targets, func(r agent) bool { return n.prefer != "" && r.Handle == n.prefer }); i >= 0 {
-		target, ok = targets[i], true
-	} else {
+	target, ok := preferredTarget(targets, n)
+	if !ok {
 		target, ok = e.mostRecent(targets)
 	}
 	if !ok {
@@ -267,6 +269,20 @@ func (e Env) notifyPersonal(ctx context.Context, n Notify, dryRun bool) (NotifyR
 		fmt.Fprintf(Diagnostics, "notify %s: the waker: %v\n", target.Handle, err)
 	}
 	return res, nil
+}
+
+// preferredTarget is n's preferred personal agent among targets: the one
+// of n.prefer's handle, unless that handle was first adopted after
+// n.preferSince, when it is another agent that took the handle once the
+// owner's was freed. A record without either time is taken at its handle.
+func preferredTarget(targets []agent, n Notify) (agent, bool) {
+	i := slices.IndexFunc(targets, func(r agent) bool {
+		return n.prefer != "" && r.Handle == n.prefer && (n.preferSince.IsZero() || r.FirstAdoptedAt.IsZero() || !r.FirstAdoptedAt.After(n.preferSince))
+	})
+	if i < 0 {
+		return agent{}, false
+	}
+	return targets[i], true
 }
 
 // livePersonals is every live, placed personal agent whose block Rex still

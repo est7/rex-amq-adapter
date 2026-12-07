@@ -2225,7 +2225,8 @@ at a trailing line with no newline; the next writer cuts such a line off.
 Each entry kept for a hand-back as it is recorded, a wait, or a lead's
 departure rings the Epic's own personal agent (the lifecycle's
 `personal_handle`, else the `preferred_personal` of the Hub's link to the
-Epic) while it is live, else the Hub's personal agent the user spoke to last
+Epic; a handle first adopted after the Epic opened, or after the link was
+made, is another agent that took the freed handle) while it is live, else the Hub's personal agent the user spoke to last
 (`ringHub`, through `hub notify`'s path with the entry's dedupe key as its
 event id; the owner is a preference outside the replay record, so a retry
 after the owner left still dedupes), after every lock is released; with

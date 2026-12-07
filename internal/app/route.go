@@ -8,9 +8,10 @@ import (
 	"github.com/est7/rex-amq-adapter/internal/core"
 )
 
-// A Hub's personal agents share its Epics (C26): the Hub inbox rings
-// whichever of them was last with the user (recency), not the one tab that
-// opened the Epic.
+// A Hub's personal agents share its Epics (C26): a doorbell no Epic owns
+// (`hub notify`) rings whichever of them was last with the user (recency),
+// and the Hub inbox rings an Epic's own personal agent while it is live,
+// falling back to recency (ringHub).
 
 // TouchActivity records that the user spoke to personal agent rec now (its
 // user-prompt-submit hook): what makes it the Hub's most recent. A failure

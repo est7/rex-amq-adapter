@@ -147,6 +147,48 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 		handBack(t, e)
 		wantRings(t, e, diag, 1, 0)
 	})
+	// claude-09 is first adopted at adopted; the Epic was opened (or linked)
+	// an hour ago by the claude-09 of that time.
+	recorded := func(t *testing.T, e Env, adopted time.Duration, onLink bool) {
+		t.Helper()
+		key, opened := core.SessionKey{Server: fakeServer, SessionID: "session:s"}, e.Now().Add(-time.Hour).UTC()
+		lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if onLink {
+			lc.PersonalHandle = ""
+			if err := e.Store.PutLink(core.Link{Hub: lc.Hub, Personal: core.SessionKey{Server: fakeServer, SessionID: "session:p"},
+				PreferredPersonal: "claude-09", Epic: key, CreatedAt: opened}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			lc.OpenedAt = opened
+		}
+		if err := e.Store.PutEpicLifecycle(lc); err != nil {
+			t.Fatal(err)
+		}
+		s := seedOf(recordOf(t, e, "claude-09"))
+		s.FirstAdoptedAt = e.Now().Add(adopted).UTC()
+		if err := putSeed(e.Store, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, onLink := range []bool{false, true} {
+		where := map[bool]string{false: "lifecycle", true: "link"}[onLink]
+		t.Run("owner's handle taken afresh, on the "+where, func(t *testing.T) {
+			e, _, _, diag := ownerWorld(t, "claude-09")
+			recorded(t, e, 0, onLink)
+			handBack(t, e)
+			wantRings(t, e, diag, 0, 1)
+		})
+		t.Run("owner since before the record, on the "+where, func(t *testing.T) {
+			e, _, _, diag := ownerWorld(t, "claude-09")
+			recorded(t, e, -2*time.Hour, onLink)
+			handBack(t, e)
+			wantRings(t, e, diag, 1, 0)
+		})
+	}
 	t.Run("nobody live", func(t *testing.T) {
 		e, key, hub, diag := ownerWorld(t, "claude-09")
 		leave(t, e, "claude-09")
@@ -161,8 +203,8 @@ func TestHubDoorbellFallsBackWithoutALiveOwner(t *testing.T) {
 }
 
 // A retry of a doorbell already rung answers from its record, even when its
-// owner left in between: nothing rings again, and no ring fails as a reused
-// event id.
+// owner left in between or the Epic's owner changed: nothing rings again,
+// and no ring fails as a reused event id.
 func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
 	e, key, hub, diag := ownerWorld(t, "claude-09")
 	ctx := context.Background()
@@ -177,6 +219,16 @@ func TestAHubDoorbellRetryAfterTheOwnerLeftIsDeduped(t *testing.T) {
 	e.ringHub(ctx, x[0])
 	wantRings(t, e, diag, 1, 0)
 	leave(t, e, "claude-09")
+	e.ringHub(ctx, x[0])
+	wantRings(t, e, diag, 1, 0)
+	lc, _, err := e.Store.EpicLifecycle(key.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.PersonalHandle = "claude-05"
+	if err := e.Store.PutEpicLifecycle(lc); err != nil {
+		t.Fatal(err)
+	}
 	e.ringHub(ctx, x[0])
 	wantRings(t, e, diag, 1, 0)
 	if strings.Contains(diag.String(), "event_id_reused") {

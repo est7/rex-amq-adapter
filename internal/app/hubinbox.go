@@ -157,7 +157,8 @@ func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 		return
 	}
 	n := Notify{ref: "hub:" + strconv.FormatInt(x.Seq, 10), eventID: "hub-inbox:" + x.DedupeKey, hub: x.HubKey.Dir(), hubKey: x.HubKey, own: true,
-		prefer: e.epicOwner(x), summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
+		summary: oneLine(x.Kind+" "+x.Subject+" from "+x.Epic, notifySummaryMax)}
+	n.prefer, n.preferSince = e.epicOwner(x)
 	if _, err := e.NotifyPersonal(ctx, n); err != nil {
 		fmt.Fprintf(Diagnostics, "ring the Hub's personal agent for inbox entry %d: %v\n", x.Seq, err)
 	}
@@ -166,27 +167,30 @@ func (e Env) ringHub(ctx context.Context, x store.HubInboxEntry) {
 // epicOwner is the personal agent that owns x's Epic: the one that opened
 // it (its lifecycle's personal_handle), else the one whose link put the
 // Epic in x's Hub (the link's preferred_personal); "" for an Epic opened
-// outside Rex and never linked by a personal agent. It orders who hears a
-// doorbell and grants nothing. A store it cannot read is reported and
-// leaves the doorbell to the Hub's most recent personal agent.
-func (e Env) epicOwner(x store.HubInboxEntry) core.Handle {
+// outside Rex and never linked by a personal agent. since is when that
+// record was made (the Epic's opening, the link's creation; zero when not
+// recorded): a handle freed and adopted afresh after it names another
+// agent (preferredTarget). It orders who hears a doorbell and grants
+// nothing. A store it cannot read is reported and leaves the doorbell to
+// the Hub's most recent personal agent.
+func (e Env) epicOwner(x store.HubInboxEntry) (owner core.Handle, since time.Time) {
 	lc, ok, err := e.Store.EpicLifecycle(x.Epic)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
-		return ""
+		return "", time.Time{}
 	}
 	if ok && lc.PersonalHandle != "" {
-		return lc.PersonalHandle
+		return lc.PersonalHandle, lc.OpenedAt
 	}
 	links, err := e.linksToEpic(x.Epic)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "the owner of %s for inbox entry %d: %v\n", x.Epic, x.Seq, err)
-		return ""
+		return "", time.Time{}
 	}
 	if i := slices.IndexFunc(links, func(l core.Link) bool { return l.Hub == x.HubKey && l.PreferredPersonal != "" }); i >= 0 {
-		return links[i].PreferredPersonal
+		return links[i].PreferredPersonal, links[i].CreatedAt
 	}
-	return ""
+	return "", time.Time{}
 }
 
 // latestHandBackSeq is the Epic's latest hand-back's Seq, 0 for none.
