@@ -136,10 +136,22 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 		return p.Text
 	}
 	personal, arch := role("personal"), role("architect")
-	for _, want := range []string{"`--crew design`", "no `--crew`", "at most 3", "You own the crew choice"} {
+	for _, want := range []string{"`--crew design`", "no `--crew`", "skill `run-goal`", "You own the crew choice", "the Hub's standing instruction"} {
 		if !strings.Contains(personal, want) {
 			t.Errorf("personal prompt lacks %q", want)
 		}
+	}
+	// run-goal owns the Slice count; reading an Epic's diffs is no one-way
+	// door; closing defers to the Hub's standing instruction.
+	for _, gone := range []string{"at most 3", "read an Epic's code or diffs", "Never close one on your own"} {
+		if strings.Contains(personal, gone) {
+			t.Errorf("personal prompt still says %q", gone)
+		}
+	}
+	// The implementer points at run-goal instead of restating its git
+	// procedure.
+	if impl := role("implementer"); strings.Contains(strings.ToLower(impl), "submodule") || !strings.Contains(impl, "skill `run-goal`") {
+		t.Errorf("implementer prompt restates run-goal's git procedure:\n%s", impl)
 	}
 	for _, want := range []string{"`rex-amq-adapter agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`rex-amq-adapter epic handback @<report> --artifact"} {
 		if !strings.Contains(arch, want) {
