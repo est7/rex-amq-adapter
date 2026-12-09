@@ -85,7 +85,10 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 	// The design crew keeps the seal (carrying the brief's Assume: lines), the
 	// verbatim broadcast, members mailing only the lead, a debate bounded to
 	// one rebuttal round plus one for new facts, the idle-seat drop, and one
-	// closing round bound to the spec's sha256; it never numbers claims or votes.
+	// closing round bound to the spec's sha256. After a round spec.md changes
+	// only for located factual errors, batched per revision, never for a policy
+	// dissent, and at most three times; what is still open at the cap is
+	// reported as a known defect. It never numbers claims or votes.
 	for _, want := range []string{
 		"Members mail only the lead",
 		"The lead writes and holds its own proposal",
@@ -97,12 +100,17 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"`sign-off <sha256>` or a dissent of at most five lines naming that path and sha256",
 		"The report includes every dissent verbatim",
 		"if it idles again, the lead drops it",
+		"One closing round on the draft and one after each revision",
+		"only to fix a located factual error, never for a policy dissent",
+		"each revision fixes every located factual error then known, and needs a new round on its new sha256",
+		"After three revisions `spec.md` is final",
+		"each factual error still open, verbatim, as a known defect",
 	} {
 		if !strings.Contains(design.Text, want) {
 			t.Errorf("design conventions lack %q: %s", want, design.Text)
 		}
 	}
-	for _, gone := range []string{"C1", "ledger", "Ledger", "third", "Vote", "vote"} {
+	for _, gone := range []string{"C1", "ledger", "Ledger", "third", "Vote", "vote", "once at most"} {
 		if strings.Contains(design.Text, gone) {
 			t.Errorf("design conventions still have %q", gone)
 		}
