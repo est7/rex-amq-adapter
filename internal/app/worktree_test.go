@@ -47,7 +47,8 @@ func worktreeWorld(t *testing.T) (Env, *fakeTerm, Location, string, *gitSlotStub
 }
 
 // A delivery Epic in a git repository starts its lead in a worktree
-// git-slot allocated for it, on a new branch of the Epic's cut from HEAD,
+// git-slot allocated for it, on a new branch of the Epic's cut from HEAD
+// (the repository has no origin),
 // and says so in its result, its op record, and the lead's brief; the
 // Epic's recorded dir stays the main checkout. A retry under its op id
 // reports the same worktree and allocates nothing more.

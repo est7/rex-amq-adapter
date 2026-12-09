@@ -306,14 +306,17 @@ const (
 // worktreePlan is what epic open would ask git-slot for: the repository's
 // top level and the commit the Epic's branch starts at, or why there is no
 // worktree to take (none).
-type worktreePlan struct{ top, base, none string }
+type worktreePlan struct {
+	top, none string
+	base      WorktreeBase
+}
 
 // planWorktree runs every check of an Epic's worktree whose evidence
 // exists before anything is allocated, for an Epic of crewName in dir
 // (physical), so a dry run refuses what the open would: whether dir is in
 // a git work tree (Git's own answer; a lookup that could not finish is an
-// error), whether git-slot has goal 07's capabilities, and the HEAD the
-// branch starts at.
+// error), whether git-slot has goal 07's capabilities, and the commit the
+// branch starts at (freshBase).
 func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePlan, error) {
 	if crewName == designCrew {
 		return worktreePlan{none: noWorktreeDesign}, nil
@@ -337,11 +340,122 @@ func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePl
 			With("reason", "worktree_git_slot_outdated").With("git_slot", e.Slots.Bin).With("version", version).With("missing", missing).
 			WithHint("install a git-slot that publishes " + strings.Join(slotCapabilities, ", ") + " on `git-slot version --json`")
 	}
-	base, err := gitHead(ctx, dir)
+	base, err := freshBase(ctx, top, dir)
 	if err != nil {
 		return worktreePlan{}, err
 	}
 	return worktreePlan{top: top, base: base}, nil
+}
+
+// WorktreeBase is the commit an Epic's branch starts at (Commit) and where
+// it came from (From): origin's default branch as fetched by this open
+// ("origin/<branch>"), or the main checkout's "HEAD"; Fallback says why it
+// is HEAD.
+type WorktreeBase struct {
+	Commit   string `json:"commit"`
+	From     string `json:"from"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
+// baseNoOrigin is why a repository with no origin starts its Epic's branch
+// at HEAD, as it always has; any other Fallback is a failure to reach origin.
+const baseNoOrigin = "the repository has no remote named origin"
+
+// baseFetchTimeout bounds asking origin for its default branch and
+// fetching it, so an unreachable remote or a credential prompt costs the
+// open at most this much (and at most a third of its time left), never the
+// slot assign's share.
+const baseFetchTimeout = 20 * time.Second
+
+// freshBase is the commit an Epic's branch in the repository at top starts
+// at: the tip of origin's default branch, asked of origin and fetched into
+// its remote-tracking ref (the main checkout's branch, index, and files are
+// not touched), so a main checkout behind origin hands the lead no stale
+// code. With no origin, it is dir's HEAD, as before; when origin cannot be
+// asked or fetched, the open goes on from dir's HEAD and Fallback says why.
+// Only the open's own context ending is an error.
+func freshBase(ctx context.Context, top, dir string) (WorktreeBase, error) {
+	head := func(why string) (WorktreeBase, error) {
+		if err := ctx.Err(); err != nil {
+			return WorktreeBase{}, err
+		}
+		commit, err := gitHead(ctx, dir)
+		if err != nil {
+			return WorktreeBase{}, err
+		}
+		return WorktreeBase{Commit: commit, From: "HEAD", Fallback: why}, nil
+	}
+	_, stderr, err := gitOutput(ctx, top, "remote", "get-url", "origin")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && strings.Contains(stderr, "No such remote") {
+			return head(baseNoOrigin)
+		}
+		if ctx.Err() != nil {
+			return WorktreeBase{}, ctx.Err()
+		}
+		return head("reading origin's URL failed: " + gitFailure(err, stderr))
+	}
+	limit := baseFetchTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(dl)/3)
+	}
+	fctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	branch, why := originDefaultBranch(fctx, top)
+	if why != "" {
+		return head(timedOut(fctx, limit, why))
+	}
+	tracking := "refs/remotes/origin/" + branch
+	if _, stderr, err := gitNetOutput(fctx, top, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
+		return head(timedOut(fctx, limit, "fetching origin's "+branch+" failed: "+gitFailure(err, stderr)))
+	}
+	out, stderr, err := gitOutput(ctx, top, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
+	if err != nil {
+		return head("reading " + tracking + " after its fetch failed: " + gitFailure(err, stderr))
+	}
+	return WorktreeBase{Commit: strings.TrimSpace(out), From: "origin/" + branch}, nil
+}
+
+// originDefaultBranch is the branch origin's HEAD names, asked of origin
+// now (the local refs/remotes/origin/HEAD is set only by a clone and goes
+// stale), or why there is none.
+func originDefaultBranch(ctx context.Context, top string) (branch, why string) {
+	out, stderr, err := gitNetOutput(ctx, top, "ls-remote", "--symref", "origin", "HEAD")
+	if err != nil {
+		return "", "asking origin for its default branch failed: " + gitFailure(err, stderr)
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		ref, ok := strings.CutPrefix(line, "ref: refs/heads/")
+		if !ok {
+			continue
+		}
+		if b, _, ok := strings.Cut(ref, "\tHEAD"); ok && b != "" {
+			return b, ""
+		}
+	}
+	return "", "origin names no default branch (its HEAD is not a branch)"
+}
+
+// timedOut is why, said as a timeout when ctx ran out of its limit.
+func timedOut(ctx context.Context, limit time.Duration, why string) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "origin did not answer within " + limit.Round(time.Millisecond).String()
+	}
+	return why
+}
+
+// gitFailure is a failed git command's error and the first line of its
+// stderr, at most 200 bytes, for a Fallback.
+func gitFailure(err error, stderr string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
+	if len(line) > 200 {
+		line = line[:200] + "…"
+	}
+	if line == "" {
+		return err.Error()
+	}
+	return err.Error() + ": " + line
 }
 
 // acquirer is who an acquisition is recorded for: the open's Hub (or, with
@@ -401,7 +515,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 	}
 	now := e.Now().UTC()
 	a := store.SlotAcquisition{ID: id, OpID: opID, RequestHash: by.hash, Name: name, State: store.AcqDispatched, Hub: by.hub, Server: by.server,
-		Repo: plan.top, Branch: branch, Base: plan.base, CreatedAt: now, UpdatedAt: now}
+		Repo: plan.top, Branch: branch, Base: plan.base.Commit, CreatedAt: now, UpdatedAt: now}
 	if by.hub == "" {
 		a.OpenerSessionID = by.session
 	}
@@ -409,7 +523,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 	if err := e.Store.PutSlotAcquisition(a); err != nil {
 		return nil, nil, fmt.Errorf("record the Epic's worktree before asking git-slot: %w", err)
 	}
-	ans, err := e.Slots.assign(ctx, plan.top, branch, plan.base)
+	ans, err := e.Slots.assign(ctx, plan.top, branch, plan.base.Commit)
 	if err != nil {
 		a.State, a.Reason, a.Detail, a.UpdatedAt = store.AcqUncertain, "no_answer", err.Error(), e.Now().UTC()
 		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
@@ -582,8 +696,23 @@ func withinSlot(slot, top, dir string) (string, error) {
 // gitOutput runs git in dir with Git's messages in English, so its own
 // answers can be told from failures.
 func gitOutput(ctx context.Context, dir string, args ...string) (out, stderr string, err error) {
+	return gitRun(ctx, dir, nil, args...)
+}
+
+// gitNetOutput is gitOutput for a command that talks to a remote: Git asks
+// for no credentials on the terminal, so a remote that wants a login fails
+// at once instead of waiting out its timeout.
+func gitNetOutput(ctx context.Context, dir string, args ...string) (out, stderr string, err error) {
+	return gitRun(ctx, dir, []string{"GIT_TERMINAL_PROMPT=0"}, args...)
+}
+
+// gitRun runs git in dir with Git's messages in English and env added.
+func gitRun(ctx context.Context, dir string, env []string, args ...string) (out, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
+	// A killed git can leave a child (ssh, a remote helper) holding its
+	// pipes: stop waiting for them soon after.
+	cmd.WaitDelay = time.Second
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()

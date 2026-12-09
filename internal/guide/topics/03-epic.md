@@ -26,10 +26,11 @@ exits 0 once the lead is adopted. The JSON names `session_id`, `lead` (`role`,
 with what started in `data`.
 
 A delivery Epic whose `--cwd` is in a git repository starts its lead in a
-git-slot worktree of its own, on a new branch `epic/<name>-<hex>` from HEAD;
-the result names it as `worktree` (`dir`, `branch`), and the Epic's recorded
-`dir` stays what `--cwd` names. A design Epic, a directory outside git, or
-`git-slot` not on `PATH` starts the lead in `--cwd`, and `no_worktree` says
+git-slot worktree of its own, on a new branch `epic/<name>-<hex>` from
+origin's freshly fetched default branch, else HEAD (`worktree_base`: `commit`,
+`from`, `fallback`); the result names it `worktree` (`dir`, `branch`), and the
+Epic's recorded `dir` stays `--cwd`. A design Epic, a directory outside git,
+or `git-slot` not on `PATH` starts the lead in `--cwd`, and `no_worktree` says
 which. The slot is not parked when the Epic closes.
 
 The user's words and the contract are notarized read-only (the grant). When
