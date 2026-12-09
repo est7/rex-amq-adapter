@@ -84,6 +84,11 @@ func TestADeliveryEpicsLeadStartsInItsWorktree(t *testing.T) {
 	if !strings.Contains(cmd, "You start in "+res.Worktree.Dir) || !strings.Contains(cmd, res.Worktree.Branch) {
 		t.Errorf("the lead's brief does not name its worktree: %s", cmd)
 	}
+	// run-goal decides what runs in parallel; the worktree note serializes
+	// no Slice.
+	if strings.Contains(cmd, "one after another") || !strings.Contains(cmd, "a worktree of its own (skill run-goal)") {
+		t.Errorf("the lead's brief serializes its Slices: %s", cmd)
+	}
 	if lc, ok, _ := e.Store.EpicLifecycle(res.SessionID); !ok || lc.Dir != repo {
 		t.Errorf("the lifecycle's dir %q, want the main checkout %s", lc.Dir, repo)
 	}

@@ -687,5 +687,5 @@ func worktreeBrief(wt *EpicWorktree, dir, none string) string {
 		}
 	}
 	return " You start in " + wt.Dir + ", a worktree on branch " + wt.Branch + " allocated for this Epic; " + dir +
-		" is the repository's main checkout: leave it untouched. Cut your Slice branches here (`git switch -c <branch>`), one after another."
+		" is the repository's main checkout: leave it untouched. Cut your Slice branches here (`git switch -c <branch>`), and give a Slice that runs in parallel a worktree of its own (skill run-goal)."
 }

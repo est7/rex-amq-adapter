@@ -81,16 +81,27 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 	}
 	// The brief is make-goal's file-delivery prompt whole: run-goal stops at
 	// either exit, so a run whose Slices are all blocked hands back instead
-	// of asking for more work (codex-01's s5 review).
+	// of asking for more work (codex-01's s5 review). Past it the brief says
+	// only what the adapter knows; run-goal owns the Slice count, their
+	// order, and the review rulings, so the brief restates none of them.
 	brief := orch.Command[len(orch.Command)-1]
+	if want := "/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant. " +
+		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
+		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. "; !strings.HasPrefix(brief, want) {
+		t.Errorf("lead brief does not open with %q:\n%s", want, brief)
+	}
 	for _, want := range []string{
-		"/goal Load skill run-goal. Execute the goal contract at " + goal + "; it is the grant.",
-		"Done when every DONE WHEN line holds on fresh evidence",
-		"or when every Slice left is blocked (a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me.",
-		"rule on each finding per run-goal (fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up)",
+		"`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo",
+		"`rex-amq-adapter epic handback @<file>`",
+		"`rex-amq-adapter epic refresh`",
 	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("lead brief lacks %q:\n%s", want, brief)
+		}
+	}
+	for _, restated := range []string{"at most 3", "one after another", "lead this epic alone", "rule on each finding", "follow-up", "another model family"} {
+		if strings.Contains(strings.ToLower(brief), restated) {
+			t.Errorf("lead brief restates run-goal's run rules (%q):\n%s", restated, brief)
 		}
 	}
 	generated := strings.NewReplacer(goal, "<goal>", physical(t, dir), "<dir>", dir, "<dir>").Replace(brief)
