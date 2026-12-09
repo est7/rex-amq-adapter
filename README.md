@@ -410,9 +410,10 @@ with `rex-amq-adapter epic handback @<file>` (or `-` for stdin); the adapter
 stores it in `sessions/<id>/hand-back.json`, `epic show` shows it whole as
 `hand_back` (`by`, `at`, `body`), and only once it is stored is it kept in
 the Hub's inbox, once, which rings the personal agent. The personal agent
-reads `hand_back`, tells you what was handed back, and asks whether to close
-it. A pane label that reads `hand-back: …` signals
-nothing. Only on your words does it run `rex-amq-adapter epic close
+reads `hand_back`, tells you what was handed back, and closes it as your
+Hub's standing instruction says (such as an `epic-close` skill), or, with
+none, asks whether to close it. A pane label that reads `hand-back: …` signals
+nothing. Either way it runs `rex-amq-adapter epic close
 <session_id> --asked "<your words>"`, which kills the Epic's Rex session (what
 its panes showed is gone), parks its agents as `epic_closed`, removes their
 mailboxes and forgets their identities (a closed Epic is never revived), and
@@ -529,9 +530,8 @@ relayed; it is not your signature.
 The personal agent's role prompt owns the choice of crew: `--crew design`
 when you want a design or architecture decision, several designs compete, or
 you name the design crew; otherwise no `--crew`, and an implementer leads the
-contract's Slices, at most 3, one after another in the Epic's worktree. A
-contract with more Slices, or with Slices that must run at once, is split
-into Goals first.
+contract's Slices from the Epic's worktree with skill `run-goal`, which sets
+how many there are, their order, and what runs in parallel.
 
 ### Hub
 
