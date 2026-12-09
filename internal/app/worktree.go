@@ -342,9 +342,9 @@ func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePl
 }
 
 // WorktreeBase is the commit an Epic's branch starts at (Commit) and where
-// it came from (From): the remote's default branch as this open fetched it
-// ("<remote>/<branch>"; in a dry run, as the remote advertises it, nothing
-// fetched), or the main checkout's "HEAD"; Fallback says why it is HEAD.
+// it came from (From): the remote's default branch as the remote advertised
+// it to this open ("<remote>/<branch>"; fetched, except in a dry run), or
+// the main checkout's "HEAD"; Fallback says why it is HEAD.
 type WorktreeBase struct {
 	Commit   string `json:"commit"`
 	From     string `json:"from"`
@@ -384,12 +384,11 @@ func baseRemote(ctx context.Context, top string) (remote, why string, err error)
 }
 
 // freshBase is the commit an Epic's branch in the repository at top starts
-// at: the tip of its remote's default branch (baseRemote), asked of the
-// remote now and, unless dry, fetched into that branch's remote-tracking
-// ref and no other ref (the configured refspecs are not applied; the main
-// checkout's branches, index, and files are not touched), so a main
+// at: the tip of its remote's default branch (baseRemote) as the remote
+// advertises it now, its objects fetched unless dry, with no ref written
+// (the main checkout's refs, index, and files are not touched), so a main
 // checkout behind its remote hands the lead no stale code. A dry run
-// writes nothing: it reports the tip the remote advertises. With no
+// fetches nothing. With no
 // remote, the base is dir's HEAD, as before; when the remote cannot be
 // asked or fetched, the open goes on from dir's HEAD and Fallback says
 // why. Only the open's own context ending is an error.
@@ -424,19 +423,21 @@ func freshBase(ctx context.Context, top, dir string, dry bool) (WorktreeBase, er
 	if why != "" {
 		return head(timedOut(fctx, remote, limit, why))
 	}
+	based := WorktreeBase{Commit: tip, From: remote + "/" + branch}
 	if dry {
-		return WorktreeBase{Commit: tip, From: remote + "/" + branch}, nil
+		return based, nil
 	}
-	tracking := "refs/remotes/" + remote + "/" + branch
+	// The branch's objects only: no destination and no configured refmap,
+	// so no ref is written (not even through a symbolic one), and no
+	// FETCH_HEAD, tag, prune, submodule, or maintenance side effect.
 	if _, stderr, err := gitNetOutput(fctx, top, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-prune",
-		"--no-recurse-submodules", "--no-auto-maintenance", remote, "+refs/heads/"+branch+":"+tracking); err != nil {
+		"--no-recurse-submodules", "--no-auto-maintenance", "--", remote, "refs/heads/"+branch); err != nil {
 		return head(timedOut(fctx, remote, limit, "fetching "+remote+"'s "+branch+" failed: "+gitFailure(err, stderr)))
 	}
-	out, stderr, err := gitOutput(ctx, top, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
-	if err != nil {
-		return head("reading " + tracking + " after its fetch failed: " + gitFailure(err, stderr))
+	if _, stderr, err := gitOutput(ctx, top, "cat-file", "-e", tip+"^{commit}"); err != nil {
+		return head(remote + "'s " + branch + " at " + tip + " is not in the repository after its fetch (did it move?): " + gitFailure(err, stderr))
 	}
-	return WorktreeBase{Commit: strings.TrimSpace(out), From: remote + "/" + branch}, nil
+	return based, nil
 }
 
 // remoteDefaultBranch is the branch remote's HEAD names and the commit it
@@ -444,15 +445,21 @@ func freshBase(ctx context.Context, top, dir string, dry bool) (WorktreeBase, er
 // refs/remotes/<remote>/HEAD is set only by a clone and goes stale), or
 // why there is none.
 func remoteDefaultBranch(ctx context.Context, top, remote string) (branch, tip, why string) {
-	out, stderr, err := gitNetOutput(ctx, top, "ls-remote", "--symref", remote, "HEAD")
+	out, stderr, err := gitNetOutput(ctx, top, "ls-remote", "--symref", "--", remote, "HEAD")
 	if err != nil {
 		return "", "", "asking " + remote + " for its default branch failed: " + gitFailure(err, stderr)
 	}
+	// Records are "<value>\t<name>"; only those named exactly HEAD count
+	// (the pattern also matches refs/heads/topic/HEAD and the like).
 	for line := range strings.SplitSeq(out, "\n") {
-		if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
-			branch, _, _ = strings.Cut(ref, "\tHEAD")
-		} else if sha, ok := strings.CutSuffix(line, "\tHEAD"); ok {
-			tip = sha
+		value, name, ok := strings.Cut(line, "\t")
+		if !ok || name != "HEAD" {
+			continue
+		}
+		if ref, ok := strings.CutPrefix(value, "ref: refs/heads/"); ok {
+			branch = ref
+		} else {
+			tip = value
 		}
 	}
 	if branch == "" || tip == "" {

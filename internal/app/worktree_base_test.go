@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -53,10 +55,10 @@ func behindOrigin(t *testing.T, repo string) string {
 
 // A delivery Epic's branch starts at origin's default branch as it is now,
 // not at a main checkout left behind it: epic open asks origin, fetches
-// that branch into its remote-tracking ref, and asks git-slot for the
-// branch from its tip. No other ref moves, even one a configured refspec
-// maps origin's branch to, and the main checkout's branch, HEAD, and files
-// stay as they were.
+// that branch's objects, and asks git-slot for the branch from its tip. No
+// ref moves, even one a configured refspec maps origin's branch to or one
+// a symbolic origin/main points at (here the checked-out main), and the
+// main checkout's branch, HEAD, and files stay as they were.
 func TestTheLeadsBranchStartsAtOriginsFreshDefaultBranch(t *testing.T) {
 	e, _, loc, goal, stub := worktreeWorld(t)
 	repo := physical(t, filepath.Dir(goal))
@@ -67,7 +69,8 @@ func TestTheLeadsBranchStartsAtOriginsFreshDefaultBranch(t *testing.T) {
 	}
 	gitIn(t, repo, "branch", "local-cache")
 	gitIn(t, repo, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/local-cache")
-	refs := strings.ReplaceAll(gitOut(t, repo, "for-each-ref"), stale+" commit\trefs/remotes/origin/main", tip+" commit\trefs/remotes/origin/main")
+	gitIn(t, repo, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/main")
+	refs := gitOut(t, repo, "for-each-ref", "--format=%(refname) %(objectname) %(symref)")
 	status := gitOut(t, repo, "status", "--porcelain")
 	res, err := openWithin(e, loc, EpicRequest{Name: "fresh", Dir: repo, Goal: goal, Asked: "go"}, slotOpenBudget)
 	if res.SessionID == "" || res.Worktree == nil {
@@ -80,8 +83,8 @@ func TestTheLeadsBranchStartsAtOriginsFreshDefaultBranch(t *testing.T) {
 	if head, branch, now := gitOut(t, repo, "rev-parse", "HEAD"), gitOut(t, repo, "symbolic-ref", "HEAD"), gitOut(t, repo, "status", "--porcelain"); head != stale || branch != "refs/heads/main" || now != status {
 		t.Fatalf("the main checkout moved: %s at %s (was main at %s), status %q (was %q)", branch, head, stale, now, status)
 	}
-	if now := gitOut(t, repo, "for-each-ref"); now != refs {
-		t.Errorf("the refs after the open:\n%s\nwant only origin/main at %s:\n%s", now, tip, refs)
+	if now := gitOut(t, repo, "for-each-ref", "--format=%(refname) %(objectname) %(symref)"); now != refs {
+		t.Errorf("the open moved refs:\n%s\nwere\n%s", now, refs)
 	}
 }
 
@@ -90,8 +93,10 @@ func TestTheLeadsBranchStartsAtOriginsFreshDefaultBranch(t *testing.T) {
 // that branch is named and wherever the local origin/HEAD points), or the
 // main checkout's HEAD with why: no remote (as before), a remote that
 // refuses, one that never answers, and a fetch that fails after the remote
-// named its branch, the last three said on Diagnostics too. A dry run
-// reports the tip the remote advertises and fetches nothing.
+// named its branch, the last three said on Diagnostics too. A remote named
+// like an option is a remote, and only the remote's own HEAD names its
+// default branch. A dry run reports the tip the remote advertises and
+// fetches nothing.
 func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -114,6 +119,18 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 			gitIn(t, repo, "remote", "rename", "origin", "upstream")
 			return tip
 		}, "upstream/main", "", false},
+		{"a remote named like an option", func(t *testing.T, repo string) string {
+			tip := behindOrigin(t, repo)
+			gitIn(t, repo, "remote", "rename", "--", "origin", "-upstream")
+			return tip
+		}, "-upstream/main", "", false},
+		{"another symref named HEAD", func(t *testing.T, repo string) string {
+			tip := behindOrigin(t, repo)
+			url := gitOut(t, repo, "remote", "get-url", "origin")
+			pushAhead(t, url, "other")
+			gitIn(t, url, "symbolic-ref", "refs/heads/topic/HEAD", "refs/heads/other")
+			return tip
+		}, "origin/main", "", false},
 		{"no remote", nil, "HEAD", baseNoRemote, false},
 		{"refused", func(t *testing.T, repo string) string {
 			gitIn(t, repo, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing.git"))
@@ -126,13 +143,10 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 		}, "HEAD", "origin did not answer within ", false},
 		{"fetch fails", func(t *testing.T, repo string) string {
 			behindOrigin(t, repo)
-			url := gitOut(t, repo, "remote", "get-url", "origin")
-			pushAhead(t, url, "stable/current")
-			gitIn(t, url, "symbolic-ref", "HEAD", "refs/heads/stable/current")
-			// A ref where the tracking ref's directory would go.
-			gitIn(t, repo, "update-ref", "refs/remotes/origin/stable", "HEAD")
+			// origin answers, and its objects have nowhere to go.
+			readOnlyTree(t, filepath.Join(repo, ".git", "objects"))
 			return ""
-		}, "HEAD", "fetching origin's stable/current failed: ", false},
+		}, "HEAD", "fetching origin's main failed: ", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, _, loc, goal, stub := worktreeWorld(t)
@@ -176,6 +190,31 @@ func TestTheResultSaysWhichBaseTheLeadsBranchStartedAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// readOnlyTree makes every directory under root read-only until the test
+// ends.
+func readOnlyTree(t *testing.T, root string) {
+	t.Helper()
+	var dirs []string
+	if err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range dirs {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, d := range dirs {
+			_ = os.Chmod(d, 0o755)
+		}
+	})
 }
 
 // A remote that never answers costs the open its bounded share, its git
