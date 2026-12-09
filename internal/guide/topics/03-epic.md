@@ -14,7 +14,7 @@ gets exit 6 `guard_denied` (`operator_only`, `unattended`).
 
 ```bash
 rex-amq-adapter epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id>   # per the Hub's standing instruction, else the user's word
+rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id>   # with no standing instruction of the Hub's, only on the user's words
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -64,7 +64,7 @@ The lead of a delivery Epic runs its goal contract with skill `run-goal`,
 which alone sets how many Slices run, in what order or side by side, and how
 the review goes and each finding is ruled. What only this adapter adds:
 
-- Summon the run's reviewer:
+- When run-goal calls for a reviewer, summon it:
   `rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
   naming each branch and its base.
 - Record each stage change in the view (below).
@@ -95,7 +95,8 @@ The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
 `blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole:
+is whole. A snapshot holds at most 32 Slices; that is the view's limit, not
+the run's:
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
@@ -105,8 +106,7 @@ At the hand-back mark delivered Slices `done`; never clear progress.
 
 ## Hand-back
 
-When its run ends (every PR open, or every Slice left blocked), the lead
-records its whole final report (review queue with PR links, Blocked on me, Decided for you,
+When run-goal reaches its hand-back, the lead records its whole final report (review queue with PR links, Blocked on me, Decided for you,
 Changed, Found) as the session's hand-back:
 
 ```bash

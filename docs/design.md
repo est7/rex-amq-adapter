@@ -807,9 +807,8 @@ learns both with its identity, at adoption:
   code and answers the ones that do not hold
   `rejected[disproved|baseline|scope|cost]`; its next hand-off is the last
   round.
-- Review in an Epic follows skill `run-goal`, as the guide's `epic` topic
-  says: one round per Slice and at most one follow-up, and the lead rules on
-  each finding. When the user says "council" (a score after it is the bar),
+- Review in an Epic is skill `run-goal`'s (rounds, follow-up, and the lead's
+  rulings); the adapter supplies the reviewer. When the user says "council" (a score after it is the bar),
   `agent summon reviewer --council`, no editing the checkout while a seat
   reads it, no substitute for a missing seat, and a `## Council review` table
   of scores per seat and round (`no score` where none was given) in the PR
@@ -2601,7 +2600,8 @@ kept in the Hub's inbox as `handback:<session>#<seq>` (`noteHandBackInHub`)
 only once the report is on disk, and once for each new one; the lock
 released, the entry rings the Hub's personal agent (`ringHub`). The lead's
 task (its pane label) signals nothing. The personal agent reads
-`hand_back` and asks the user (or the user reads it in the Hub's inbox). On the user's words the Operator runs
+`hand_back` and closes the Epic as the Hub's standing instruction says, or,
+with none, asks the user (or the user reads it in the Hub's inbox). On those words the Operator runs
 `rex-amq-adapter epic close <session_id> --asked "WORDS" [--hub DIR]
 [--force]` (`app.Env.CloseEpicFor`):
 

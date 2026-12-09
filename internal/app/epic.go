@@ -782,7 +782,7 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
-		"run-goal sets the Slices and their review; in this Epic, summon the reviewer with " +
+		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
 		"`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
 		"and end with `rex-amq-adapter epic handback @<file>`. " +
 		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
