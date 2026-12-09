@@ -47,9 +47,13 @@ func TestAnAssignThatChangedASlotWithoutALeaseIsListed(t *testing.T) {
 
 // A keyed acquisition belongs to its request: an op id reused for another
 // request (another repository, another name) is refused before its slot is
-// read or used, with no effect.
+// read or used, with no effect: not even a fetch from the repository's
+// origin.
 func TestAKeyedAcquisitionRefusesAnotherRequest(t *testing.T) {
 	e, term, loc, goal, stub := worktreeWorld(t)
+	repo := physical(t, filepath.Dir(goal))
+	behindOrigin(t, repo)
+	refs := gitOut(t, repo, "for-each-ref")
 	stub.set(func(s *stubState) {
 		path := filepath.Join(s.Root, "slot-01")
 		_ = os.MkdirAll(path, 0o700)
@@ -65,6 +69,9 @@ func TestAKeyedAcquisitionRefusesAnotherRequest(t *testing.T) {
 		_, err := openWithin(e, loc, EpicRequest{Name: "second", Dir: physical(t, filepath.Dir(goal)), Goal: goal, Asked: "go", OpID: "op-reused", DryRun: dry}, slotOpenBudget)
 		if !hasReason(err, "op_id_reused") || len(term.sessions_) != 0 || len(stub.verbs("assign"))+len(stub.verbs("park"))+len(stub.verbs("ls")) != 0 {
 			t.Fatalf("dry %v: %v; sessions %d; git-slot calls %q", dry, err, len(term.sessions_), stub.calls())
+		}
+		if now := gitOut(t, repo, "for-each-ref"); now != refs {
+			t.Fatalf("dry %v: the refused open moved refs:\n%s\nwere\n%s", dry, now, refs)
 		}
 	}
 }

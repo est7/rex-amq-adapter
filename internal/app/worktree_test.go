@@ -47,7 +47,8 @@ func worktreeWorld(t *testing.T) (Env, *fakeTerm, Location, string, *gitSlotStub
 }
 
 // A delivery Epic in a git repository starts its lead in a worktree
-// git-slot allocated for it, on a new branch of the Epic's cut from HEAD,
+// git-slot allocated for it, on a new branch of the Epic's cut from HEAD
+// (the repository has no origin),
 // and says so in its result, its op record, and the lead's brief; the
 // Epic's recorded dir stays the main checkout. A retry under its op id
 // reports the same worktree and allocates nothing more.
@@ -339,7 +340,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), budget)
 		defer cancel()
 		start := time.Now()
-		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "short-timeout", repo, "", false)
+		_, _, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "short-timeout", repo, "", false)
 		elapsed := time.Since(start)
 		if !hasReason(err, "worktree_cancelled") {
 			t.Fatalf("short-deadline timeout gave %v (elapsed %s), want worktree_cancelled (clean envelope before SIGKILL)", err, elapsed)
@@ -366,7 +367,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		start := time.Now()
-		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "hung-slot", repo, "", false)
+		_, _, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "hung-slot", repo, "", false)
 		elapsed := time.Since(start)
 		if got := stub.verbs("assign"); len(got) != 1 {
 			t.Fatalf("expected assign to be reached once, got %q (err %v, elapsed %s)", got, err, elapsed)
