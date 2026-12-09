@@ -156,7 +156,7 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 	// gets this prompt too) is not held to the standalone working-tree
 	// review loop.
 	impl := role("implementer")
-	if strings.Contains(strings.ToLower(impl), "submodule") || strings.Contains(impl, "a lead running a goal does") ||
+	if strings.Contains(strings.ToLower(impl), "submodule") || strings.Contains(impl, "a lead running a goal does") || strings.Contains(impl, "Cut a new branch") ||
 		!strings.Contains(impl, "run-goal sets how you cut branches, commit, get reviewed, and hand back; the review loop below is for work outside it") {
 		t.Errorf("implementer prompt restates or contradicts run-goal:\n%s", impl)
 	}
