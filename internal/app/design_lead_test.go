@@ -241,6 +241,8 @@ func TestDesignBrief(t *testing.T) {
 				"`spec.md`", "`NN-<slug>.md`", "never in the repository",
 				"lint_goal.py",
 				"closing round", "`spec.md` path and its sha256", "`sign-off <sha256>` or a dissent of at most five lines",
+				"only to fix located factual errors, every one known in a single revision, never for a policy dissent",
+				"each revision needs a new round on its new sha256", "after three revisions", "as a known defect",
 				"rex-amq-adapter epic handback @",
 				"--artifact spec.md=@",
 				goal,
