@@ -100,9 +100,10 @@ func TestProbeBeforeAskingRulesPresent(t *testing.T) {
 		"`sign-off <sha256>` or a dissent of at most five lines naming that path and sha256",
 		"The report includes every dissent verbatim",
 		"if it idles again, the lead drops it",
+		"One closing round on the draft and one after each revision",
 		"only to fix a located factual error, never for a policy dissent",
-		"each revision fixes every located factual error known at the time, and needs a new round on its new sha256",
-		"After three such revisions `spec.md` is final",
+		"each revision fixes every located factual error then known, and needs a new round on its new sha256",
+		"After three revisions `spec.md` is final",
 		"each factual error still open, verbatim, as a known defect",
 	} {
 		if !strings.Contains(design.Text, want) {
