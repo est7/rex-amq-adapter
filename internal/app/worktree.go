@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/est7/rex-amq-adapter/internal/fault"
@@ -304,19 +305,16 @@ const (
 )
 
 // worktreePlan is what epic open would ask git-slot for: the repository's
-// top level and the commit the Epic's branch starts at, or why there is no
-// worktree to take (none).
-type worktreePlan struct {
-	top, none string
-	base      WorktreeBase
-}
+// top level, or why there is no worktree to take (none). The commit the
+// Epic's branch starts at is resolved only when a new slot is asked for
+// (acquireWorktree, freshBase).
+type worktreePlan struct{ top, none string }
 
 // planWorktree runs every check of an Epic's worktree whose evidence
 // exists before anything is allocated, for an Epic of crewName in dir
 // (physical), so a dry run refuses what the open would: whether dir is in
 // a git work tree (Git's own answer; a lookup that could not finish is an
-// error), whether git-slot has goal 07's capabilities, and the commit the
-// branch starts at (freshBase).
+// error) and whether git-slot has goal 07's capabilities.
 func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePlan, error) {
 	if crewName == designCrew {
 		return worktreePlan{none: noWorktreeDesign}, nil
@@ -340,41 +338,62 @@ func (e Env) planWorktree(ctx context.Context, crewName, dir string) (worktreePl
 			With("reason", "worktree_git_slot_outdated").With("git_slot", e.Slots.Bin).With("version", version).With("missing", missing).
 			WithHint("install a git-slot that publishes " + strings.Join(slotCapabilities, ", ") + " on `git-slot version --json`")
 	}
-	base, err := freshBase(ctx, top, dir)
-	if err != nil {
-		return worktreePlan{}, err
-	}
-	return worktreePlan{top: top, base: base}, nil
+	return worktreePlan{top: top}, nil
 }
 
 // WorktreeBase is the commit an Epic's branch starts at (Commit) and where
-// it came from (From): origin's default branch as fetched by this open
-// ("origin/<branch>"), or the main checkout's "HEAD"; Fallback says why it
-// is HEAD.
+// it came from (From): the remote's default branch as this open fetched it
+// ("<remote>/<branch>"; in a dry run, as the remote advertises it, nothing
+// fetched), or the main checkout's "HEAD"; Fallback says why it is HEAD.
 type WorktreeBase struct {
 	Commit   string `json:"commit"`
 	From     string `json:"from"`
 	Fallback string `json:"fallback,omitempty"`
 }
 
-// baseNoOrigin is why a repository with no origin starts its Epic's branch
-// at HEAD, as it always has; any other Fallback is a failure to reach origin.
-const baseNoOrigin = "the repository has no remote named origin"
+// baseNoRemote is why a repository with no remote starts its Epic's branch
+// at HEAD, as it always has; any other Fallback is said on Diagnostics too.
+const baseNoRemote = "the repository has no remote"
 
-// baseFetchTimeout bounds asking origin for its default branch and
+// baseFetchTimeout bounds asking the remote for its default branch and
 // fetching it, so an unreachable remote or a credential prompt costs the
-// open at most this much (and at most a third of its time left), never the
-// slot assign's share.
+// open at most this much (and at most a third of its time left once a
+// killed git's cleanup is reserved), never the slot assign's share.
 const baseFetchTimeout = 20 * time.Second
 
+// baseRemote is the remote whose default branch an Epic's branch starts
+// from: origin, else the repository's only remote; "" with why otherwise.
+func baseRemote(ctx context.Context, top string) (remote, why string, err error) {
+	out, stderr, err := gitOutput(ctx, top, "remote")
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		return "", "listing the repository's remotes failed: " + gitFailure(err, stderr), nil
+	}
+	remotes := strings.Fields(out)
+	switch {
+	case slices.Contains(remotes, "origin"):
+		return "origin", "", nil
+	case len(remotes) == 1:
+		return remotes[0], "", nil
+	case len(remotes) == 0:
+		return "", baseNoRemote, nil
+	}
+	return "", "the repository has several remotes and none is named origin", nil
+}
+
 // freshBase is the commit an Epic's branch in the repository at top starts
-// at: the tip of origin's default branch, asked of origin and fetched into
-// its remote-tracking ref (the main checkout's branch, index, and files are
-// not touched), so a main checkout behind origin hands the lead no stale
-// code. With no origin, it is dir's HEAD, as before; when origin cannot be
-// asked or fetched, the open goes on from dir's HEAD and Fallback says why.
-// Only the open's own context ending is an error.
-func freshBase(ctx context.Context, top, dir string) (WorktreeBase, error) {
+// at: the tip of its remote's default branch (baseRemote), asked of the
+// remote now and, unless dry, fetched into that branch's remote-tracking
+// ref and no other ref (the configured refspecs are not applied; the main
+// checkout's branches, index, and files are not touched), so a main
+// checkout behind its remote hands the lead no stale code. A dry run
+// writes nothing: it reports the tip the remote advertises. With no
+// remote, the base is dir's HEAD, as before; when the remote cannot be
+// asked or fetched, the open goes on from dir's HEAD and Fallback says
+// why. Only the open's own context ending is an error.
+func freshBase(ctx context.Context, top, dir string, dry bool) (WorktreeBase, error) {
 	head := func(why string) (WorktreeBase, error) {
 		if err := ctx.Err(); err != nil {
 			return WorktreeBase{}, err
@@ -385,62 +404,67 @@ func freshBase(ctx context.Context, top, dir string) (WorktreeBase, error) {
 		}
 		return WorktreeBase{Commit: commit, From: "HEAD", Fallback: why}, nil
 	}
-	_, stderr, err := gitOutput(ctx, top, "remote", "get-url", "origin")
+	remote, why, err := baseRemote(ctx, top)
 	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && strings.Contains(stderr, "No such remote") {
-			return head(baseNoOrigin)
-		}
-		if ctx.Err() != nil {
-			return WorktreeBase{}, ctx.Err()
-		}
-		return head("reading origin's URL failed: " + gitFailure(err, stderr))
+		return WorktreeBase{}, err
+	}
+	if why != "" {
+		return head(why)
 	}
 	limit := baseFetchTimeout
 	if dl, ok := ctx.Deadline(); ok {
-		limit = min(limit, time.Until(dl)/3)
+		limit = min(limit, (time.Until(dl)-gitWaitDelay)/3)
+	}
+	if limit <= 0 {
+		return head(remote + " was not asked: the open has too little time left")
 	}
 	fctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	branch, why := originDefaultBranch(fctx, top)
+	branch, tip, why := remoteDefaultBranch(fctx, top, remote)
 	if why != "" {
-		return head(timedOut(fctx, limit, why))
+		return head(timedOut(fctx, remote, limit, why))
 	}
-	tracking := "refs/remotes/origin/" + branch
-	if _, stderr, err := gitNetOutput(fctx, top, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "+refs/heads/"+branch+":"+tracking); err != nil {
-		return head(timedOut(fctx, limit, "fetching origin's "+branch+" failed: "+gitFailure(err, stderr)))
+	if dry {
+		return WorktreeBase{Commit: tip, From: remote + "/" + branch}, nil
+	}
+	tracking := "refs/remotes/" + remote + "/" + branch
+	if _, stderr, err := gitNetOutput(fctx, top, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-prune",
+		"--no-recurse-submodules", "--no-auto-maintenance", remote, "+refs/heads/"+branch+":"+tracking); err != nil {
+		return head(timedOut(fctx, remote, limit, "fetching "+remote+"'s "+branch+" failed: "+gitFailure(err, stderr)))
 	}
 	out, stderr, err := gitOutput(ctx, top, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
 	if err != nil {
 		return head("reading " + tracking + " after its fetch failed: " + gitFailure(err, stderr))
 	}
-	return WorktreeBase{Commit: strings.TrimSpace(out), From: "origin/" + branch}, nil
+	return WorktreeBase{Commit: strings.TrimSpace(out), From: remote + "/" + branch}, nil
 }
 
-// originDefaultBranch is the branch origin's HEAD names, asked of origin
-// now (the local refs/remotes/origin/HEAD is set only by a clone and goes
-// stale), or why there is none.
-func originDefaultBranch(ctx context.Context, top string) (branch, why string) {
-	out, stderr, err := gitNetOutput(ctx, top, "ls-remote", "--symref", "origin", "HEAD")
+// remoteDefaultBranch is the branch remote's HEAD names and the commit it
+// advertises for it, asked of the remote now (the local
+// refs/remotes/<remote>/HEAD is set only by a clone and goes stale), or
+// why there is none.
+func remoteDefaultBranch(ctx context.Context, top, remote string) (branch, tip, why string) {
+	out, stderr, err := gitNetOutput(ctx, top, "ls-remote", "--symref", remote, "HEAD")
 	if err != nil {
-		return "", "asking origin for its default branch failed: " + gitFailure(err, stderr)
+		return "", "", "asking " + remote + " for its default branch failed: " + gitFailure(err, stderr)
 	}
 	for line := range strings.SplitSeq(out, "\n") {
-		ref, ok := strings.CutPrefix(line, "ref: refs/heads/")
-		if !ok {
-			continue
-		}
-		if b, _, ok := strings.Cut(ref, "\tHEAD"); ok && b != "" {
-			return b, ""
+		if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+			branch, _, _ = strings.Cut(ref, "\tHEAD")
+		} else if sha, ok := strings.CutSuffix(line, "\tHEAD"); ok {
+			tip = sha
 		}
 	}
-	return "", "origin names no default branch (its HEAD is not a branch)"
+	if branch == "" || tip == "" {
+		return "", "", remote + " names no default branch (its HEAD is not a branch)"
+	}
+	return branch, tip, ""
 }
 
 // timedOut is why, said as a timeout when ctx ran out of its limit.
-func timedOut(ctx context.Context, limit time.Duration, why string) string {
+func timedOut(ctx context.Context, remote string, limit time.Duration, why string) string {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "origin did not answer within " + limit.Round(time.Millisecond).String()
+		return remote + " did not answer within " + limit.Round(time.Millisecond).String()
 	}
 	return why
 }
@@ -475,61 +499,72 @@ type acquirer struct{ hub, session, server, hash string }
 // plan with no worktree still refuses while the op's slot is not
 // released. An assign that attached the slot and then failed (exit 7), or
 // whose slot has no counterpart of dir, is released at once. dry checks
-// all of it and writes, releases, and assigns nothing. The caller holds
-// opID's op lock.
-func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan, name, dir, opID string, dry bool) (*EpicWorktree, *store.SlotAcquisition, error) {
+// all of it and writes, releases, and assigns nothing. base is where a new
+// slot's branch starts (freshBase): resolved only once a new assign is to
+// be asked, after every op id check, and nil for a slot a retry finds. The
+// caller holds opID's op lock.
+func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan, name, dir, opID string, dry bool) (wt *EpicWorktree, acq *store.SlotAcquisition, base *WorktreeBase, err error) {
 	id, err := store.AcquisitionID(opID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if opID != "" {
 		prev, found, err := e.Store.SlotAcquisition(id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if found {
 			if prev.RequestHash != by.hash {
-				return nil, nil, errOpConflict(store.EpicOpOpen, opID)
+				return nil, nil, nil, errOpConflict(store.EpicOpOpen, opID)
 			}
 			if prev.Server != "" && by.server != "" && prev.Server != by.server {
-				return nil, nil, refusal(fault.Conflict, "op_id_other_server", "--op-id %q took its Epic's worktree for the Rex server %s, and this run reaches %s: retry it with REX_SERVER=%s", opID, prev.Server, by.server, prev.Server)
+				return nil, nil, nil, refusal(fault.Conflict, "op_id_other_server", "--op-id %q took its Epic's worktree for the Rex server %s, and this run reaches %s: retry it with REX_SERVER=%s", opID, prev.Server, by.server, prev.Server)
 			}
 			if plan.none != "" {
 				if prev.Open() {
-					return nil, nil, fault.New(fault.Conflict, "--op-id %q: its first run's worktree %s is %s, and this run cannot ask git-slot about it (%s); nothing was started: settle it on `epic list`, or retry where git-slot is installed", opID, prev.Branch, prev.State, plan.none).
+					return nil, nil, nil, fault.New(fault.Conflict, "--op-id %q: its first run's worktree %s is %s, and this run cannot ask git-slot about it (%s); nothing was started: settle it on `epic list`, or retry where git-slot is installed", opID, prev.Branch, prev.State, plan.none).
 						With("reason", "worktree_"+prev.State).With("acquisition", prev.ID)
 				}
-				return nil, nil, nil
+				return nil, nil, nil, nil
 			}
 			if wt, err, retry := e.resumeAcquisition(ctx, &prev, plan.top, dir, dry); !retry {
-				return wt, &prev, err
+				return wt, &prev, nil, err
 			}
 		}
 	}
-	if plan.none != "" || dry {
-		return nil, nil, nil
+	if plan.none != "" {
+		return nil, nil, nil, nil
+	}
+	// Only a request that asks for a new slot resolves its base: a refused
+	// or resumed one fetches nothing.
+	b, err := freshBase(ctx, plan.top, dir, dry)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if dry {
+		return nil, nil, &b, nil
 	}
 	branch, err := epicBranch(name, opID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	now := e.Now().UTC()
 	a := store.SlotAcquisition{ID: id, OpID: opID, RequestHash: by.hash, Name: name, State: store.AcqDispatched, Hub: by.hub, Server: by.server,
-		Repo: plan.top, Branch: branch, Base: plan.base.Commit, CreatedAt: now, UpdatedAt: now}
+		Repo: plan.top, Branch: branch, Base: b.Commit, CreatedAt: now, UpdatedAt: now}
 	if by.hub == "" {
 		a.OpenerSessionID = by.session
 	}
 	// The dispatch boundary: from here on an assign may have run.
 	if err := e.Store.PutSlotAcquisition(a); err != nil {
-		return nil, nil, fmt.Errorf("record the Epic's worktree before asking git-slot: %w", err)
+		return nil, nil, nil, fmt.Errorf("record the Epic's worktree before asking git-slot: %w", err)
 	}
-	ans, err := e.Slots.assign(ctx, plan.top, branch, plan.base.Commit)
+	ans, err := e.Slots.assign(ctx, plan.top, branch, b.Commit)
 	if err != nil {
 		a.State, a.Reason, a.Detail, a.UpdatedAt = store.AcqUncertain, "no_answer", err.Error(), e.Now().UTC()
 		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
 			err = errors.Join(err, perr)
 		}
-		return nil, &a, fault.New(fault.Conflict, "the Epic's worktree: git-slot gave no answer to assigning %s, so whether it took a slot is unknown; it is listed on `epic list` and never asked for again: %v", branch, err).
+		return nil, &a, nil, fault.New(fault.Conflict, "the Epic's worktree: git-slot gave no answer to assigning %s, so whether it took a slot is unknown; it is listed on `epic list` and never asked for again: %v", branch, err).
 			With("reason", "worktree_uncertain").With("acquisition", a.ID)
 	}
 	if !ans.Attached && (ans.Changed || ans.Slot != "") {
@@ -540,7 +575,7 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 		if perr := e.Store.PutSlotAcquisition(a); perr != nil {
 			fmt.Fprintf(Diagnostics, "record the uncertain acquisition %s: %v\n", a.ID, perr)
 		}
-		return nil, &a, fault.New(fault.Conflict, "the Epic's worktree: %v; git-slot changed %s without a lease, so whether it holds an occupancy of this open is unknown; it is listed on `epic list` and never asked for again", slotRefusal(ans), cmp.Or(ans.Slot, "a slot")).
+		return nil, &a, nil, fault.New(fault.Conflict, "the Epic's worktree: %v; git-slot changed %s without a lease, so whether it holds an occupancy of this open is unknown; it is listed on `epic list` and never asked for again", slotRefusal(ans), cmp.Or(ans.Slot, "a slot")).
 			With("reason", "worktree_uncertain").With("acquisition", a.ID)
 	}
 	if !ans.Attached {
@@ -548,19 +583,20 @@ func (e Env) acquireWorktree(ctx context.Context, by acquirer, plan worktreePlan
 		if err := e.Store.DeleteSlotAcquisition(a.ID); err != nil {
 			fmt.Fprintf(Diagnostics, "remove the acquisition %s that git-slot attached nothing for: %v\n", a.ID, err)
 		}
-		return nil, nil, slotRefusal(ans)
+		return nil, nil, nil, slotRefusal(ans)
 	}
 	a.State, a.Slot, a.Path, a.Lease, a.Partial, a.UpdatedAt = store.AcqHeld, ans.Slot, ans.Path, ans.Lease, ans.Code != "", e.Now().UTC()
 	a.Reason, a.Detail = ans.Code, ans.Message
 	if err := e.Store.PutSlotAcquisition(a); err != nil {
 		rel := e.releaseSlot(ctx, &a)
-		return nil, &a, fmt.Errorf("record the Epic's worktree %s (released: %s): %w", a.Path, rel.Outcome, err)
+		return nil, &a, nil, fmt.Errorf("record the Epic's worktree %s (released: %s): %w", a.Path, rel.Outcome, err)
 	}
 	if a.Partial {
 		rel := e.releaseSlot(ctx, &a)
-		return nil, &a, fmt.Errorf("%w; its slot %s: %s", slotRefusal(ans), a.Slot, rel.Outcome)
+		return nil, &a, nil, fmt.Errorf("%w; its slot %s: %s", slotRefusal(ans), a.Slot, rel.Outcome)
 	}
-	return e.leadOrRelease(ctx, &a, plan.top, dir, false)
+	wt, held, err := e.leadOrRelease(ctx, &a, plan.top, dir, false)
+	return wt, held, &b, err
 }
 
 // leadOrRelease is the lead's directory in a's held slot; when the slot
@@ -706,13 +742,19 @@ func gitNetOutput(ctx context.Context, dir string, args ...string) (out, stderr 
 	return gitRun(ctx, dir, []string{"GIT_TERMINAL_PROMPT=0"}, args...)
 }
 
+// gitWaitDelay bounds how long gitRun waits for a killed git's pipes.
+const gitWaitDelay = time.Second
+
 // gitRun runs git in dir with Git's messages in English and env added.
 func gitRun(ctx context.Context, dir string, env []string, args ...string) (out, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
-	// A killed git can leave a child (ssh, a remote helper) holding its
-	// pipes: stop waiting for them soon after.
-	cmd.WaitDelay = time.Second
+	// A git killed at ctx's end takes its children (ssh, a remote helper)
+	// with it, its process group, so none keeps its pipes open; any that
+	// escaped the group is waited for at most gitWaitDelay.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = gitWaitDelay
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()

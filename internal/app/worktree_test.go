@@ -340,7 +340,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), budget)
 		defer cancel()
 		start := time.Now()
-		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "short-timeout", repo, "", false)
+		_, _, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "short-timeout", repo, "", false)
 		elapsed := time.Since(start)
 		if !hasReason(err, "worktree_cancelled") {
 			t.Fatalf("short-deadline timeout gave %v (elapsed %s), want worktree_cancelled (clean envelope before SIGKILL)", err, elapsed)
@@ -367,7 +367,7 @@ func TestGitSlotAssignTimeoutScalesWithContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		start := time.Now()
-		_, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "hung-slot", repo, "", false)
+		_, _, _, err = e.acquireWorktree(ctx, acquirer{session: "session:me"}, plan, "hung-slot", repo, "", false)
 		elapsed := time.Since(start)
 		if got := stub.verbs("assign"); len(got) != 1 {
 			t.Fatalf("expected assign to be reached once, got %q (err %v, elapsed %s)", got, err, elapsed)
