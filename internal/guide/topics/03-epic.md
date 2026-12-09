@@ -14,7 +14,7 @@ gets exit 6 `guard_denied` (`operator_only`, `unattended`).
 
 ```bash
 rex-amq-adapter epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id>   # only once the user says so
+rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id>   # with no standing instruction of the Hub's, only on the user's words
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -40,10 +40,11 @@ Give each `epic open` and `epic close` an `--op-id` of your own and, after a
 timeout or a failure, rerun the same command with it: a retry never starts a
 second Epic (`replayed: true`) and finishes a close.
 
-Closing is two-phase: read `hand_back`, ask the user, and only on their words
-`epic close` kills the session, parks its agents, and unlinks it. It refuses
-while an agent of the Epic works or holds unread mail, unless the user says
-`--force`.
+Closing is two-phase: read `hand_back`, then close as the Hub's standing
+instruction says (such as its `epic-close` skill), or, with none, ask the user
+and close only on their words. `epic close` kills the session, parks its
+agents, and unlinks it. It refuses while an agent of the Epic works or holds
+unread mail, unless the user says `--force`.
 
 ## Watch and read
 
@@ -59,21 +60,18 @@ Outside a personal pane, pass `--hub` or `--personal`.
 
 ## The lead's run
 
-The lead of a delivery Epic runs its goal contract with skill `run-goal`:
+The lead of a delivery Epic runs its goal contract with skill `run-goal`,
+which alone sets how many Slices run, in what order or side by side, and how
+the review goes and each finding is ruled. What only this adapter adds:
 
-- At most 3 Slices, one after another, each on its own branch with green
-  Checkpoints.
-- Keep one reviewer of another model family for every Slice:
+- When run-goal calls for a reviewer, summon it:
   `rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
-  naming each branch and its base. Rule on each finding per `run-goal`: fix
-  with a new Checkpoint, reject with evidence, or hold, with at most one
-  follow-up.
+  naming each branch and its base.
 - Record each stage change in the view (below).
 - End with `rex-amq-adapter epic handback @<file>`.
 
-Review follows skill `run-goal`: one round per Slice and at most one follow-up,
-and the lead rules on each finding. On "council" (a score after it, "council 9",
-is the bar), fix known issues and run the checks first, then:
+On "council" (a score after it, "council 9", is the bar), fix known issues and
+run the checks first, then:
 
 ```bash
 rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
@@ -82,7 +80,7 @@ rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> 
 One seat per harness of the reviewer's routing, each answering
 `SCORE: <n>/10`; report a missing seat, never substitute one. Edit nothing
 while a seat reads the checkout. Record the scores, seat by round, in the PR
-description; a bar still unmet after the follow-up goes to the human with the
+description; a bar still unmet after run-goal's follow-up goes to the human with the
 open findings. The reply format is in the reviewer's role prompt
 (`rex-amq-adapter crew show --role reviewer --text`).
 
@@ -97,7 +95,8 @@ The lead keeps `summary` and Slice `progress` current: pipe JSON to
 `epic refresh --input -` with the full `slices[]` (each `id`, `title`,
 `stage`: `queued`, `implementing`, `review`, `rework`, `approved`, `done`,
 `blocked`) whenever a stage changes, `"plan_complete": false` until the split
-is whole:
+is whole. A snapshot holds at most 32 Slices; that is the view's limit, not
+the run's:
 
 ```json
 {"summary":"S1 in review","progress":{"plan_complete":true,"slices":[{"id":"S1","title":"Core model","stage":"review"}]}}
@@ -107,8 +106,7 @@ At the hand-back mark delivered Slices `done`; never clear progress.
 
 ## Hand-back
 
-When its run ends (every PR open, or every Slice left blocked), the lead
-records its whole final report (review queue with PR links, Blocked on me, Decided for you,
+When run-goal reaches its hand-back, the lead records its whole final report (review queue with PR links, Blocked on me, Decided for you,
 Changed, Found) as the session's hand-back:
 
 ```bash

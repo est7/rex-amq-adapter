@@ -95,19 +95,24 @@ func TestSkillTopicFilesAreEmbedded(t *testing.T) {
 	}
 }
 
-// The epic topic teaches the lead-ruling review protocol (no leftover must-fix
-// phrasing) while staying within the per-topic size cap.
-func TestEpicTopicReviewProtocol(t *testing.T) {
+// The epic topic leaves the Slice count, their order, and the review
+// rulings to skill run-goal, restating none of them (no cap, no
+// serialization, no must-fix phrasing), and keeps what only the adapter
+// knows: how the lead summons its reviewer.
+func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 	tp, ok := guide.Find("epic")
 	if !ok {
 		t.Fatal("missing epic topic")
 	}
-	flat := strings.Join(strings.Fields(tp.Markdown), " ")
-	if strings.Contains(strings.ToLower(flat), "must-fix") {
-		t.Errorf("epic topic still contains must-fix phrasing")
+	flat := strings.ToLower(strings.Join(strings.Fields(tp.Markdown), " "))
+	for _, restated := range []string{"must-fix", "at most 3 slices", "one after another", "rule on each finding", "at most one follow-up"} {
+		if strings.Contains(flat, restated) {
+			t.Errorf("epic topic restates run-goal's run rules (%q)", restated)
+		}
 	}
-	want := "Rule on each finding per `run-goal`: fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up."
-	if !strings.Contains(flat, want) {
-		t.Errorf("epic topic lacks %q", want)
+	for _, want := range []string{"which alone sets how many slices run", "`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("epic topic lacks %q", want)
+		}
 	}
 }

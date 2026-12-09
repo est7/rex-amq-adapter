@@ -775,13 +775,16 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 		return g.asked
 	}
 	// make-goal's prompt for a contract kept in a file, whole: run-goal ends
-	// at either exit, so a run whose Slices are all blocked hands back.
+	// at either exit, so a run whose Slices are all blocked hands back. The
+	// rest is only what the adapter knows (how to summon the reviewer, the
+	// hand-back, the view); run-goal alone owns how many Slices run, in what
+	// order, and how review findings are ruled.
 	run := "Load skill run-goal. Execute the goal contract " + at + "; it is the grant. " +
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
-		"You lead this Epic alone: at most 3 Slices, one after another, each on its own branch with green Checkpoints; " +
-		"keep one reviewer of another model family for every Slice (`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base) " +
-		"and rule on each finding per run-goal (fix with a new Checkpoint, reject with evidence, or hold, with at most one follow-up); end with `rex-amq-adapter epic handback @<file>`. " +
+		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
+		"`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
+		"and end with `rex-amq-adapter epic handback @<file>`. " +
 		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
 		"(`rex-amq-adapter skill show epic --text`, \"The lead's view\")."
 	if kind == core.Claude {

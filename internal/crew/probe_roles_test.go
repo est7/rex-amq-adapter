@@ -136,10 +136,29 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 		return p.Text
 	}
 	personal, arch := role("personal"), role("architect")
-	for _, want := range []string{"`--crew design`", "no `--crew`", "at most 3", "You own the crew choice"} {
+	for _, want := range []string{"`--crew design`", "no `--crew`", "skill `run-goal`", "You own the crew choice", "the Hub's standing instruction"} {
 		if !strings.Contains(personal, want) {
 			t.Errorf("personal prompt lacks %q", want)
 		}
+	}
+	// run-goal owns the Slice count; reading an Epic's diffs is no one-way
+	// door; closing defers to the Hub's standing instruction.
+	for _, gone := range []string{"at most 3", "read an Epic's code or diffs", "Never close one on your own"} {
+		if strings.Contains(personal, gone) {
+			t.Errorf("personal prompt still says %q", gone)
+		}
+	}
+	if !strings.Contains(personal, "reading an Epic's code and diffs") {
+		t.Errorf("personal prompt does not let it read an Epic's code and diffs")
+	}
+	// The implementer points at run-goal instead of restating its git
+	// procedure, and an implementer running run-goal (an Epic's lead, which
+	// gets this prompt too) is not held to the standalone working-tree
+	// review loop.
+	impl := role("implementer")
+	if strings.Contains(strings.ToLower(impl), "submodule") || strings.Contains(impl, "a lead running a goal does") || strings.Contains(impl, "Cut a new branch") ||
+		!strings.Contains(impl, "run-goal sets how you cut branches, commit, get reviewed, and hand back; the review loop below is for work outside it") {
+		t.Errorf("implementer prompt restates or contradicts run-goal:\n%s", impl)
 	}
 	for _, want := range []string{"`rex-amq-adapter agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`rex-amq-adapter epic handback @<report> --artifact"} {
 		if !strings.Contains(arch, want) {
