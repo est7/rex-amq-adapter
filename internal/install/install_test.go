@@ -244,6 +244,14 @@ func TestSkillDescriptionFitsTheValidator(t *testing.T) {
 	if n := len([]rune(skillDescription)); n > 400 {
 		t.Fatalf("description is %d characters", n)
 	}
+	if !strings.Contains(skillDescription, "AMQ: … unread from …") {
+		t.Fatalf("description lacks new mail sentence trigger: %q", skillDescription)
+	}
+	for _, old := range []string{"unread message(s)", "AMQ doorbell", "you are <handle> in Rex"} {
+		if strings.Contains(skillDescription, old) {
+			t.Fatalf("description still carries old trigger %q: %q", old, skillDescription)
+		}
+	}
 }
 
 // Antigravity's hooks.json maps hook names to event handlers; someone else's

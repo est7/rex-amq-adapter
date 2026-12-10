@@ -331,7 +331,7 @@ func Remove(agents []Agent, o Options) ([]Item, error) {
 const stubMarker = "rex-amq-adapter-stub"
 
 // Description stays under 400 characters and keeps the trigger phrases.
-const skillDescription = `Talk to other coding agents in Rex terminals over AMQ. Use when an AMQ notice or doorbell arrives ("AMQ: … unread message(s) for <handle>", "you are <handle> in Rex"); when the user asks to send, ask, or reply to another agent in Rex, or to start a peer agent and hand it work ("开个 codex 审一下", "spin up a reviewer"); or for your AMQ identity. Outside Rex it does not apply.`
+const skillDescription = `Talk to other coding agents in Rex terminals over AMQ. Use when an AMQ notice or doorbell arrives ("AMQ: … unread from …", "AMQ: you are <handle>."); when the user asks to send, ask, or reply to another agent in Rex, or to start a peer agent and hand it work ("开个 codex 审一下", "spin up a reviewer"); or for your AMQ identity. Outside Rex it does not apply.`
 
 // stub is the SKILL.md setup installs: frontmatter, the guide's index as
 // this binary generates it, and how to read a topic. The topics themselves

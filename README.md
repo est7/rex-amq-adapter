@@ -17,7 +17,7 @@ claude pane ── rex-amq-adapter mail send --to codex ──▶ shared AMQ roo
                                              rex-amq-adapter inject … (codex is idle)
                                                                        │ rex block call write
                                                                        ▼
-                                codex: "AMQ doorbell … Run rex-amq-adapter mail drain --include-body"
+                                codex: "AMQ: 1 unread from claude-01. Run rex-amq-adapter mail drain --include-body"
 
 codex busy in a turn? its own hooks deliver instead:
   PostToolUse → notice added to its context      Stop → turn continues with the notice

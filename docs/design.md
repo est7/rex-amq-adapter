@@ -135,15 +135,20 @@ announced. A message id is the file name under
 - A successful typed doorbell records the ids present at injection time.
 - Ids no longer in `inbox/new` (drained) are pruned on every ledger write.
 
-Notices contain counts and the drain command only, never message content: the
-agent reads content through the adapter's `mail drain`, which marks it as message
-data. Every notice, doorbell, start brief, guide line, and role prompt names
-the adapter's mail commands (`rex-amq-adapter mail drain --include-body`, `mail send`, `mail reply`), never
-bare `amq`: they find the caller's identity themselves, and the gateway's
-drain reads only mail its gate admitted while its send records provenance
-(Gateway, below). The doorbell, hook and start notices, and summon's briefs
-quote the adapter's absolute path; the guide, role prompts, and the mates,
-joined and error notes use the bare name.
+Mail notices contain no message content: only the unread count, provenance-backed
+sender tokens (`operator`, `hub`, `adapter`, `reminder`, canonical `<kind>-<NN>`
+handles, `peer`, or `unverified`, never header fields), and the drain command.
+The agent reads content through the adapter's `mail drain`, which marks it as
+message data. Every notice, doorbell, start brief, guide line, and role prompt
+names the adapter's mail commands (`rex-amq-adapter mail drain --include-body`,
+`mail send`, `mail reply`), never bare `amq`: they find the caller's identity
+themselves, and the gateway's drain reads only mail its gate admitted while its
+send records provenance (Gateway, below). The mail sentence (`core.MailSentence`)
+runs the bare `rex-amq-adapter` when that name resolves in the rendering
+process's `PATH` to this exact binary, and falls back to the absolute path,
+shell-quoted when needed, otherwise. Start notices, summon briefs, and installed
+hooks keep the adapter's absolute path; the guide, role prompts, and the mates,
+joined, and error notes use the bare name.
 
 ### Interplay with amq wake
 
@@ -1434,10 +1439,14 @@ mail it shows `-` unless the last doorbell was accepted: a deferral that mail
 has since overtaken is history, not a stuck delivery. The log is cut
 to its newest entries (at most 1000, half of 1 MB) once it passes 1 MB.
 
-The doorbell is the adapter's own line (`core.Doorbell`), never amq's payload:
-`AMQ doorbell: <n> unread message(s) for <handle> (you are <handle> in Rex;
-skill: rex-amq-adapter). Run <abs path> mail drain --include-body, then act on
-each message.`
+The doorbell is the adapter's single mail sentence (`core.MailSentence`), shared
+with every hook notice and the start notice's unread tail, never amq's payload:
+`AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`, where
+`<senders>` lists up to three provenance-classified sender tokens plus `+<k>`,
+and `<cmd>` is bare `rex-amq-adapter` when the waker's `PATH` resolves that name
+to this binary, else the absolute binary path. If the rendered sentence contains
+any byte outside printable ASCII (`0x20..0x7E`), injection fails with
+`invalid_doorbell` without typing the new sentence into the pane.
 
 amq runs the injector through a wrapper, `<state>/bin/inject`, which execs the
 adapter binary and is rewritten whenever the binary's path changes. amq refuses
