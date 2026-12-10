@@ -202,13 +202,13 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	mk := func(v SenderVerdict) Sender { return ClassifySender(v) }
 	all := []Sender{
 		mk(SenderVerdict{}), // unverified
-		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "custom-peer"}),                                 // peer
-		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-02"}),                                       // handle
-		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "agy-01"}),                                      // handle
+		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "custom-peer"}),                                    // peer
+		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-02"}),                                          // handle
+		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "agy-01"}),                                         // handle
 		mk(SenderVerdict{Committed: true, Op: OpSend, System: false, HasToken: false, From: "agy-01", To: []Handle{"agy-01"}}), // reminder
-		mk(SenderVerdict{Committed: true, Op: OpSend, System: true, From: "codex-01"}),                                      // adapter
-		mk(SenderVerdict{Committed: true, Op: OpNotify, System: true, From: "claude-01"}),                                   // hub
-		mk(SenderVerdict{Committed: true, Op: OpOperatorRelay, System: true, From: "claude-01"}),                            // operator
+		mk(SenderVerdict{Committed: true, Op: OpSend, System: true, From: "codex-01"}),                                         // adapter
+		mk(SenderVerdict{Committed: true, Op: OpNotify, System: true, From: "claude-01"}),                                      // hub
+		mk(SenderVerdict{Committed: true, Op: OpOperatorRelay, System: true, From: "claude-01"}),                               // operator
 	}
 	// Duplicate each entry to confirm deduplication and caller slice non-mutation.
 	orig := append([]Sender(nil), all...)

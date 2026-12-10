@@ -385,7 +385,7 @@ func TestUserTextIsNeverErased(t *testing.T) {
 func TestLeftoverDoorbellIsErasedBeforeTheNextOne(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
-	left := "AMQ: 1 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"
+	left := "AMQ: 99 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"
 	f.box = left
 	if err := e.Store.SetPending(block, left); err != nil {
 		t.Fatal(err)

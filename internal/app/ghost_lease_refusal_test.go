@@ -505,7 +505,7 @@ func TestAgyPreInvocationSurfacesRefusalsAndLogsDiagnostics(t *testing.T) {
 		if !strings.Contains(r0.Notice, "personal agent lives only in a Hub session") {
 			t.Errorf("PreInvocation(0) missing HubRefusal notice: %q", r0.Notice)
 		}
-		if !strings.Contains(r0.Notice, "unread message") {
+		if !strings.Contains(r0.Notice, "AMQ: 1 unread from ") {
 			t.Errorf("PreInvocation(0) dropped mailbox announcement on own unfinished adoption: %q", r0.Notice)
 		}
 		if !strings.Contains(diag.String(), core.ReasonNoPersonal) {
