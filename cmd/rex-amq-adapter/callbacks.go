@@ -158,7 +158,7 @@ func hookFail(s out.Streams, log *hookLog, err error) int {
 // runInject is `inject <handle> <root> <payload>`, amq wake's injector:
 // exactly three positional arguments, the third amq's notification payload,
 // deliberately unused (it previews the sender's subject; see
-// core.Doorbell). The Rex server and block are the handle's lease's, read
+// core.MailSentence). The Rex server and block are the handle's lease's, read
 // when the doorbell fires. It reports on stderr with AMQ_INJECT_PROGRESS
 // and exits 0 or 1.
 func runInject(args []string, s out.Streams) int {

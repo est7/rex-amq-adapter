@@ -189,24 +189,49 @@ func (s Store) CommitProvenance(p Provenance) error {
 // message from its sender to one of its recipients. ok is false when the
 // adapter did not send the message.
 func (s Store) ProvenanceOf(id, token string, from core.Handle, to []string) (Provenance, bool, error) {
-	if p, ok, err := readProvenance(s.provenancePath(id)); ok || err != nil {
-		return p, ok, err
+	p, ok, _, err := s.LookupProvenance(id, token, from, to)
+	return p, ok, err
+}
+
+// LookupProvenance is ProvenanceOf, additionally reporting committed: true
+// only when the record came from the id-bound committed provenance file for id
+// (provenance/<id>.json with p.ID == id), and false when only a pending token
+// record matched.
+func (s Store) LookupProvenance(id, token string, from core.Handle, to []string) (p Provenance, ok, committed bool, err error) {
+	if id != "" {
+		p, ok, err = readProvenance(s.provenancePath(id))
+		if err != nil {
+			return Provenance{}, false, false, err
+		}
+		if ok && p.ID == id {
+			return p, true, true, nil
+		}
 	}
 	if token == "" {
-		return Provenance{}, false, nil
+		return Provenance{}, false, false, nil
 	}
-	p, ok, err := readProvenance(s.pendingPath(token))
+	p, ok, err = readProvenance(s.pendingPath(token))
 	if err != nil {
-		return p, false, err
+		return Provenance{}, false, false, err
 	}
 	if !ok {
 		// Committed between the two reads (or never pending).
-		return readProvenance(s.provenancePath(id))
+		if id == "" {
+			return Provenance{}, false, false, nil
+		}
+		p, ok, err = readProvenance(s.provenancePath(id))
+		if err != nil {
+			return Provenance{}, false, false, err
+		}
+		if ok && p.ID == id {
+			return p, true, true, nil
+		}
+		return Provenance{}, false, false, nil
 	}
 	if p.Token != token || p.From.Handle != from || !sameRecipients(p.To, to) {
-		return Provenance{}, false, nil
+		return Provenance{}, false, false, nil
 	}
-	return p, true, nil
+	return p, true, false, nil
 }
 
 // PendingProvenanceOf looks up an in-flight pending provenance record matching

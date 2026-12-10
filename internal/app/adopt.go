@@ -16,8 +16,9 @@ import (
 
 // Adoption is the result of adopting the agent in a block.
 type Adoption struct {
-	Agent  agent
-	Unread int
+	Agent      agent
+	Unread     int
+	unreadMail []admitted
 	// Decision is what happened to the waker; zero for in-process kinds,
 	// which have none.
 	Decision amq.WakeDecision
@@ -624,7 +625,7 @@ func (e Env) reconcileAdoption(ctx context.Context, p adoptionProbe, c adoptionC
 	// The identity carries the role, so briefing and lead behaviour
 	// read one fact: the label was overwritten above, and a resumed agent
 	// may land in any pane. Where it is comes from the same record.
-	out.Unread, out.Role, out.Window, out.Session = unread, rec.Role, rec.WindowID, rec.SessionID
+	out.Unread, out.unreadMail, out.Role, out.Window, out.Session = len(unread), unread, rec.Role, rec.WindowID, rec.SessionID
 	out.Agent = rec
 	return out, nil
 }
@@ -691,24 +692,24 @@ func stillCommitted(now agent, ok bool, c adoptionCommit) error {
 // c committed. The gate reads every unread message and may quarantine each,
 // so it holds no lock every hook on the host waits for. It returns the record
 // the gate judged with and how much mail it left unread.
-func (e Env) admitHeld(ctx context.Context, c adoptionCommit) (agent, int, error) {
+func (e Env) admitHeld(ctx context.Context, c adoptionCommit) (agent, []admitted, error) {
 	unlock, err := e.Store.LockHandle(ctx, c.rec.Handle)
 	if err != nil {
-		return agent{}, 0, err
+		return agent{}, nil, err
 	}
 	defer unlock()
 	now, ok, err := e.agentOf(c.rec.Handle)
 	if err != nil {
-		return agent{}, 0, err
+		return agent{}, nil, err
 	}
 	if err := stillCommitted(now, ok, c); err != nil {
-		return agent{}, 0, err
+		return agent{}, nil, err
 	}
-	unread, err := e.admit(ctx, now)
+	unread, err := e.admitMail(ctx, now)
 	if errors.Is(err, errReaderMoved) {
 		err = errStaleProbe
 	}
-	return now, len(unread), err
+	return now, unread, err
 }
 
 // finishAdoption marks the lease of admitted (the record the arrival gate

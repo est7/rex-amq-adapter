@@ -29,7 +29,7 @@ func TestAdoptFinishesANeverPlacedIdentityWithItsNotice(t *testing.T) {
 	if l := leaseOf(t, e, "codex-01"); l.BlockID != block || l.Adopting {
 		t.Fatalf("the never-placed identity was not adopted: %+v", l)
 	}
-	if want := core.SessionNotice("codex-01", "reviewer", e.SelfBin, 0); !strings.Contains(r.Notice, want) {
+	if want := core.SessionNotice("codex-01", "reviewer", e.SelfBin, ""); !strings.Contains(r.Notice, want) {
 		t.Fatalf("finishing a never-placed adoption told the agent nothing of who it is; notice %q, want it to hold %q", r.Notice, want)
 	}
 }

@@ -49,7 +49,7 @@ func FuzzEvaluateNoPanic(f *testing.F) {
 	countdownDlg := "╌╌╌╌\n│ rm -rf /tmp/x\n╌╌╌╌\n" +
 		"⚠ Claude Code will automatically block this request in 1:24, to avoid holding up an unattended session\n" +
 		"Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"
-	doorbell := "AMQ doorbell: 1 unread message(s) for claude-01"
+	doorbell := "AMQ: 1 unread from claude-01. Run rex-amq-adapter mail drain --include-body"
 
 	f.Add(uint8(0), "", "")
 	f.Add(uint8(0), rule+"\n❯ \n"+rule+"\n", doorbell)
@@ -158,7 +158,7 @@ func FuzzDraftNeverBoxEmpty(f *testing.F) {
 	f.Add(uint8(6), "x", uint8(0))
 
 	harnesses := []string{"claude", "agy", "codex", "pi"}
-	const doorbell = "AMQ doorbell: 1 unread message(s) for peer-01"
+	const doorbell = "AMQ: 1 unread from peer. Run rex-amq-adapter mail drain --include-body"
 
 	f.Fuzz(func(t *testing.T, kindIdx uint8, rawDraft string, styleIdx uint8) {
 		kind := harnesses[int(kindIdx)%len(harnesses)]
@@ -373,7 +373,7 @@ func FuzzShellPromptEmptyRejectsDrafts(f *testing.F) {
 // FuzzARespacedDoorbellIsNeverOurs: a space added to or dropped from the
 // doorbell anywhere inside a row makes the box a draft that is not ours.
 func FuzzARespacedDoorbellIsNeverOurs(f *testing.F) {
-	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01. Run rex-amq-adapter mail drain."
+	const doorbell = "AMQ: 1 unread from agy-01. Run rex-amq-adapter mail drain --include-body"
 	f.Add(uint8(5), true)
 	f.Add(uint8(13), false)
 	f.Add(uint8(40), true)
@@ -429,13 +429,13 @@ func wordWrap(text string, width int) []string {
 // box would wrap, are ours neither under that geometry nor under agy's
 // unmeasured profile.
 func FuzzOnlyTheRenderersWrapIsOurs(f *testing.F) {
-	const doorbell = "AMQ doorbell: 1 unread message(s) for agy-01 (you are agy-01 in Rex; skill: rex-amq-adapter). Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body, then act on each message."
+	const doorbell = "AMQ: 1 unread from agy-01. Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body"
 	f.Add(uint8(40), uint8(0), uint8(3))
 	f.Add(uint8(17), uint8(2), uint8(70))
 	f.Add(uint8(90), uint8(1), uint8(9))
 	f.Add(uint8(24), uint8(3), uint8(40))
 	f.Add(uint8(24), uint8(4), uint8(0))
-	f.Add(uint8(9), uint8(5), uint8(98)) // "Run / opt/homebrew" at 25 cells
+	f.Add(uint8(9), uint8(5), uint8(31)) // "Run / opt/homebrew" at 25 cells
 	f.Add(uint8(44), uint8(6), uint8(1))
 	f.Fuzz(func(t *testing.T, w, edit, at uint8) {
 		width := 16 + int(w)%120

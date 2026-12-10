@@ -123,10 +123,10 @@ func TestConsultInRex(t *testing.T) {
 	// Its summary to its opener, and the other personal agent's question.
 	w.typeInto(c1.Block, "mail send --to "+me+" --kind status --subject summary --body decided")
 	w.until("the summary to be sent", 20*time.Second, func() bool { return strings.Contains(w.joined("consult1"), "exit=0") })
-	w.until("the opener's doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ doorbell") })
+	w.until("the opener's doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("me"), "AMQ: 1 unread from ") })
 	w.typeInto(other, "mail send --to "+c1.Handle+" --kind question --subject why --body why")
 	w.until("the question to be sent", 20*time.Second, func() bool { return strings.Contains(w.joined("me2"), "exit=0") })
-	w.until("the consultant's doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("consult1"), "AMQ doorbell") })
+	w.until("the consultant's doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("consult1"), "AMQ: 1 unread from ") })
 	inbox := filepath.Join(w.root(), "agents", c1.Handle, "inbox", "new")
 	var qid string
 	w.until("the question in the consultant's inbox", 15*time.Second, func() bool {
@@ -145,7 +145,7 @@ func TestConsultInRex(t *testing.T) {
 		s, _ := w.rexErr("capture", "-b", other, "--trim", "--unwrap")
 		return strings.Contains(s, "half typed")
 	})
-	rang := strings.Count(w.got("me2"), "AMQ doorbell")
+	rang := strings.Count(w.got("me2"), "AMQ: ")
 	w.typeInto(c1.Block, "mail reply --id "+qid+" --body because")
 	w.until("the reply to be sent", 20*time.Second, func() bool { return strings.Count(w.joined("consult1"), "exit=0") >= 2 })
 	w.until("the reply to reach "+me2, 20*time.Second, func() bool {
@@ -153,7 +153,7 @@ func TestConsultInRex(t *testing.T) {
 		return len(ids) > 0
 	})
 	time.Sleep(4 * time.Second)
-	if n := strings.Count(w.got("me2"), "AMQ doorbell"); n != rang {
+	if n := strings.Count(w.got("me2"), "AMQ: "); n != rang {
 		t.Fatalf("a doorbell was typed over me2's draft:\n%s", w.got("me2"))
 	}
 	if s, _ := w.rexErr("capture", "-b", other, "--trim", "--unwrap"); !strings.Contains(s, "half typed") {
@@ -164,7 +164,7 @@ func TestConsultInRex(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.typeInto(other, "redraw")
-	w.until("me2's doorbell once the draft is gone", 30*time.Second, func() bool { return strings.Count(w.got("me2"), "AMQ doorbell") > rang })
+	w.until("me2's doorbell once the draft is gone", 30*time.Second, func() bool { return strings.Count(w.got("me2"), "AMQ: ") > rang })
 
 	// One by consult close, the other by its harness exiting.
 	// The user splits a pane beside the consult: consult close refuses its

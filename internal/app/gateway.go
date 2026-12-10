@@ -64,22 +64,79 @@ func (e Env) gatewayEndpoint(rec agent) (core.Endpoint, error) {
 	return ep, err
 }
 
+// admitted is one unread message kept by the arrival gate, carrying the header
+// metadata and provenance verdict collected in the gate's single pass.
+type admitted struct {
+	id       string
+	priority string
+	passive  bool
+	readable bool
+	verdict  core.SenderVerdict
+}
+
+func admittedIDs(msgs []admitted) []string {
+	if len(msgs) == 0 {
+		return nil
+	}
+	ids := make([]string, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.id
+	}
+	return ids
+}
+
+func sendersOf(msgs []admitted) []core.Sender {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]core.Sender, len(msgs))
+	for i, m := range msgs {
+		out[i] = core.ClassifySender(m.verdict)
+	}
+	return out
+}
+
+func senderVerdict(p store.Provenance, committed bool) core.SenderVerdict {
+	if !committed {
+		return core.SenderVerdict{}
+	}
+	to := make([]core.Handle, len(p.To))
+	for i, ep := range p.To {
+		to[i] = ep.Handle
+	}
+	return core.SenderVerdict{
+		Committed: true,
+		Op:        p.Op,
+		System:    p.System,
+		HasToken:  p.Token != "",
+		From:      p.From.Handle,
+		To:        to,
+	}
+}
+
 // judge decides whether reader may see a message it received, by what the
-// adapter recorded at sending. A message the adapter has no record of (sent
-// with amq directly) is judged by its sender's record now, as an unverified
-// send: its header's labels and sender name prove nothing, so it never
-// reaches a personal agent.
-func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.Decision, core.Endpoint, error) {
-	var ac adapterContext
-	h.ContextOf(store.ProvenanceContextKey, &ac)
-	p, ok, err := e.Store.ProvenanceOf(h.ID, ac.Token, core.Handle(h.From), h.To)
-	if err != nil {
-		return core.Decision{}, core.Endpoint{}, err
+// adapter recorded at sending. A message whose embedded header id differs from
+// its filename id, or that the adapter has no record of (sent with amq
+// directly), is judged as an unverified send: its header's labels and sender
+// name prove nothing, so it never reaches a personal or consultant agent and
+// never names a sender (S3). A pending-only provenance record still vouches for
+// admission as before, but never names a sender (Committed == false).
+func (e Env) judge(reader core.Endpoint, fileID string, h amq.Header, links []core.Link) (core.Decision, core.Endpoint, core.SenderVerdict, error) {
+	var p store.Provenance
+	var ok, committed bool
+	var err error
+	if h.ID != "" && h.ID == fileID {
+		var ac adapterContext
+		h.ContextOf(store.ProvenanceContextKey, &ac)
+		p, ok, committed, err = e.Store.LookupProvenance(fileID, ac.Token, core.Handle(h.From), h.To)
+		if err != nil {
+			return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
+		}
 	}
 	from, op := p.From, p.Operation(reader.Handle)
 	if !ok {
 		if from, err = e.endpointOf(core.Handle(h.From)); err != nil {
-			return core.Decision{}, core.Endpoint{}, err
+			return core.Decision{}, core.Endpoint{}, core.SenderVerdict{}, err
 		}
 		op = core.Operation{Kind: core.OpSend, Unverified: true}
 	} else if op.Addressed == nil {
@@ -87,7 +144,7 @@ func (e Env) judge(reader core.Endpoint, h amq.Header, links []core.Link) (core.
 		// the adapter's.
 		op.Addressed = &core.Endpoint{}
 	}
-	return core.CanExchange(from, reader, op, links), from, nil
+	return core.CanExchange(from, reader, op, links), from, senderVerdict(p, committed), nil
 }
 
 // pendingReminderGrace bounds how long admit defers quarantining an unverified
@@ -109,7 +166,10 @@ type followUpNoticeContext struct {
 // before Queue.Post returned. Once Env.post commits provenance/<notice_id>.json
 // and removes pending/<token>.json, the genuine notice authenticates by its
 // exact AMQ-issued notice_id while any forged candidate fails closed.
-func (e Env) pendingReminderInFlight(reader core.Endpoint, h amq.Header) bool {
+func (e Env) pendingReminderInFlight(reader core.Endpoint, fileID string, h amq.Header) bool {
+	if h.ID == "" || h.ID != fileID {
+		return false
+	}
 	if h.From == "" || h.From != string(reader.Handle) || !slices.Equal(h.To, []string{h.From}) {
 		return false
 	}
@@ -184,18 +244,24 @@ func (e Env) readReminderParentHeader(sender, recipient core.Handle, reqID strin
 // under (a handle's, an injector's, or a consumer's may be held; the ledger's
 // may not: `agent join` takes it under the lifecycle lock).
 func (e Env) admit(ctx context.Context, rec agent) ([]string, error) {
-	kept, _, err := e.admitWithHeld(ctx, rec)
+	kept, _, err := e.admitMailWithHeld(ctx, rec)
+	return admittedIDs(kept), err
+}
+
+func (e Env) admitMail(ctx context.Context, rec agent) ([]admitted, error) {
+	kept, _, err := e.admitMailWithHeld(ctx, rec)
 	return kept, err
 }
 
-// admitWithHeld is admit, additionally returning ids of unverified
-// reminder-shaped candidates deferred because a live parent Env.post has not
-// yet settled authoritative notice_id provenance (kept unread and unexposed).
-func (e Env) admitWithHeld(ctx context.Context, rec agent) ([]string, []string, error) {
+// admitMailWithHeld is admit, returning each kept message's header metadata
+// and provenance verdict in one I/O pass, plus held unverified reminder-shaped
+// candidates deferred while a live parent Env.post has not yet settled
+// authoritative notice_id provenance (kept unread and unexposed).
+func (e Env) admitMailWithHeld(ctx context.Context, rec agent) ([]admitted, []admitted, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	ids, err := amq.Unread(root, h)
 	if err != nil || len(ids) == 0 {
-		return ids, nil, err
+		return nil, nil, err
 	}
 	links, err := e.Store.Links()
 	if err != nil {
@@ -205,10 +271,11 @@ func (e Env) admitWithHeld(ctx context.Context, rec agent) ([]string, []string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	var kept, held []string
+	var kept, held []admitted
 	for _, id := range ids {
 		var d core.Decision
 		var from core.Endpoint
+		var verdict core.SenderVerdict
 		hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -216,32 +283,32 @@ func (e Env) admitWithHeld(ctx context.Context, rec agent) ([]string, []string, 
 		case err != nil && !rec.Endpoint().Placed():
 			// A record in no session (a test's synthetic one) keeps it:
 			// every readable sender is refused to it anyway.
-			kept = append(kept, id)
+			kept = append(kept, admitted{id: id})
 			continue
 		case err != nil:
 			d = core.Decision{Reason: core.ReasonUnreadableHeader}
 		default:
-			if d, from, err = e.judge(reader, hdr, links); err != nil {
+			if d, from, verdict, err = e.judge(reader, id, hdr, links); err != nil {
 				return nil, nil, err
 			}
 		}
 		if d.Allow {
-			kept = append(kept, id)
+			kept = append(kept, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, verdict: verdict})
 			continue
 		}
-		if d.Reason == core.ReasonUnverified && e.pendingReminderInFlight(reader, hdr) {
+		if d.Reason == core.ReasonUnverified && e.pendingReminderInFlight(reader, id, hdr) {
 			// Parent Env.post is still live and has not yet committed
 			// authoritative notice_id provenance: leave unread and unexposed
 			// instead of admitting an unauthenticated ID or quarantining early.
-			held = append(held, id)
+			held = append(held, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true})
 			continue
 		}
-		quarantined, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
+		quarantined, liveVerdict, err := e.quarantineFenced(ctx, rec, id, hdr, from, d)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !quarantined {
-			kept = append(kept, id)
+			kept = append(kept, admitted{id: id, priority: hdr.Priority, passive: hdr.Passive(), readable: true, verdict: liveVerdict})
 		}
 	}
 	return kept, held, nil
@@ -256,47 +323,48 @@ var errReaderMoved = errors.New("the reader's placement changed during the arriv
 // move itself, which cannot be undone, happens under the lifecycle lock that
 // every placement writer holds, only while rec is still placed as it was
 // read, and after a readable message is judged again there by the endpoints
-// and links as they are then: one they allow is kept, its reason dropped.
-func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq.Header, from core.Endpoint, d core.Decision) (bool, error) {
+// and links as they are then: one they allow is kept with the re-judged
+// verdict, its reason dropped.
+func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq.Header, from core.Endpoint, d core.Decision) (bool, core.SenderVerdict, error) {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	reader, err := e.gatewayEndpoint(rec)
 	if err != nil {
-		return false, err
+		return false, core.SenderVerdict{}, err
 	}
 	q := store.Quarantined{ID: id, Handle: rec.Handle, From: from, To: reader, Decision: d, At: e.Now().UTC()}
 	if err := e.Store.PrepareQuarantine(q); err != nil {
-		return false, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
+		return false, core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
 	}
 	unlock, err := e.Store.LockLifecycle(ctx)
 	if err != nil {
-		return false, err
+		return false, core.SenderVerdict{}, err
 	}
 	defer unlock()
 	now, ok, err := e.agentOf(rec.Handle)
 	if err != nil {
-		return false, err
+		return false, core.SenderVerdict{}, err
 	}
 	if !ok || !placedAsRead(now, rec) {
 		_ = e.Store.DropQuarantineReason(rec.Handle, id)
-		return false, errReaderMoved
+		return false, core.SenderVerdict{}, errReaderMoved
 	}
 	liveReader, err := e.gatewayEndpoint(now)
 	if err != nil {
-		return false, err
+		return false, core.SenderVerdict{}, err
 	}
 	updated := liveReader != q.To
 	q.To = liveReader
 	if d.Reason != core.ReasonUnreadableHeader {
 		links, err := e.Store.Links()
 		if err != nil {
-			return false, err
+			return false, core.SenderVerdict{}, err
 		}
-		again, liveFrom, err := e.judge(liveReader, hdr, links)
+		again, liveFrom, liveVerdict, err := e.judge(liveReader, id, hdr, links)
 		if err != nil {
-			return false, err
+			return false, core.SenderVerdict{}, err
 		}
 		if again.Allow {
-			return false, e.Store.DropQuarantineReason(rec.Handle, id)
+			return false, liveVerdict, e.Store.DropQuarantineReason(rec.Handle, id)
 		}
 		if again != d || liveFrom != from {
 			q.Decision, q.From = again, liveFrom
@@ -306,14 +374,14 @@ func (e Env) quarantineFenced(ctx context.Context, rec agent, id string, hdr amq
 	if updated {
 		// What decided changed meanwhile: the reason says what did.
 		if err := e.Store.PrepareQuarantine(q); err != nil {
-			return false, err
+			return false, core.SenderVerdict{}, err
 		}
 	}
 	if _, err := e.Store.MoveToQuarantine(filepath.Join(amq.Inbox(root, h), id+".md"), q); err != nil {
-		return false, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
+		return false, core.SenderVerdict{}, fmt.Errorf("quarantine %s for %s: %w", id, h, err)
 	}
 	fmt.Fprintf(Diagnostics, "quarantined %s for %s from %s: %s\n", id, h, hdr.From, q.Decision.Reason)
-	return true, nil
+	return true, core.SenderVerdict{}, nil
 }
 
 // placedAsRead reports whether now, read again, is placed as rec was read:
@@ -598,7 +666,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 		return fmt.Errorf("%w: %s has no record", ErrRefused, reader)
 	}
 	if m.box == amq.BoxSent {
-		if !e.sentHere(rec, m.header) {
+		if !e.sentHere(rec, m.id, m.header) {
 			return refused(fmt.Sprintf("%s reading %s, sent before it moved", reader, m.id), core.Decision{Reason: core.ReasonFenced})
 		}
 		return nil
@@ -611,7 +679,7 @@ func (e Env) exposed(reader core.Handle, m located) error {
 	if err != nil {
 		return err
 	}
-	d, _, err := e.judge(ep, m.header, links)
+	d, _, _, err := e.judge(ep, m.id, m.header, links)
 	if err != nil {
 		return err
 	}
@@ -797,16 +865,18 @@ func (e Env) LinksOf(loc Location) ([]core.Link, error) {
 // sentHere reports whether rec sent h from where it is now: its provenance
 // names rec's current placement, or, without provenance, it was created
 // after rec's last move.
-func (e Env) sentHere(rec agent, h amq.Header) bool {
-	var ac adapterContext
-	h.ContextOf(store.ProvenanceContextKey, &ac)
-	p, ok, err := e.Store.ProvenanceOf(h.ID, ac.Token, rec.Handle, h.To)
-	if err != nil {
-		return false
-	}
-	if ok {
-		now := rec.Endpoint()
-		return p.From.Server == now.Server && p.From.SessionID == now.SessionID && p.From.Generation == now.Generation
+func (e Env) sentHere(rec agent, fileID string, h amq.Header) bool {
+	if h.ID != "" && h.ID == fileID {
+		var ac adapterContext
+		h.ContextOf(store.ProvenanceContextKey, &ac)
+		p, ok, err := e.Store.ProvenanceOf(fileID, ac.Token, rec.Handle, h.To)
+		if err != nil {
+			return false
+		}
+		if ok {
+			now := rec.Endpoint()
+			return p.From.Server == now.Server && p.From.SessionID == now.SessionID && p.From.Generation == now.Generation
+		}
 	}
 	return rec.Fence.Generation == 0 || !h.Created.Before(rec.Fence.PlacedAt)
 }

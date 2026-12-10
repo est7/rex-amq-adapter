@@ -134,7 +134,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	s := Session{server: fakeServer, id: session, windowOf: map[string]string{"block:r": "window:1", "block:m": "window:1"}}
 
 	// Startup guidance.
-	n := core.SessionNotice("pi-01", role, "/x/rex-amq-adapter", 0)
+	n := core.SessionNotice("pi-01", role, "/x/rex-amq-adapter", "")
 	o.mailsAnyone = strings.Contains(n, "mail send --to <handle>")
 	o.peersPointer = strings.Contains(n, "skill show session")
 
@@ -180,7 +180,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 		t.Fatal(err)
 	}
 	o.leftNoteHeard = len(notes) > 0
-	parts := e.identityParts(ctx, Adoption{Agent: recordOf(t, e, "pi-01"), Mates: []core.Peer{peerOf(recordOf(t, e, "pi-02"))}}, 0)
+	parts := e.identityParts(ctx, Adoption{Agent: recordOf(t, e, "pi-01"), Mates: []core.Peer{peerOf(recordOf(t, e, "pi-02"))}}, "")
 	o.matesTold = strings.Contains(parts.Mates, "pi-02")
 
 	// Crew work.

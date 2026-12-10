@@ -542,7 +542,7 @@ func TestConsultMail(t *testing.T) {
 	if len(inboxAfter) != len(inboxBefore) || len(linksAfter) != len(linksBefore) {
 		t.Errorf("a consult touched the Hub inbox (%d -> %d) or links (%d -> %d)", len(inboxBefore), len(inboxAfter), len(linksBefore), len(linksAfter))
 	}
-	if strings.Contains(core.SessionNotice(c1.Handle, core.ConsultantRole, "/x/rex-amq-adapter", 0), "skill show session") {
+	if strings.Contains(core.SessionNotice(c1.Handle, core.ConsultantRole, "/x/rex-amq-adapter", ""), "skill show session") {
 		t.Error("a consultant is pointed at starting peers")
 	}
 }

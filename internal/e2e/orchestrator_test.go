@@ -74,7 +74,7 @@ func (w *world) unread(handle string) int {
 	return len(entries)
 }
 
-func (w *world) doorbell(name string) bool { return strings.Contains(w.got(name), "AMQ doorbell") }
+func (w *world) doorbell(name string) bool { return strings.Contains(w.got(name), "AMQ: ") }
 
 func (w *world) drain(handle string) string {
 	w.t.Helper()

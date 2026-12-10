@@ -26,11 +26,11 @@ func TestHookReplyBudget(t *testing.T) {
 		{Handle: "codex-07", Kind: core.Codex, Role: "writer"},
 	}
 	e, _, lead, _ := receiptWorld(t, "design", architectRole, "run it")
-	base := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, 0)
+	base := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, "")
 	if base.Receipt == nil {
 		t.Fatal("the design lead has no grant receipt")
 	}
-	mail := core.HookNotice(core.Announcement{Unread: 3, Fresh: 3, Speak: true}, lead.Handle, e.SelfBin, core.PromptSubmitted)
+	mail := core.MailSentence(3, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	// The notes tellMates queues (a lead's join adds who coordinates), and with the mail what an unbounded composition would
 	// add to the start notice.
 	queue := func() {
@@ -125,12 +125,12 @@ func TestHookReplyBudget(t *testing.T) {
 // and mail stay inline.
 func TestHookReplyBoundsQueuedNotes(t *testing.T) {
 	e, _, lead, _ := receiptWorld(t, "design", architectRole, "run it")
-	parts := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, 0)
+	parts := e.identityParts(context.Background(), Adoption{Agent: lead, Role: lead.Role, Session: lead.SessionID}, "")
 	for i := 0; i < 200; i++ {
 		p := core.Peer{Handle: core.Handle("codex-" + strings.Repeat("9", 1+i%5) + string(rune('a'+i%26))), Kind: core.Codex, Role: "implementer"}
 		e.tellMates(context.Background(), p, []core.Peer{peerOf(lead)}, []agent{lead}, core.JoinedNotice(p))
 	}
-	mail := core.HookNotice(core.Announcement{Unread: 1, Fresh: 1, Speak: true}, lead.Handle, e.SelfBin, core.PromptSubmitted)
+	mail := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{Committed: true, Op: core.OpSend, HasToken: true, From: "codex-03"})}, e.SelfBin)
 	r, err := e.withWindowNotes(lead.Handle, true, &parts, mail, core.ContextCap)
 	if err != nil {
 		t.Fatal(err)
