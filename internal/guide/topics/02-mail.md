@@ -6,11 +6,13 @@ summary: Drain, reply to, send, read, and trace AMQ mail; relay a message verbat
 
 ## When you are told about mail
 
-Notices arrive three ways, all meaning the same: added to your context after a
-tool call or when the user writes, as a reason to continue when you were about
-to end your turn, or, when you were idle, as an `AMQ doorbell` line typed into
-your prompt (Pi receives it from its extension, starting a turn). Respond to
-each the same way:
+Every mail notice uses one sentence, `AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`,
+whether it arrives in your context at turn start or after a tool call, as a
+reason to continue when you were about to end your turn, or typed into your
+prompt as a doorbell while you were idle (Pi receives it from its extension,
+starting a turn). `<senders>` comes from adapter provenance: `operator`, `hub`,
+`adapter`, `reminder`, a peer handle such as `codex-01`, `peer`, or `unverified`.
+Respond to each the same way:
 
 ```bash
 rex-amq-adapter mail drain --include-body

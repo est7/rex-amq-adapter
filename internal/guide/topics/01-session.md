@@ -23,8 +23,7 @@ gets `ME_UNATTENDED=1`. The mail commands need none of it. No identity
 (resume it in the same pane), otherwise check
 `rex-amq-adapter install status` and restart the agent. Start a headless
 harness (`codex exec`, `claude -p`) as `env -u REX_BLOCK -u REX_SESSION <cli>`.
-Notices quote the absolute path of `rex-amq-adapter`; use it when the bare
-command is not on `PATH`.
+Start notices quote the absolute path of `rex-amq-adapter` for shells without it on `PATH`.
 
 Loaded with no notice and no request: load your identity, drain once
 (`rex-amq-adapter mail drain --include-body`), list your peers, report, and ask
