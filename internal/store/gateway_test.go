@@ -85,6 +85,42 @@ func TestProvenancePendingThenCommitted(t *testing.T) {
 	}
 }
 
+func TestLookupProvenanceDistinguishesCommittedFromPendingAndChecksID(t *testing.T) {
+	s := Store{P: Paths{Home: t.TempDir()}}
+	from := core.Endpoint{Handle: "claude-01", Server: "unix:///rex.sock", SessionID: "session:a"}
+	to := core.Endpoint{Handle: "codex-02", Server: "unix:///rex.sock", SessionID: "session:a"}
+	p := Provenance{Token: "tok", Op: core.OpSend, From: from, To: []core.Endpoint{to}, At: time.Now()}
+	if err := s.PendProvenance(p); err != nil {
+		t.Fatal(err)
+	}
+	// Pending-only record vouches for admission (ok=true) but is NOT committed (committed=false).
+	got, ok, committed, err := s.LookupProvenance("m1", "tok", "claude-01", []string{"codex-02"})
+	if err != nil || !ok || committed || got.From != from {
+		t.Fatalf("pending lookup: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
+	}
+	// Committed under m1: committed=true for m1, and never matches a different id.
+	p.ID = "m1"
+	if err := s.CommitProvenance(p); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, committed, err = s.LookupProvenance("m1", "", "", nil)
+	if err != nil || !ok || !committed || got.ID != "m1" {
+		t.Fatalf("committed lookup: got=%+v ok=%v committed=%v err=%v", got, ok, committed, err)
+	}
+	// A fileKey collision ("a:b" and "a_b" share filename a_b.json) must not cross-authenticate.
+	p2 := p
+	p2.ID = "a:b"
+	if err := s.CommitProvenance(p2); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, committed, err := s.LookupProvenance("a_b", "", "", nil); err != nil || ok || committed {
+		t.Fatalf("fileKey collision matched wrong id: ok=%v committed=%v err=%v", ok, committed, err)
+	}
+	if _, ok, committed, err := s.LookupProvenance("", "", "", nil); err != nil || ok || committed {
+		t.Fatalf("empty id matched: ok=%v committed=%v err=%v", ok, committed, err)
+	}
+}
+
 func TestQuarantineMovesTheMessage(t *testing.T) {
 	s := Store{P: Paths{Home: t.TempDir()}}
 	inbox := filepath.Join(s.P.Root(), "agents", "codex", "inbox", "new")

@@ -13,7 +13,7 @@ func TestAnIdleAgentIsToldOfMailByADoorbell(t *testing.T) {
 	w.newTab("alice", "")
 	w.ready("alice")
 	w.send("alice", "claude-01", "hello")
-	w.until("a doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ doorbell") })
+	w.until("a doorbell", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ: 1 unread from unverified.") })
 }
 
 // The doorbell's own command drains through the adapter's gateway: the
@@ -92,20 +92,20 @@ func TestCollectBringsBackADeadWakerSoIdleAgentsHearOfMail(t *testing.T) {
 	w.killWaker("claude-01")
 	w.send("alice", "claude-01", "hello")
 	time.Sleep(time.Second)
-	if strings.Contains(w.got("alice"), "AMQ doorbell") {
+	if strings.Contains(w.got("alice"), "AMQ: ") {
 		t.Fatal("the fault did not take: a doorbell rang with no waker")
 	}
 	if out, code := w.adapterIn(tb.first, "agent", "list"); code != 0 {
 		t.Fatalf("agent list: %d %s", code, out)
 	}
 	time.Sleep(time.Second)
-	if strings.Contains(w.got("alice"), "AMQ doorbell") {
+	if strings.Contains(w.got("alice"), "AMQ: ") {
 		t.Fatal("agent list revived the waker: it must only read")
 	}
 	if out, code := w.adapterIn(tb.first, "agent", "collect"); code != 0 {
 		t.Fatalf("agent collect: %d %s", code, out)
 	}
-	w.until("a doorbell from the revived waker", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ doorbell") })
+	w.until("a doorbell from the revived waker", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ: 1 unread from ") })
 }
 
 // The send that needs the doorbell repairs it: a peer's `mail send`
@@ -124,5 +124,5 @@ func TestMailSendBringsBackTheRecipientsDeadWaker(t *testing.T) {
 	if out := w.joined("bob"); !strings.Contains(out, "exit=0") {
 		t.Fatalf("mail send:\n%s\n%s", out, w.dump())
 	}
-	w.until("a doorbell from the waker the send revived", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ doorbell") })
+	w.until("a doorbell from the waker the send revived", 20*time.Second, func() bool { return strings.Contains(w.got("alice"), "AMQ: 1 unread from ") })
 }

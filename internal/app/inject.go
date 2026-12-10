@@ -17,7 +17,7 @@ import (
 // its mailbox root. Where the handle runs is its lease's, read when the
 // doorbell fires, so a waker survives its agent moving between blocks. amq's
 // notification payload is not used: it previews the sender's subject, which
-// must not be typed into a prompt (see core.Doorbell).
+// must not be typed into a prompt (see core.MailSentence).
 type InjectRequest struct {
 	Handle core.Handle
 	Root   string
@@ -172,11 +172,11 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if snap.Turn != nil {
 		pre.turnSeq = snap.Turn.Seq
 	}
-	unread, held, err := e.admitWithHeld(ctx, rec)
+	unread, held, err := e.admitMailWithHeld(ctx, rec)
 	if err != nil {
 		return deferredErr("inbox_unreadable", err)
 	}
-	if len(e.wakeEligible(rec, held)) > 0 {
+	if len(wakeEligible(held)) > 0 {
 		// A waking reminder candidate is held unread/unexposed while its
 		// live parent Env.post settles exact notice_id provenance: defer
 		// before ringing or accepting even in a mixed cohort with other
@@ -185,7 +185,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		// stranding the reminder once ordinary mail is drained.
 		return core.Outcome{Progress: core.Deferred, Code: "reminder_settling", Note: "waiting for parent send to settle reminder provenance"}
 	}
-	wake := e.wakeEligible(rec, unread)
+	wake := wakeEligible(unread)
 	if len(wake) == 0 {
 		note := "the mail was drained before delivery"
 		if len(unread) > 0 {
@@ -194,7 +194,10 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
 	}
 
-	doorbell := core.Doorbell(len(wake), r.Handle, e.SelfBin)
+	doorbell := e.mailSentence(wake)
+	if !core.PrintableASCII(doorbell) {
+		return core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: "rendered doorbell contains bytes outside printable ASCII"}
+	}
 	// Recorded before the write: if this process dies after writing, the
 	// next attempt still knows which text in the box is ours.
 	if err := e.Store.SetPending(rec.BlockID, doorbell); err != nil {
@@ -230,7 +233,7 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	defer cancel()
 	o := e.confirm(cctx, rec, doorbell, pre)
 	if o.Progress == core.Accepted {
-		e.markAnnounced(cctx, r.Root, rec, wake)
+		e.markAnnounced(cctx, r.Root, rec, admittedIDs(wake))
 	}
 	return o
 }

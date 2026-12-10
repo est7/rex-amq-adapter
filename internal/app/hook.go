@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,9 +92,10 @@ func (e Env) Hook(ctx context.Context, event string, kind core.Kind, loc Locatio
 	case EventPrompt:
 		return e.announce(ctx, kind, loc, in, event, core.PromptSubmitted, onPrompt)
 	case EventPreInvocation:
-		// Antigravity has no prompt hook; its first model call after a
-		// prompt is the nearest point, so window notes ride here too.
-		return e.announce(ctx, kind, loc, in, event, core.ToolFinished, onModelCall)
+		// Antigravity has no prompt hook; its first model call after a prompt
+		// (invocationNum == 0) is PromptSubmitted, while positive or omitted
+		// invocationNum stays ToolFinished. Window notes still ride on every call.
+		return e.announce(ctx, kind, loc, in, event, preInvocationEvent(in), onModelCall)
 	case EventPostTool:
 		return e.announce(ctx, kind, loc, in, event, core.ToolFinished, onToolCall)
 	case EventStopFailure:
@@ -197,7 +197,7 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if err != nil {
 		return Reply{}, err
 	}
-	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, a.Unread)), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
+	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, e.mailSentence(a.unreadMail))), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
 	if kind.InProcess() {
 		// The extension delivers waiting mail itself, with a turn of its own,
 		// from the first scan of this inbox; marking it announced here would
@@ -205,11 +205,10 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		r.Inbox = amq.Inbox(e.Paths.Root(), string(a.Agent.Handle))
 		return r, nil
 	}
-	if a.Unread > 0 {
-		unread, err := amq.Unread(e.Paths.Root(), string(a.Agent.Handle))
-		if err == nil {
-			e.markAnnounced(ctx, e.Paths.Root(), a.Agent, unread)
-		}
+	if len(a.unreadMail) > 0 {
+		// Mark only the ids rendered in this start notice, never a re-listed
+		// inbox that could include mail arriving after render (G9).
+		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(a.unreadMail))
 	}
 	return r, nil
 }
@@ -246,7 +245,7 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 		case adopted:
 			rec, adoptedHere = a.Agent, true
 			if !a.Known {
-				p := e.identityParts(ctx, a, 0)
+				p := e.identityParts(ctx, a, "")
 				identity = &p
 			}
 		case !hasMailbox && errors.Is(err, ErrStartedInPane):
@@ -338,6 +337,16 @@ func (e Env) announce(ctx context.Context, kind core.Kind, loc Location, in Hook
 	return r, err
 }
 
+// preInvocationEvent classifies Antigravity's PreInvocation hook:
+// invocationNum == 0 starts a turn (PromptSubmitted); positive or omitted stays
+// ToolFinished (G10).
+func preInvocationEvent(in HookInput) core.HookEvent {
+	if in.InvocationNum != nil && *in.InvocationNum == 0 {
+		return core.PromptSubmitted
+	}
+	return core.ToolFinished
+}
+
 // refusalSurfaced reports whether hook is a turn-start point where an adoption
 // refusal (HubRefusal, DuplicateSessionError) should be returned as a Notice:
 // UserPromptSubmit, or Antigravity's PreInvocation at turn start
@@ -411,11 +420,13 @@ func (e Env) adoptOnce(ctx context.Context, kind core.Kind, loc Location, in Hoo
 
 // announceMail is rec's reply to event: identity's start notice (nil for
 // none), its queued window notes when window is set, and its mail notice,
-// within budget (withWindowNotes).
+// within budget (withWindowNotes). The full reply is composed before the
+// announcement ledger is persisted so a composition failure (such as unreadable
+// window notes) leaves mail unannounced for the next hook (G8).
 func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event core.HookEvent, identity *core.StartParts, window bool, sent []string, budget int) (Reply, error) {
 	// The gate before the ledger lock: its quarantines take the lifecycle
 	// lock, which `agent join` holds while it takes a ledger lock.
-	unread, err := e.admit(ctx, rec)
+	unread, err := e.admitMail(ctx, rec)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -438,44 +449,54 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	if event == core.TurnEnding || in.Idle {
 		// Passive-only mail must never block Stop to force a continuation or
 		// wake an idle agent to start a new turn.
-		unread = e.wakeEligible(rec, unread)
+		unread = wakeEligible(unread)
 	}
 	now := e.Now()
-	in2 := core.AnnounceInput{Event: event, Unread: unread, Announced: ledger.IDs, StopHookActive: in.StopHookActive, Idle: in.Idle}
+	in2 := core.AnnounceInput{Event: event, Unread: admittedIDs(unread), Announced: ledger.IDs, StopHookActive: in.StopHookActive, Idle: in.Idle}
 	if !ledger.At.IsZero() {
 		in2.Since = now.Sub(ledger.At)
 	}
 	a := core.DecideAnnounce(in2)
 	mail := ""
 	if a.Speak {
-		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, unread, allUnread), now); err != nil {
-			return Reply{}, err
-		}
-		mail = core.HookNotice(a, rec.Handle, e.SelfBin, event)
+		mail = e.mailSentence(unread)
 	}
 	mail = joinNotices(e.takeUndelivered(rec, sent), mail)
 	// A Stop hook never blocks only to state the identity.
 	if mail == "" && event == core.TurnEnding {
 		return Reply{}, nil
 	}
-	return e.withWindowNotes(rec.Handle, window, identity, mail, budget)
+	r, err := e.withWindowNotes(rec.Handle, window, identity, mail, budget)
+	if err != nil {
+		return Reply{}, err
+	}
+	if a.Speak {
+		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, admittedIDs(unread), admittedIDs(allUnread)), now); err != nil {
+			return Reply{}, err
+		}
+	}
+	return r, nil
+}
+
+// mailSentence renders the one sender-aware mail sentence for msgs using this
+// process's PATH-resolved command (S7).
+func (e Env) mailSentence(msgs []admitted) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	return core.MailSentence(len(msgs), sendersOf(msgs), e.noticeCmd())
 }
 
 // wakeEligible filters unread down to messages that are eligible to wake an
-// idle agent or continue a turn: every unread message except passive ones
-// (urgent mail is always wake-eligible).
-func (e Env) wakeEligible(rec agent, unread []string) []string {
-	root, h := e.Paths.Root(), string(rec.Handle)
-	var out []string
-	for _, id := range unread {
-		hdr, err := amq.ReadHeader(root, h, amq.BoxUnread, id)
-		if errors.Is(err, fs.ErrNotExist) {
+// idle agent or continue a turn: every unread message except non-urgent
+// passive ones (urgent mail is always wake-eligible).
+func wakeEligible(unread []admitted) []admitted {
+	var out []admitted
+	for _, m := range unread {
+		if m.passive && m.priority != core.PriorityUrgent {
 			continue
 		}
-		if err == nil && hdr.Passive() && hdr.Priority != core.PriorityUrgent {
-			continue
-		}
-		out = append(out, id)
+		out = append(out, m)
 	}
 	return out
 }
@@ -485,7 +506,7 @@ func (e Env) wakeEligible(rec agent, unread []string) []string {
 // holds them, so a hook or Pi's mail watcher tells of routine mail no sooner
 // than the waker would ring for it; urgent mail is never held. A hold that
 // cannot be read holds nothing: it batches, it guards nothing.
-func (e Env) holdBack(rec agent, unread []string, announced map[string]bool) []string {
+func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) []admitted {
 	root, h := e.Paths.Root(), string(rec.Handle)
 	normal, low, err := amq.ReadHolds(root, h)
 	if err != nil {
@@ -496,28 +517,27 @@ func (e Env) holdBack(rec agent, unread []string, announced map[string]bool) []s
 		return unread
 	}
 	var fresh []core.Waiting
-	for _, id := range unread {
-		if announced[id] {
+	for _, m := range unread {
+		if announced[m.id] {
 			continue
 		}
 		w := core.Waiting{Priority: core.PriorityUrgent}
-		hdr, herr := amq.ReadHeader(root, h, amq.BoxUnread, id)
-		info, serr := os.Stat(filepath.Join(amq.Inbox(root, h), id+".md"))
-		if herr == nil && serr == nil {
-			if hdr.Passive() && hdr.Priority != core.PriorityUrgent {
+		info, serr := os.Stat(filepath.Join(amq.Inbox(root, h), m.id+".md"))
+		if m.readable && serr == nil {
+			if m.passive && m.priority != core.PriorityUrgent {
 				continue
 			}
-			w = core.Waiting{Priority: hdr.Priority, Arrived: info.ModTime()}
+			w = core.Waiting{Priority: m.priority, Arrived: info.ModTime()}
 		}
 		fresh = append(fresh, w)
 	}
 	if _, held := core.HoldUntil(fresh, normal, low, e.Now()); !held {
 		return unread
 	}
-	var out []string
-	for _, id := range unread {
-		if announced[id] {
-			out = append(out, id)
+	var out []admitted
+	for _, m := range unread {
+		if announced[m.id] {
+			out = append(out, m)
 		}
 	}
 	return out
@@ -540,13 +560,13 @@ func (e Env) withWindowNotes(h core.Handle, window bool, identity *core.StartPar
 
 // identityNotice tells a newly adopted agent who it is, who is beside it,
 // and what its crew and role ask of it, within core.StartBudget.
-func (e Env) identityNotice(ctx context.Context, a Adoption, unread int) string {
-	return core.StartNotice(e.identityParts(ctx, a, unread))
+func (e Env) identityNotice(ctx context.Context, a Adoption, unreadMail string) string {
+	return core.StartNotice(e.identityParts(ctx, a, unreadMail))
 }
 
 // identityParts are the parts of a's start notice, for the allocator to
 // compose (core.StartNotice, core.HookReply).
-func (e Env) identityParts(ctx context.Context, a Adoption, unread int) core.StartParts {
+func (e Env) identityParts(ctx context.Context, a Adoption, unreadMail string) core.StartParts {
 	mates := core.MatesNotice(a.Mates)
 	if !core.RoleCaps(a.Agent.Role).Announced {
 		// A personal agent mails only its Hub's personal agents (its role
@@ -575,7 +595,7 @@ func (e Env) identityParts(ctx context.Context, a Adoption, unread int) core.Sta
 		}
 	}
 	return core.StartParts{
-		Head:     core.SessionNotice(a.Agent.Handle, a.Agent.Role, e.SelfBin, unread),
+		Head:     core.SessionNotice(a.Agent.Handle, a.Agent.Role, e.SelfBin, unreadMail),
 		Mates:    mates,
 		Task:     core.TaskNotice(a.Agent.Handle, a.Agent.Role, e.SelfBin+" agent title", a.Agent.Task),
 		Briefing: e.briefing(ctx, a),

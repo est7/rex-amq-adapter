@@ -101,7 +101,7 @@ func TestWatchdogRecoversATinyPaneOnce(t *testing.T) {
 	if len(term.detaches) != 1 || len(term.resizes) != 1 || len(term.moves) != 1 || len(term.writes) != 1 {
 		t.Fatalf("%s", acted(term))
 	}
-	if !strings.Contains(term.writes[0], "unread message(s) for codex") {
+	if !strings.Contains(term.writes[0], "AMQ: 1 unread from ") {
 		t.Fatalf("doorbell: %q", term.writes[0])
 	}
 	if sz, _ := term.Size(context.Background(), block); sz.Rows != 30 || sz.Columns != 120 || sz.Owner != "" {

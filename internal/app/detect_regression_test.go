@@ -135,21 +135,21 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 // doorbell just pasted. A doorbell left soft-wrapped in the box, by either
 // path and at either width, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
-	left := core.Doorbell(1, "codex", "/opt/homebrew/bin/rex-amq-adapter")
+	left := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/homebrew/bin/rex-amq-adapter")
 	edits := map[string]struct {
 		cols int
 		edit func(string) string
 	}{
-		"a doubled space":    {60, func(s string) string { return strings.Replace(s, "message(s) for", "message(s)  for", 1) }},
-		"an early break":     {60, func(s string) string { return strings.Replace(s, "doorbell: ", "doorbell:\n", 1) }},
+		"a doubled space":    {60, func(s string) string { return strings.Replace(s, "unread from", "unread  from", 1) }},
+		"an early break":     {60, func(s string) string { return strings.Replace(s, "AMQ: ", "AMQ:\n", 1) }},
 		"a trailing space":   {60, func(s string) string { return s + " " }},
 		"a trailing newline": {60, func(s string) string { return s + "\n" }},
-		"a short word split": {40, func(s string) string { return strings.Replace(s, "for codex", "for c\nodex", 1) }},
+		"a short word split": {40, func(s string) string { return strings.Replace(s, "from unverified", "from u\nnverified", 1) }},
 		// The genuine row ends exactly at the box's edge; the edit breaks it
 		// where a box two cells narrower would.
-		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "message(s) for", "message(s)\u00a0for", 1) }},
+		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "unread from", "unread\u00a0from", 1) }},
 		"a newline where a narrower box wraps": {60, func(s string) string {
-			return strings.Replace(s, "mail drain --include-body,", "mail drain\n--include-body,", 1)
+			return strings.Replace(s, "mail drain --include-body", "mail drain\n--include-body", 1)
 		}},
 	}
 	for name, tc := range edits {

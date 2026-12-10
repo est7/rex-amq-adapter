@@ -343,7 +343,7 @@ func TestDoorbellToIdleAgentIsConfirmedByWorking(t *testing.T) {
 	if len(f.writes) != 1 || !strings.HasPrefix(f.writes[0], bracketedPasteStart) || !strings.HasSuffix(f.writes[0], bracketedPasteEnd+"\r") {
 		t.Fatalf("one bracketed write expected: %q", f.writes)
 	}
-	if !strings.Contains(f.writes[0], "2 unread message(s) for codex") {
+	if !strings.Contains(f.writes[0], "AMQ: 2 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body") {
 		t.Fatalf("doorbell text: %q", f.writes[0])
 	}
 	ann, _ := e.Store.Announced("codex")
@@ -385,7 +385,7 @@ func TestUserTextIsNeverErased(t *testing.T) {
 func TestLeftoverDoorbellIsErasedBeforeTheNextOne(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
-	left := "AMQ doorbell from an attempt that died"
+	left := "AMQ: 1 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"
 	f.box = left
 	if err := e.Store.SetPending(block, left); err != nil {
 		t.Fatal(err)
@@ -518,7 +518,7 @@ func TestHookOutputShapes(t *testing.T) {
 	}
 	out = hook(t, e, core.Codex, EventStop, HookInput{})
 	var stop struct{ Decision, Reason string }
-	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "block" || !strings.Contains(stop.Reason, "before ending your turn") {
+	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "block" || !strings.Contains(stop.Reason, "AMQ: 1 unread from unverified.") {
 		t.Fatalf("stop output %q", out)
 	}
 	if out := hook(t, e, core.Codex, EventStop, HookInput{StopHookActive: true}); out != "" {
@@ -561,7 +561,7 @@ func TestAgyHookOutputShapes(t *testing.T) {
 	}
 	out = hook(t, e, core.Agy, EventStop, HookInput{TerminationReason: "NO_TOOL_CALL"})
 	var stop struct{ Decision, Reason string }
-	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "continue" || !strings.Contains(stop.Reason, "(1 new)") {
+	if json.Unmarshal([]byte(out), &stop) != nil || stop.Decision != "continue" || !strings.Contains(stop.Reason, "AMQ: 2 unread from unverified.") {
 		t.Fatalf("stop with new mail: %q", out)
 	}
 	ss, err := Render(core.Agy, EventSessionStart, Reply{Notice: "you are codex"})
@@ -650,7 +650,7 @@ func TestPiHookFlow(t *testing.T) {
 	}
 	e.Now = time.Now
 	// Settling with the mail still unread continues the run once.
-	if r, _ := e.Hook(context.Background(), EventSettle, core.Pi, Location{Block: block}, HookInput{}); !strings.Contains(r.Notice, "before ending your turn") {
+	if r, _ := e.Hook(context.Background(), EventSettle, core.Pi, Location{Block: block}, HookInput{}); !strings.Contains(r.Notice, "AMQ: 1 unread from unverified.") {
 		t.Fatalf("settle must remind once: %q", r.Notice)
 	}
 	if r, _ := e.Hook(context.Background(), EventSettle, core.Pi, Location{Block: block}, HookInput{StopHookActive: true}); r.Notice != "" {

@@ -1,8 +1,6 @@
 package core
 
 import (
-	"fmt"
-
 	"github.com/est7/rex-amq-adapter/internal/detect"
 )
 
@@ -239,14 +237,4 @@ func DecideConfirm(c Confirmation) (Outcome, Cleanup) {
 		return Outcome{Progress: Deferred, Code: CodeDraftInBox, Note: "someone typed into the box during delivery; left untouched"}, NoCleanup
 	}
 	return Outcome{Progress: Deferred, Code: "unconfirmed", Note: "the doorbell was written but the agent did not report starting"}, NoCleanup
-}
-
-// Doorbell is the line typed into an idle agent. It is built from the
-// unread count alone: amq's notification payload previews the sender's
-// subject, and text another agent controls must never be typed into a
-// prompt as if the user wrote it.
-// bin is the adapter's absolute path: its drain finds the agent's identity
-// itself and reads only mail the gateway admitted.
-func Doorbell(unread int, h Handle, bin string) string {
-	return fmt.Sprintf("AMQ doorbell: %d unread message(s) for %s (you are %s in Rex; skill: rex-amq-adapter). Run %s mail drain --include-body, then act on each message.", unread, h, h, bin)
 }

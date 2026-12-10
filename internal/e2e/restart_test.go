@@ -99,7 +99,7 @@ func (w *world) relaunch(block, name string) {
 	w.ready(name)
 }
 
-func (w *world) doorbells(name string) int { return strings.Count(w.got(name), "AMQ doorbell") }
+func (w *world) doorbells(name string) int { return strings.Count(w.got(name), "AMQ: ") }
 
 func asInt(v any) int {
 	f, _ := v.(float64)
@@ -166,7 +166,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	if n := w.unread(orch); n != 1 {
 		t.Errorf("unread after the restart: %d", n)
 	}
-	if told := w.hookOutput("lead")[hooked:]; !strings.Contains(told, "1 unread message(s)") {
+	if told := w.hookOutput("lead")[hooked:]; !strings.Contains(told, "AMQ: 1 unread from ") {
 		t.Errorf("the relaunched orchestrator was not told of its mail:\n%s", told)
 	}
 	if now, err := os.ReadFile(lifecycles[0]); err != nil || string(now) != string(lifecycle) {
@@ -182,7 +182,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	// Only the new mail on top of the kept one rings for two.
 	w.send(peer, orch, "after the restart")
 	w.until("a doorbell for both messages after the restart", 20*time.Second, func() bool {
-		return strings.Contains(w.got("lead"), "AMQ doorbell: 2 unread message(s) for "+orch)
+		return strings.Contains(w.got("lead"), "AMQ: 2 unread from ")
 	})
 }
 
@@ -224,7 +224,7 @@ func TestRexRebuildTakesTheHandleOverBehindANewFence(t *testing.T) {
 	t.Logf("waker of %s after the rebuild: pid %d", h, w.wakerPID(h))
 	w.send("solo", h, "after the rebuild") // a name, not a handle: amq refuses a self-send
 	w.until("a doorbell in the rebuilt block", 20*time.Second, func() bool {
-		return strings.Contains(w.got("solo"), "AMQ doorbell: 1 unread message(s) for "+h)
+		return strings.Contains(w.got("solo"), "AMQ: 1 unread from ")
 	})
 }
 

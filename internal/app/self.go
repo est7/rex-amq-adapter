@@ -40,3 +40,35 @@ func stablePath(real string) string {
 	}
 	return real
 }
+
+const bareAdapterCmd = "rex-amq-adapter"
+
+// noticeCmd is the command name a mail sentence tells an agent to run (S7):
+// the bare "rex-amq-adapter" only when LookPath in this process's PATH resolves
+// that name to the same file as e.SelfBin (including symlinks to the same file,
+// such as Homebrew's opt/bin and bin links); otherwise the absolute e.SelfBin.
+func (e Env) noticeCmd() string {
+	return resolveNoticeCmd(e.SelfBin, e.LookPath)
+}
+
+func resolveNoticeCmd(selfBin string, lookPath func(string) (string, error)) string {
+	if selfBin == "" || lookPath == nil {
+		return selfBin
+	}
+	found, err := lookPath(bareAdapterCmd)
+	if err != nil {
+		return selfBin
+	}
+	a, err := os.Stat(found)
+	if err != nil {
+		return selfBin
+	}
+	b, err := os.Stat(selfBin)
+	if err != nil {
+		return selfBin
+	}
+	if os.SameFile(a, b) {
+		return bareAdapterCmd
+	}
+	return selfBin
+}

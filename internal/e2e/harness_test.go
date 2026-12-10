@@ -63,10 +63,9 @@ while read -r line; do
 	*quit*) hook session-end; exit 0 ;;
 	*crash*) exit 1 ;;
 	"agent "*|"epic "*|"mail "*) "$ADAPTER" $line >>"$DIR/$name.join" 2>&1; echo "exit=$?" >>"$DIR/$name.join" ;;
-	*"AMQ doorbell"*)
+	*"AMQ: "*" unread"*)
 		if [ -e "$DIR/$name.obey" ]; then
 			run=${line#*Run }
-			run=${run%%, then*}
 			eval "$run" >>"$DIR/$name.drained" 2>&1
 			echo "exit=$?" >>"$DIR/$name.drained"
 		fi ;;

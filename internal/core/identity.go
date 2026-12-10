@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -71,6 +72,24 @@ func KindOf(h Handle) Kind {
 		return ""
 	}
 	return k
+}
+
+// CanonicalHandle reports whether h round-trips through NameHandle's allocator
+// form "<kind>-%02d" for a supported harness Kind and positive sequence number.
+func CanonicalHandle(h Handle) bool {
+	k := KindOf(h)
+	if k == "" {
+		return false
+	}
+	_, num, ok := strings.Cut(string(h), "-")
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(num)
+	if err != nil || n < 1 {
+		return false
+	}
+	return string(h) == fmt.Sprintf("%s-%02d", k, n)
 }
 
 // Handle is an AMQ agent handle. amq accepts [a-z0-9_-]+; the adapter also

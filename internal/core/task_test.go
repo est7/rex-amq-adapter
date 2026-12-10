@@ -33,7 +33,7 @@ func TestInitialTask(t *testing.T) {
 // that never messages anyone still reads it; an agent that starts with a task
 // is told what its pane shows instead of being asked for one.
 func TestTaskNoticeAsksForATaskOrSaysWhatThePaneShows(t *testing.T) {
-	if amq := SessionNotice("claude-06", "", "/x/rex-amq-adapter", 0); strings.Contains(amq, "Pane label") || strings.Contains(amq, "title") {
+	if amq := SessionNotice("claude-06", "", "/x/rex-amq-adapter", ""); strings.Contains(amq, "Pane label") || strings.Contains(amq, "title") {
 		t.Errorf("the AMQ notice carries the pane-label request:\n%s", amq)
 	}
 	asked := TaskNotice("claude-06", "", "x title", "")
@@ -51,7 +51,8 @@ func TestTaskNoticeAsksForATaskOrSaysWhatThePaneShows(t *testing.T) {
 // sending, ending its turn after a send, and where its result goes. The
 // guide stays the place for starting peers.
 func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
-	n := SessionNotice("codex-02", "qa", "/x/rex-amq-adapter", 1)
+	unread := MailSentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}, "/x/rex-amq-adapter")
+	n := SessionNotice("codex-02", "qa", "/x/rex-amq-adapter", unread)
 	if bareAmq.MatchString(n) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway:\n%s", n)
 	}
@@ -76,7 +77,7 @@ func TestSessionNoticeCarriesTheMailCommands(t *testing.T) {
 // names the agents it writes to.
 func TestSessionNoticeOfAStealthRoleSendsItToItsRolePrompt(t *testing.T) {
 	for _, role := range []string{PersonalRole} {
-		n := SessionNotice("claude-05", role, "/x/rex-amq-adapter", 0)
+		n := SessionNotice("claude-05", role, "/x/rex-amq-adapter", "")
 		if strings.Contains(n, "send --to <handle>") || !strings.Contains(n, "your role prompt names") || strings.Contains(n, "skill show session") {
 			t.Errorf("%s notice:\n%s", role, n)
 		}
