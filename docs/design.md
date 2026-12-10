@@ -1446,7 +1446,7 @@ with every hook notice and the start notice's unread tail, never amq's payload:
 and `<cmd>` is bare `rex-amq-adapter` when the waker's `PATH` resolves that name
 to this binary, else the absolute binary path. If the rendered sentence contains
 any byte outside printable ASCII (`0x20..0x7E`), injection fails with
-`invalid_doorbell` before writing anything to the pane.
+`invalid_doorbell` without typing the new sentence into the pane.
 
 amq runs the injector through a wrapper, `<state>/bin/inject`, which execs the
 adapter binary and is rewritten whenever the binary's path changes. amq refuses
