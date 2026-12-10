@@ -176,6 +176,12 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 	if err != nil {
 		return deferredErr("inbox_unreadable", err)
 	}
+	// Drop any message drained or quarantined since admission with one
+	// directory read (no second header or provenance read).
+	if live, uerr := amq.Unread(e.Paths.Root(), string(rec.Handle)); uerr == nil {
+		held = intersectUnread(held, live)
+		unread = intersectUnread(unread, live)
+	}
 	if len(wakeEligible(held)) > 0 {
 		// A waking reminder candidate is held unread/unexposed while its
 		// live parent Env.post settles exact notice_id provenance: defer
@@ -194,9 +200,9 @@ func (e Env) inject(ctx context.Context, r InjectRequest, rec agent) core.Outcom
 		return core.Outcome{Progress: core.Accepted, Code: "nothing_unread", Note: note}
 	}
 
-	doorbell := e.mailSentence(wake)
-	if !core.PrintableASCII(doorbell) {
-		return core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: "rendered doorbell contains bytes outside printable ASCII"}
+	doorbell, err := e.mailSentence(wake)
+	if err != nil {
+		return core.Outcome{Progress: core.Failed, Code: core.CodeInvalidDoorbell, Note: err.Error()}
 	}
 	// Recorded before the write: if this process dies after writing, the
 	// next attempt still knows which text in the box is ours.

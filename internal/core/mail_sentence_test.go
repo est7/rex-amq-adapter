@@ -268,4 +268,28 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	if strings.Contains(withoutMail, "unread") {
 		t.Errorf("SessionNotice without mail mentioned unread:\n%s", withoutMail)
 	}
+
+	// S7 shell-word quoting: ordinary paths and bare name stay unquoted; paths
+	// with spaces, quotes, or shell metacharacters are single-quoted so the
+	// printed command is executable in /bin/sh; control bytes still fail S5.
+	sOne := []Sender{mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}
+	quoteCases := []struct {
+		cmd  string
+		want string
+	}{
+		{"rex-amq-adapter", "AMQ: 1 unread from pi-01. Run rex-amq-adapter mail drain --include-body"},
+		{"/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body"},
+		{"/Users/me/Library/Application Support/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/Users/me/Library/Application Support/rex-amq-adapter' mail drain --include-body"},
+		{"/tmp/it's here/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/it'\\''s here/rex-amq-adapter' mail drain --include-body"},
+		{"/tmp/a=b/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/a=b/rex-amq-adapter' mail drain --include-body"},
+		{"/tmp/a;echo hi/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/a;echo hi/rex-amq-adapter' mail drain --include-body"},
+	}
+	for _, qc := range quoteCases {
+		if got := MailSentence(1, sOne, qc.cmd); got != qc.want {
+			t.Errorf("MailSentence(cmd=%q):\ngot  %q\nwant %q", qc.cmd, got, qc.want)
+		}
+	}
+	if bad := MailSentence(1, sOne, "/tmp/bad\x07dir/rex-amq-adapter"); PrintableASCII(bad) {
+		t.Errorf("control-byte path should still fail PrintableASCII after quoting: %q", bad)
+	}
 }

@@ -124,7 +124,46 @@ func MailSentence(count int, senders []Sender, cmd string) string {
 		}
 		lead = fmt.Sprintf("AMQ: %d unread from %s.", count, from)
 	}
-	return fmt.Sprintf("%s Run %s mail drain --include-body", lead, cmd)
+	return fmt.Sprintf("%s Run %s mail drain --include-body", lead, shellCommandWord(cmd))
+}
+
+// shellCommandWord quotes cmd for POSIX /bin/sh command position only when it
+// contains spaces or shell metacharacters (including '=' which at command
+// position would be parsed as an assignment). Bare "rex-amq-adapter" and
+// ordinary slash-delimited install paths stay unquoted verbatim. Any
+// non-printable byte stays inside the returned string so PrintableASCII still
+// rejects it.
+func shellCommandWord(s string) string {
+	if s == "" || isSafeShellCommandWord(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('\'')
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\'' {
+			b.WriteString(`'\''`)
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+func isSafeShellCommandWord(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '/' || c == '.' || c == '_' || c == '-' ||
+			c == '+' || c == ':' || c == '@' || c == ',' || c == '%'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // PrintableASCII reports whether every byte of s is printable ASCII (0x20..0x7E).

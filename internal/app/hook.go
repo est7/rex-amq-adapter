@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,7 +198,14 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 	if err != nil {
 		return Reply{}, err
 	}
-	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, e.mailSentence(a.unreadMail))), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
+	unread := e.filterStillUnread(a.Agent, a.unreadMail)
+	mail, merr := e.mailSentence(unread)
+	if merr != nil {
+		// Deliver the identity reply without an invalid mail sentence (§1
+		// Outputs / S5), report the failure, and leave mail unannounced.
+		fmt.Fprintf(Diagnostics, "render start mail notice for %s: %v\n", a.Agent.Handle, merr)
+	}
+	r := Reply{Notice: core.StartNotice(e.identityParts(ctx, a, mail)), Title: e.syncTitle(ctx, kind, EventSessionStart, a.Agent, in.SessionID)}
 	if kind.InProcess() {
 		// The extension delivers waiting mail itself, with a turn of its own,
 		// from the first scan of this inbox; marking it announced here would
@@ -205,10 +213,10 @@ func (e Env) sessionStart(ctx context.Context, kind core.Kind, loc Location, in 
 		r.Inbox = amq.Inbox(e.Paths.Root(), string(a.Agent.Handle))
 		return r, nil
 	}
-	if len(a.unreadMail) > 0 {
+	if merr == nil && len(unread) > 0 {
 		// Mark only the ids rendered in this start notice, never a re-listed
 		// inbox that could include mail arriving after render (G9).
-		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(a.unreadMail))
+		e.markAnnounced(ctx, e.Paths.Root(), a.Agent, admittedIDs(unread))
 	}
 	return r, nil
 }
@@ -446,6 +454,12 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	}
 	allUnread := unread
 	unread = e.holdBack(rec, unread, ledger.IDs)
+	// Drop any message drained or quarantined since admission with one
+	// directory read (no second header or provenance read).
+	if live, uerr := amq.Unread(e.Paths.Root(), string(rec.Handle)); uerr == nil {
+		allUnread = intersectUnread(allUnread, live)
+		unread = intersectUnread(unread, live)
+	}
 	if event == core.TurnEnding || in.Idle {
 		// Passive-only mail must never block Stop to force a continuation or
 		// wake an idle agent to start a new turn.
@@ -459,7 +473,13 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	a := core.DecideAnnounce(in2)
 	mail := ""
 	if a.Speak {
-		mail = e.mailSentence(unread)
+		var merr error
+		mail, merr = e.mailSentence(unread)
+		if merr != nil {
+			// Refuse a non-printable mail sentence (§1 Outputs / S5) before
+			// consuming queued window notes or marking mail announced.
+			return Reply{}, merr
+		}
 	}
 	mail = joinNotices(e.takeUndelivered(rec, sent), mail)
 	// A Stop hook never blocks only to state the identity.
@@ -472,19 +492,59 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 	}
 	if a.Speak {
 		if err := e.Store.SetAnnounced(rec.Handle, core.MergeAnnounced(ledger.IDs, admittedIDs(unread), admittedIDs(allUnread)), now); err != nil {
-			return Reply{}, err
+			// Reply is composed and queued window notes were already consumed;
+			// deliver the reply and log the ledger write failure so neither
+			// notes nor mail are dropped (next hook repeats mail at most once).
+			fmt.Fprintf(Diagnostics, "record announced mail for %s: %v\n", rec.Handle, err)
 		}
 	}
 	return r, nil
 }
 
+var errInvalidMailSentence = errors.New("rendered mail sentence contains bytes outside printable ASCII")
+
 // mailSentence renders the one sender-aware mail sentence for msgs using this
-// process's PATH-resolved command (S7).
-func (e Env) mailSentence(msgs []admitted) string {
+// process's PATH-resolved command (S7) and rejects any output containing bytes
+// outside printable ASCII (S5 / §1 Outputs).
+func (e Env) mailSentence(msgs []admitted) (string, error) {
 	if len(msgs) == 0 {
-		return ""
+		return "", nil
 	}
-	return core.MailSentence(len(msgs), sendersOf(msgs), e.noticeCmd())
+	s := core.MailSentence(len(msgs), sendersOf(msgs), e.noticeCmd())
+	if !core.PrintableASCII(s) {
+		return "", errInvalidMailSentence
+	}
+	return s, nil
+}
+
+// filterStillUnread drops messages whose file vanished from rec's inbox/new
+// since admission, using one directory read (no header or provenance reads).
+func (e Env) filterStillUnread(rec agent, msgs []admitted) []admitted {
+	if len(msgs) == 0 {
+		return nil
+	}
+	live, err := amq.Unread(e.Paths.Root(), string(rec.Handle))
+	if err != nil {
+		return msgs
+	}
+	return intersectUnread(msgs, live)
+}
+
+func intersectUnread(msgs []admitted, live []string) []admitted {
+	if len(msgs) == 0 || len(live) == 0 {
+		return nil
+	}
+	have := make(map[string]struct{}, len(live))
+	for _, id := range live {
+		have[id] = struct{}{}
+	}
+	out := make([]admitted, 0, len(msgs))
+	for _, m := range msgs {
+		if _, ok := have[m.id]; ok {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // wakeEligible filters unread down to messages that are eligible to wake an
@@ -521,8 +581,11 @@ func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) [
 		if announced[m.id] {
 			continue
 		}
-		w := core.Waiting{Priority: core.PriorityUrgent}
 		info, serr := os.Stat(filepath.Join(amq.Inbox(root, h), m.id+".md"))
+		if errors.Is(serr, fs.ErrNotExist) {
+			continue // drained or quarantined since admission
+		}
+		w := core.Waiting{Priority: core.PriorityUrgent}
 		if m.readable && serr == nil {
 			if m.passive && m.priority != core.PriorityUrgent {
 				continue

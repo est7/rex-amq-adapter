@@ -832,7 +832,10 @@ func TestAllTwelveProducersRenderExpectedSenderToken(t *testing.T) {
 		if len(kept) == 0 {
 			t.Fatalf("admitMail(%s): no unread mail kept", h)
 		}
-		got := e.mailSentence(kept)
+		got, err := e.mailSentence(kept)
+		if err != nil {
+			t.Fatalf("mailSentence(%s): %v", h, err)
+		}
 		wantPrefix := fmt.Sprintf("AMQ: %d unread from %s. Run ", len(kept), wantToken)
 		if !strings.HasPrefix(got, wantPrefix) {
 			t.Fatalf("producer for %s rendered %q, want prefix %q", h, got, wantPrefix)
@@ -1094,29 +1097,65 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 	})
 
 	t.Run("c: injector crash after confirmation repeats once, never suppresses", func(t *testing.T) {
+		// Exercise the real Env.Inject and inject a deterministic ledger failure
+		// strictly at the post-confirm handoff (inside confirm's post-write box
+		// check, after Write and before confirm returns Accepted to markAnnounced).
+		// Also assert the ledger is still empty during both Write and confirm so
+		// any refactor that marks before confirmation fails this test immediately.
 		f := &fakeTerm{state: "idle", submit: true}
-		e := fixture(t, f, "m1")
-		rec := recordNamed(t, e, "codex")
-		// Simulate inject completing confirm (Accepted, box emptied, Pending cleared)
-		// and crashing immediately before e.markAnnounced runs.
-		unread, _, err := e.admitMailWithHeld(ctx, rec)
-		if err != nil {
-			t.Fatal(err)
+		var e Env
+		var sawWrite, sawPostWriteCapture bool
+		var ledgerFile string
+		hooked := &injectHandoffTerm{
+			fakeTerm: f,
+			onWrite: func() {
+				sawWrite = true
+				if ann, _ := e.Store.Announced("codex"); len(ann.IDs) != 0 {
+					t.Errorf("ledger already marked before Write: %+v", ann.IDs)
+				}
+			},
+			onCapture: func() {
+				if !sawWrite || sawPostWriteCapture {
+					return
+				}
+				sawPostWriteCapture = true
+				if ann, _ := e.Store.Announced("codex"); len(ann.IDs) != 0 {
+					t.Errorf("ledger already marked before confirm completed: %+v", ann.IDs)
+				}
+				// Block ledger/codex.json with a directory so markAnnounced fails
+				// cleanly right after confirm returns Accepted.
+				if err := os.MkdirAll(ledgerFile, 0o700); err != nil {
+					t.Errorf("block ledger file: %v", err)
+				}
+			},
 		}
-		doorbell := e.mailSentence(unread)
-		if err := e.Store.SetPending(rec.BlockID, doorbell); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.Rex.Write(ctx, rec.BlockID, bracketedPasteStart+doorbell+bracketedPasteEnd+"\r"); err != nil {
-			t.Fatal(err)
-		}
-		o := e.confirm(ctx, rec, doorbell, confirmBaseline{oscReports: true})
+		e = fixture(t, f, "m1")
+		e.Rex = hooked
+		e.RexOn = func(string) Terminal { return hooked }
+		ledgerFile = filepath.Join(e.Paths.Home, "ledger", "codex.json")
+		t.Cleanup(func() { _ = os.RemoveAll(ledgerFile) })
+
+		o := e.Inject(ctx, InjectRequest{Handle: "codex", Root: e.Paths.Root()})
 		if o.Progress != core.Accepted {
-			t.Fatalf("confirm = %+v, want Accepted", o)
+			t.Fatalf("Inject = %+v, want Accepted", o)
 		}
-		// Crash before markAnnounced: ledger is still empty.
+		if !sawWrite || !sawPostWriteCapture {
+			t.Fatalf("handoff seam did not fire: sawWrite=%v sawPostWriteCapture=%v", sawWrite, sawPostWriteCapture)
+		}
+		if _, pending, _ := e.Store.Pending(block); pending {
+			t.Fatal("pending doorbell was not cleared after confirmation")
+		}
+		if len(f.writes) != 1 {
+			t.Fatalf("writes = %q, want 1", f.writes)
+		}
+		doorbell := stripBracketedPaste(t, f.writes[0])
+
+		// Restore the ledger path after the simulated post-confirm crash.
+		if err := os.RemoveAll(ledgerFile); err != nil {
+			t.Fatal(err)
+		}
 		if ann, _ := e.Store.Announced("codex"); len(ann.IDs) != 0 {
-			t.Fatalf("unexpected ledger entries before markAnnounced: %+v", ann.IDs)
+			t.Fatalf("unexpected ledger entries after post-confirm failure: %+v", ann.IDs)
 		}
 		// The agent's next turn-start hook repeats the exact same sentence once, never suppressing it.
 		r1, err := e.Hook(ctx, EventPrompt, core.Codex, Location{Block: block}, HookInput{})
@@ -1250,4 +1289,395 @@ func TestOld206BytePendingDoorbellErasedAndEditedCopyKept(t *testing.T) {
 	if o.Progress != core.Deferred || o.Code != core.CodeDraftInBox || len(term.keys) != 0 || len(term.writes) != 0 || term.box != edited {
 		t.Fatalf("edited old 206B copy was touched: outcome=%+v keys=%v writes=%q box=%q", o, term.keys, term.writes, term.box)
 	}
+}
+
+type injectHandoffTerm struct {
+	*fakeTerm
+	onWrite   func()
+	onCapture func()
+}
+
+func (h *injectHandoffTerm) Write(ctx context.Context, blockID, text string) error {
+	if h.onWrite != nil {
+		h.onWrite()
+	}
+	return h.fakeTerm.Write(ctx, blockID, text)
+}
+
+func (h *injectHandoffTerm) CaptureVT(ctx context.Context, blockID string) (string, error) {
+	if h.onCapture != nil {
+		h.onCapture()
+	}
+	return h.fakeTerm.CaptureVT(ctx, blockID)
+}
+
+// Review S1-1: when SetAnnounced fails after withWindowNotes has already
+// consumed queued window notes, announceMail still delivers the composed reply
+// (containing both the window note and the mail sentence), logs the ledger
+// write failure to Diagnostics, and leaves mail unannounced for the next hook.
+func TestWindowNotesSurviveLedgerWriteFailure(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeTerm{state: "idle"}
+	e := fixture(t, f, "m1")
+
+	const noteText = "AMQ: pi-02 (pi, reviewer) joined your Rex session."
+	if err := e.Store.AddWindowNote("codex", noteText); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure ledger/ and its lock file exist, then make ledger/ read-only so
+	// LockLedger and Announced succeed while SetAnnounced's atomic temp-file
+	// write fails with EACCES.
+	unlock, err := e.Store.LockLedger(ctx, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	ledgerDir := filepath.Join(e.Paths.Home, "ledger")
+	if err := os.Chmod(ledgerDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ledgerDir, 0o700) })
+
+	var diag bytes.Buffer
+	prevDiag := Diagnostics
+	Diagnostics = &diag
+	defer func() { Diagnostics = prevDiag }()
+
+	r1, err := e.Hook(ctx, EventPrompt, core.Codex, Location{Block: block}, HookInput{})
+	if err != nil {
+		t.Fatalf("Hook returned error instead of delivering composed reply: %v", err)
+	}
+	if !strings.Contains(r1.Notice, noteText) {
+		t.Fatalf("window note lost on ledger write failure: %q", r1.Notice)
+	}
+	if !strings.Contains(r1.Notice, "AMQ: 1 unread from unverified.") {
+		t.Fatalf("mail sentence missing from delivered reply: %q", r1.Notice)
+	}
+	if !strings.Contains(diag.String(), "record announced mail for codex") {
+		t.Fatalf("ledger write failure not logged to Diagnostics: %q", diag.String())
+	}
+	if ann, _ := e.Store.Announced("codex"); len(ann.IDs) != 0 {
+		t.Fatalf("ledger unexpectedly updated on read-only dir: %+v", ann.IDs)
+	}
+
+	// Restore writability: next hook repeats the mail sentence (not lost) and
+	// now records it; the already-delivered window note is not duplicated.
+	if err := os.Chmod(ledgerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := e.Hook(ctx, EventPrompt, core.Codex, Location{Block: block}, HookInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r2.Notice, "AMQ: 1 unread from unverified.") {
+		t.Fatalf("retry hook did not repeat unrecorded mail: %q", r2.Notice)
+	}
+	if strings.Contains(r2.Notice, noteText) {
+		t.Fatalf("retry hook duplicated already-delivered window note: %q", r2.Notice)
+	}
+	r3, err := e.Hook(ctx, EventPostTool, core.Codex, Location{Block: block}, HookInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3.Notice != "" {
+		t.Fatalf("third hook should stay silent after ledger persisted: %q", r3.Notice)
+	}
+}
+
+// Review S1-2: mail drained or quarantined after admission is dropped before
+// rendering in idle Pi mail hooks, in Env.Inject (both held and admitted
+// cohorts), and in SessionStart — with one directory read and zero extra
+// header/provenance reads.
+func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
+	ctx := context.Background()
+
+	moveToCur := func(t *testing.T, root, handle, id string) {
+		t.Helper()
+		src := filepath.Join(amq.Inbox(root, handle), id+".md")
+		dstDir := filepath.Join(root, "agents", handle, "inbox", "cur")
+		if err := os.MkdirAll(dstDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(src, filepath.Join(dstDir, id+".md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("idle Pi EventMail drops mail drained at hold clock seam", func(t *testing.T) {
+		e := realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}})
+		e.SelfBin = "/opt/test/rex-amq-adapter"
+		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
+		headed(t, e, "pi-01", "m1", "outside-sender")
+		// Give pi-01 a hold so holdBack calls e.Now() right before wakeEligible.
+		settingsPath := filepath.Join(e.Paths.Root(), "agents", "pi-01", ".wake.settings")
+		if err := os.WriteFile(settingsPath, []byte(`{"schema":1,"settings":{"hold_normal":"5s","hold_low":"5s"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now()
+		moved := false
+		e.Now = func() time.Time {
+			if !moved {
+				moved = true
+				moveToCur(t, e.Paths.Root(), "pi-01", "m1")
+			}
+			return t0.Add(time.Hour)
+		}
+		// Pi EventMail (idle) must stay silent and not start a turn for drained m1.
+		r, err := e.Hook(ctx, EventMail, core.Pi, Location{Block: block}, HookInput{SessionID: "s1", Idle: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved {
+			t.Fatal("holdBack clock seam did not fire")
+		}
+		if r.Notice != "" {
+			t.Fatalf("idle EventMail spoke for mail drained after admission: %q", r.Notice)
+		}
+	})
+
+	t.Run("Env.Inject drops admitted and held mail drained before wake filter", func(t *testing.T) {
+		f := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
+		e := realAmqEnv(t, f)
+		e.SelfBin = "/opt/test/rex-amq-adapter"
+		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
+		rec := recordNamed(t, e, "codex-01")
+		// Put a live parent send with HasFollowUp + a pending reminder r1 so
+		// pendingReminderInFlight calls e.Now() inside admitMailWithHeld, plus
+		// an ordinary admitted message m1.
+		reqID := "2026-12-10T01-00-00.000Z_pid1_req"
+		if err := e.Store.CommitProvenance(store.Provenance{
+			ID:          reqID,
+			Op:          core.OpSend,
+			From:        rec.Endpoint(),
+			To:          []core.Endpoint{{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1}},
+			SenderPID:   os.Getpid(),
+			HasFollowUp: true,
+			At:          time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Write the parent header in sent so readReminderParentHeader finds it.
+		sentDir := filepath.Join(e.Paths.Root(), "agents", string(rec.Handle), "outbox", "sent")
+		if err := os.MkdirAll(sentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sentHdr := fmt.Sprintf("---\nid: %s\nfrom: %s\nto: [codex-02]\nthread: p2p/t1\nsubject: ask\n---\nbody\n", reqID, rec.Handle)
+		if err := os.WriteFile(filepath.Join(sentDir, reqID+".md"), []byte(sentHdr), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Write reminder r1 and ordinary m1 (committed from peer) into rec's inbox/new.
+		r1 := "2026-12-10T01-00-01.000Z_pid1_rem"
+		r1Body := fmt.Sprintf("---\nid: %s\nfrom: %s\nto: [%s]\nthread: p2p/t1\nsubject: \"Follow-up reminder\"\ncontext:\n  follow_up_of: %s\n---\nbody\n", r1, rec.Handle, rec.Handle, reqID)
+		if err := os.MkdirAll(amq.Inbox(e.Paths.Root(), string(rec.Handle)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), string(rec.Handle)), r1+".md"), []byte(r1Body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m1 := "2026-12-10T01-00-02.000Z_pid1_msg"
+		headed(t, e, string(rec.Handle), m1, "codex-02")
+		if err := e.Store.CommitProvenance(store.Provenance{
+			ID:        m1,
+			Op:        core.OpSend,
+			Token:     "tok-vanish",
+			From:      core.Endpoint{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1},
+			To:        []core.Endpoint{rec.Endpoint()},
+			SenderPID: os.Getpid(),
+			At:        time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		moved := false
+		e.Now = func() time.Time {
+			if !moved {
+				moved = true
+				moveToCur(t, e.Paths.Root(), string(rec.Handle), r1)
+				moveToCur(t, e.Paths.Root(), string(rec.Handle), m1)
+			}
+			return time.Now()
+		}
+		o := e.Inject(ctx, InjectRequest{Handle: rec.Handle, Root: e.Paths.Root()})
+		if !moved {
+			t.Fatal("e.Now seam inside admitMailWithHeld did not fire")
+		}
+		if o.Progress != core.Accepted || o.Code != "nothing_unread" {
+			t.Fatalf("Inject = %+v, want Accepted/nothing_unread after cohort vanished", o)
+		}
+		if len(f.writes) != 0 {
+			t.Fatalf("Inject typed doorbell for drained mail: %q", f.writes)
+		}
+	})
+
+	t.Run("SessionStart drops mail drained between adopt and render", func(t *testing.T) {
+		base := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
+		e := realAmqEnv(t, base)
+		e.SelfBin = "/opt/test/rex-amq-adapter"
+		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
+		rec := recordNamed(t, e, "codex-01")
+		// Put a-vanish (admitted first by filename order) and z-rem (in-flight
+		// reminder whose pendingReminderInFlight calls e.Now() after a-vanish
+		// is already appended to kept). Inside e.Now(), move a-vanish to cur
+		// so adopt returns a stale a.unreadMail that sessionStart must drop.
+		headed(t, e, "codex-01", "a-vanish", "outside-sender")
+		reqID := "2026-12-10T01-00-00.000Z_pid1_ssreq"
+		if err := e.Store.CommitProvenance(store.Provenance{
+			ID:          reqID,
+			Op:          core.OpSend,
+			From:        rec.Endpoint(),
+			To:          []core.Endpoint{{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1}},
+			SenderPID:   os.Getpid(),
+			HasFollowUp: true,
+			At:          time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sentDir := filepath.Join(e.Paths.Root(), "agents", "codex-01", "outbox", "sent")
+		if err := os.MkdirAll(sentDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sentHdr := fmt.Sprintf("---\nid: %s\nfrom: codex-01\nto: [codex-02]\nthread: p2p/t1\nsubject: ask\n---\nbody\n", reqID)
+		if err := os.WriteFile(filepath.Join(sentDir, reqID+".md"), []byte(sentHdr), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		zRem := fmt.Sprintf("---\nid: z-rem\nfrom: codex-01\nto: [codex-01]\nthread: p2p/t1\nsubject: \"Follow-up reminder\"\ncontext:\n  follow_up_of: %s\n---\nbody\n", reqID)
+		if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), "z-rem.md"), []byte(zRem), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		drained := false
+		e.Now = func() time.Time {
+			if !drained {
+				if _, err := os.Stat(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), "a-vanish.md")); err == nil {
+					drained = true
+					moveToCur(t, e.Paths.Root(), "codex-01", "a-vanish")
+				}
+			}
+			return time.Now()
+		}
+		r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !drained {
+			t.Fatal("drain seam between admitHeld and sessionStart render did not fire")
+		}
+		if strings.Contains(r.Notice, "AMQ: 1 unread") {
+			t.Fatalf("SessionStart named mail drained before render: %q", r.Notice)
+		}
+		if ann, _ := e.Store.Announced("codex-01"); ann.IDs["a-vanish"] {
+			t.Fatalf("SessionStart marked vanished mail in ledger: %+v", ann.IDs)
+		}
+	})
+}
+
+// Review S1-3: when S7 falls back to an absolute SelfBin containing spaces,
+// the rendered command is shell-quoted so running it in /bin/sh actually
+// executes this binary with the exact drain argv.
+func TestS7FallbackCommandRunsWithSpaceInInstallPath(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeTerm{state: "idle"}
+	e := fixture(t, f, "m1")
+
+	spaceDir := filepath.Join(t.TempDir(), "Application Support")
+	if err := os.MkdirAll(spaceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argLog := filepath.Join(t.TempDir(), "argv.txt")
+	fakeBin := filepath.Join(spaceDir, "rex-amq-adapter")
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$0\" \"$@\" > %s\n", shellQuote(argLog))
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.SelfBin = fakeBin
+	e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+
+	r, err := e.Hook(ctx, EventPostTool, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCmd := shellQuote(fakeBin) + " mail drain --include-body"
+	want := "AMQ: 1 unread from unverified. Run " + wantCmd
+	if r.Notice != want {
+		t.Fatalf("Hook notice with space in SelfBin:\ngot  %q\nwant %q", r.Notice, want)
+	}
+	_, runCmd, ok := strings.Cut(r.Notice, ". Run ")
+	if !ok {
+		t.Fatalf("missing command in %q", r.Notice)
+	}
+	out, err := exec.Command("/bin/sh", "-c", runCmd).CombinedOutput()
+	if err != nil {
+		t.Fatalf("/bin/sh -c %q failed: %v\n%s", runCmd, err, out)
+	}
+	gotArgv, err := os.ReadFile(argLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantArgv := strings.Join([]string{fakeBin, "mail", "drain", "--include-body"}, "\n") + "\n"
+	if string(gotArgv) != wantArgv {
+		t.Fatalf("executed argv mismatch:\ngot  %q\nwant %q", string(gotArgv), wantArgv)
+	}
+}
+
+// Review S1-4: S5 / §1 Outputs printable-ASCII enforcement applies on ordinary
+// hook replies and SessionStart, not only Inject: hooks fail before consuming
+// queued window notes or marking mail announced; SessionStart still returns its
+// identity notice without the invalid mail sentence and leaves mail unannounced.
+func TestS5NonPrintablePathRejectedOnHooksAndSessionStart(t *testing.T) {
+	ctx := context.Background()
+	badBin := filepath.Join(t.TempDir(), "bad\x07dir", "rex-amq-adapter")
+
+	t.Run("hook fails before consuming window notes or marking ledger", func(t *testing.T) {
+		e := fixture(t, &fakeTerm{state: "idle"}, "m1")
+		e.SelfBin = badBin
+		e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+		const noteText = "AMQ: pi-02 (pi, reviewer) joined your Rex session."
+		if err := e.Store.AddWindowNote("codex", noteText); err != nil {
+			t.Fatal(err)
+		}
+		r, err := e.Hook(ctx, EventPrompt, core.Codex, Location{Block: block}, HookInput{})
+		if err == nil {
+			t.Fatalf("expected error for control-byte mail sentence, got reply %q", r.Notice)
+		}
+		if r.Notice != "" {
+			t.Fatalf("non-empty reply emitted on invalid mail sentence: %q", r.Notice)
+		}
+		if ann, _ := e.Store.Announced("codex"); len(ann.IDs) != 0 {
+			t.Fatalf("mail marked announced despite invalid mail sentence: %+v", ann.IDs)
+		}
+		notes, nerr := e.Store.TakeWindowNotes("codex")
+		if nerr != nil || len(notes) != 1 || notes[0] != noteText {
+			t.Fatalf("window notes lost on invalid mail sentence: notes=%q err=%v", notes, nerr)
+		}
+	})
+
+	t.Run("SessionStart keeps identity reply, omits invalid mail sentence, leaves mail unannounced", func(t *testing.T) {
+		base := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
+		e := realAmqEnv(t, base)
+		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
+		headed(t, e, "codex-01", "m-bad", "outside-sender")
+		e.SelfBin = badBin
+		e.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+
+		var diag bytes.Buffer
+		prevDiag := Diagnostics
+		Diagnostics = &diag
+		defer func() { Diagnostics = prevDiag }()
+
+		r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+		if err != nil {
+			t.Fatalf("SessionStart failed instead of preserving identity reply: %v", err)
+		}
+		if !strings.Contains(r.Notice, "AMQ: you are codex-01.") {
+			t.Fatalf("SessionStart lost identity reply: %q", r.Notice)
+		}
+		if strings.Contains(r.Notice, "AMQ: 1 unread") {
+			t.Fatalf("SessionStart emitted invalid mail sentence: %q", r.Notice)
+		}
+		if !strings.Contains(diag.String(), "render start mail notice") {
+			t.Fatalf("SessionStart did not log invalid mail sentence to Diagnostics: %q", diag.String())
+		}
+		if ann, _ := e.Store.Announced("codex-01"); ann.IDs["m-bad"] {
+			t.Fatalf("SessionStart marked unrendered mail announced: %+v", ann.IDs)
+		}
+	})
 }
