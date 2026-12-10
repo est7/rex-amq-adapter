@@ -1387,7 +1387,10 @@ func TestWindowNotesSurviveLedgerWriteFailure(t *testing.T) {
 // Review S1-2: mail drained or quarantined after admission is dropped before
 // rendering in idle Pi mail hooks, in Env.Inject (both held and admitted
 // cohorts), and in SessionStart — with one directory read and zero extra
-// header/provenance reads.
+// Review S1-2: mail drained or quarantined after admission is dropped before
+// rendering (and before HoldUntil) in idle Pi mail hooks, in Env.Inject (both
+// held and admitted cohorts), and in SessionStart — with one directory read and
+// zero extra header/provenance reads.
 func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 	ctx := context.Background()
 
@@ -1403,12 +1406,125 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 		}
 	}
 
+	writeHeaderFile := func(t *testing.T, path string, h amq.Header) {
+		t.Helper()
+		if h.Schema == 0 {
+			h.Schema = 1
+		}
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		msg := "---json\n" + string(raw) + "\n---\nbody\n"
+		if err := os.WriteFile(path, []byte(msg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// seedPersonalWithHeldReminder configures e + base for a PersonalRole codex-01
+	// (whose unverified self-mail is refused with ReasonUnverified), seeds one
+	// admitted OpNotify message msgID plus one pending parent send and in-flight
+	// follow-up reminder remID that hits gateway.go:218 and gateway.go:303.
+	seedPersonalWithHeldReminder := func(t *testing.T, adopting bool, token, reqID, msgID, remID string) (Env, *fakeTerm, agent, time.Time) {
+		t.Helper()
+		hubDir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hubKey := core.NewHubKey(fakeServer, hubDir)
+		f := &fakeTerm{
+			state:   "idle",
+			submit:  true,
+			fgPID:   os.Getpid(),
+			label:   core.PersonalRole,
+			windows: map[string]string{block: "window:1"},
+			fgs:     map[string]rex.Process{block: {PID: os.Getpid(), Name: "codex", Cwd: hubDir}},
+		}
+		e := realAmqEnv(t, f)
+		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.Getenv = func(k string) string {
+			if k == "ME_HUB" {
+				return hubDir
+			}
+			return ""
+		}
+		t0 := time.Now().UTC()
+		putHub(t, e, "session:s", hubKey)
+		putHub(t, e, "session:peer", hubKey)
+		put(t, e, seed{
+			Handle: "codex-01", Kind: core.Codex, Role: core.PersonalRole,
+			BlockID: block, SessionID: "session:s", Cwd: hubDir,
+			AgentSessionID: "s1", Adopting: adopting, AgentPID: os.Getpid(),
+		})
+		put(t, e, seed{
+			Handle: "codex-02", Kind: core.Codex, Role: core.PersonalRole,
+			BlockID: "block:peer", SessionID: "session:peer", Cwd: hubDir,
+			AgentSessionID: "s2", AgentPID: os.Getpid(),
+		})
+		rec := recordNamed(t, e, "codex-01")
+		readerEP, err := e.gatewayEndpoint(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peerEP, err := e.gatewayEndpoint(recordNamed(t, e, "codex-02"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Admitted message msgID (sorts before remID) via committed OpNotify.
+		msgPath := filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), msgID+".md")
+		writeHeaderFile(t, msgPath, amq.Header{
+			ID: msgID, From: "codex-01", To: []string{"codex-01"},
+			Thread: "p2p/t1", Subject: "hub notice", Created: t0,
+		})
+		if err := e.Store.CommitProvenance(store.Provenance{
+			ID: msgID, Op: core.OpNotify, System: true,
+			From: readerEP, To: []core.Endpoint{readerEP}, At: t0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Pending parent send + unverified self-reminder remID -> ReasonUnverified -> pendingReminderInFlight -> held!
+		if err := e.Store.PendProvenance(store.Provenance{
+			Token:       token,
+			Op:          core.OpSend,
+			From:        readerEP,
+			To:          []core.Endpoint{peerEP},
+			SenderPID:   os.Getpid(),
+			HasFollowUp: true,
+			At:          t0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		replyBy := t0.Add(10 * time.Minute)
+		tokRaw, _ := json.Marshal(map[string]string{"token": token})
+		sentPath := filepath.Join(e.Paths.Root(), "agents", "codex-01", "outbox", "sent", reqID+".md")
+		writeHeaderFile(t, sentPath, amq.Header{
+			ID: reqID, From: "codex-01", To: []string{"codex-02"},
+			Thread: "p2p/t1", Subject: "parent ask", Created: t0,
+			ReplyBy: &replyBy,
+			Context: map[string]json.RawMessage{store.ProvenanceContextKey: tokRaw},
+		})
+		fuRaw, _ := json.Marshal(map[string]string{"request_id": reqID, "to": "codex-02"})
+		remPath := filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), remID+".md")
+		writeHeaderFile(t, remPath, amq.Header{
+			ID: remID, From: "codex-01", To: []string{"codex-01"},
+			Thread: "p2p/t1", Subject: "Follow-up reminder", Created: t0,
+			Labels:  []string{"follow-up"},
+			Refs:    []string{reqID},
+			Context: map[string]json.RawMessage{"follow_up": fuRaw},
+		})
+		return e, f, rec, t0
+	}
+
 	t.Run("idle Pi EventMail drops mail drained at hold clock seam", func(t *testing.T) {
 		e := realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}})
 		e.SelfBin = "/opt/test/rex-amq-adapter"
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
 		headed(t, e, "pi-01", "m1", "outside-sender")
-		// Give pi-01 a hold so holdBack calls e.Now() right before wakeEligible.
 		settingsPath := filepath.Join(e.Paths.Root(), "agents", "pi-01", ".wake.settings")
 		if err := os.WriteFile(settingsPath, []byte(`{"schema":1,"settings":{"hold_normal":"5s","hold_low":"5s"}}`), 0o600); err != nil {
 			t.Fatal(err)
@@ -1422,7 +1538,6 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 			}
 			return t0.Add(time.Hour)
 		}
-		// Pi EventMail (idle) must stay silent and not start a turn for drained m1.
 		r, err := e.Hook(ctx, EventMail, core.Pi, Location{Block: block}, HookInput{SessionID: "s1", Idle: true})
 		if err != nil {
 			t.Fatal(err)
@@ -1435,74 +1550,89 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 		}
 	})
 
-	t.Run("Env.Inject drops admitted and held mail drained before wake filter", func(t *testing.T) {
-		f := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
-		e := realAmqEnv(t, f)
+	t.Run("vanished urgent mail does not release still-held normal mail", func(t *testing.T) {
+		e := realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}})
 		e.SelfBin = "/opt/test/rex-amq-adapter"
-		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
-		rec := recordNamed(t, e, "codex-01")
-		// Put a live parent send with HasFollowUp + a pending reminder r1 so
-		// pendingReminderInFlight calls e.Now() inside admitMailWithHeld, plus
-		// an ordinary admitted message m1.
-		reqID := "2026-12-10T01-00-00.000Z_pid1_req"
-		if err := e.Store.CommitProvenance(store.Provenance{
-			ID:          reqID,
-			Op:          core.OpSend,
-			From:        rec.Endpoint(),
-			To:          []core.Endpoint{{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1}},
-			SenderPID:   os.Getpid(),
-			HasFollowUp: true,
-			At:          time.Now().UTC(),
-		}); err != nil {
+		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
+		t0 := time.Now()
+		// One fresh normal message inside a 1-minute hold, plus one urgent message.
+		nPath := filepath.Join(amq.Inbox(e.Paths.Root(), "pi-01"), "a-normal.md")
+		writeHeaderFile(t, nPath, amq.Header{
+			ID: "a-normal", From: "outside-sender", To: []string{"pi-01"},
+			Thread: "p2p/t1", Subject: "normal", Created: t0.UTC(), Priority: core.PriorityNormal,
+		})
+		if err := os.Chtimes(nPath, t0, t0); err != nil {
 			t.Fatal(err)
 		}
-		// Write the parent header in sent so readReminderParentHeader finds it.
-		sentDir := filepath.Join(e.Paths.Root(), "agents", string(rec.Handle), "outbox", "sent")
-		if err := os.MkdirAll(sentDir, 0o700); err != nil {
+		uPath := filepath.Join(amq.Inbox(e.Paths.Root(), "pi-01"), "b-urgent.md")
+		writeHeaderFile(t, uPath, amq.Header{
+			ID: "b-urgent", From: "outside-sender", To: []string{"pi-01"},
+			Thread: "p2p/t1", Subject: "urgent", Created: t0.UTC(), Priority: core.PriorityUrgent,
+		})
+		if err := os.Chtimes(uPath, t0, t0); err != nil {
 			t.Fatal(err)
 		}
-		sentHdr := fmt.Sprintf("---\nid: %s\nfrom: %s\nto: [codex-02]\nthread: p2p/t1\nsubject: ask\n---\nbody\n", reqID, rec.Handle)
-		if err := os.WriteFile(filepath.Join(sentDir, reqID+".md"), []byte(sentHdr), 0o600); err != nil {
+		settingsPath := filepath.Join(e.Paths.Root(), "agents", "pi-01", ".wake.settings")
+		if err := os.WriteFile(settingsPath, []byte(`{"schema":1,"settings":{"hold_normal":"1m","hold_low":"1m"}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		// Write reminder r1 and ordinary m1 (committed from peer) into rec's inbox/new.
-		r1 := "2026-12-10T01-00-01.000Z_pid1_rem"
-		r1Body := fmt.Sprintf("---\nid: %s\nfrom: %s\nto: [%s]\nthread: p2p/t1\nsubject: \"Follow-up reminder\"\ncontext:\n  follow_up_of: %s\n---\nbody\n", r1, rec.Handle, rec.Handle, reqID)
-		if err := os.MkdirAll(amq.Inbox(e.Paths.Root(), string(rec.Handle)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), string(rec.Handle)), r1+".md"), []byte(r1Body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		m1 := "2026-12-10T01-00-02.000Z_pid1_msg"
-		headed(t, e, string(rec.Handle), m1, "codex-02")
-		if err := e.Store.CommitProvenance(store.Provenance{
-			ID:        m1,
-			Op:        core.OpSend,
-			Token:     "tok-vanish",
-			From:      core.Endpoint{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1},
-			To:        []core.Endpoint{rec.Endpoint()},
-			SenderPID: os.Getpid(),
-			At:        time.Now().UTC(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-
+		// Drain the urgent message at the hold clock seam while only 5s of the
+		// 1m normal hold have elapsed: remaining normal mail must stay held!
 		moved := false
 		e.Now = func() time.Time {
 			if !moved {
 				moved = true
-				moveToCur(t, e.Paths.Root(), string(rec.Handle), r1)
-				moveToCur(t, e.Paths.Root(), string(rec.Handle), m1)
+				moveToCur(t, e.Paths.Root(), "pi-01", "b-urgent")
 			}
-			return time.Now()
+			return t0.Add(5 * time.Second)
+		}
+		r, err := e.Hook(ctx, EventMail, core.Pi, Location{Block: block}, HookInput{SessionID: "s1", Idle: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !moved {
+			t.Fatal("holdBack clock seam did not fire")
+		}
+		if r.Notice != "" {
+			t.Fatalf("vanished urgent mail released still-held normal mail: %q", r.Notice)
+		}
+	})
+
+	t.Run("Env.Inject drops admitted and held mail drained before wake filter", func(t *testing.T) {
+		e, f, rec, t0 := seedPersonalWithHeldReminder(t, false, "tok-inj-rem", "2026-12-10T01-00-00.000Z_pid1_req", "a-msg", "z-rem")
+
+		// Prove the fixture genuinely produces 1 admitted message and 1 held
+		// reminder (zero quarantines) before running Env.Inject.
+		kept0, held0, err := e.admitMailWithHeld(ctx, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(kept0) != 1 || kept0[0].id != "a-msg" || len(held0) != 1 || held0[0].id != "z-rem" {
+			t.Fatalf("fixture sanity: kept=%+v held=%+v, want [a-msg] and [z-rem]", kept0, held0)
+		}
+
+		// In Env.Inject, e.Now() call #1 is assessActivity (activity.go:130)
+		// and call #2 is pendingReminderInFlight (gateway.go:218) after a-msg
+		// is already in kept. Drain both at call #2 so admitMailWithHeld
+		// returns nonempty kept=[a-msg] and held=[z-rem] that injectLeased's
+		// live refresh must drop.
+		nowCalls := 0
+		drainedAtReminderClock := false
+		e.Now = func() time.Time {
+			nowCalls++
+			if nowCalls == 2 {
+				drainedAtReminderClock = true
+				moveToCur(t, e.Paths.Root(), "codex-01", "a-msg")
+				moveToCur(t, e.Paths.Root(), "codex-01", "z-rem")
+			}
+			return t0.Add(time.Second)
 		}
 		o := e.Inject(ctx, InjectRequest{Handle: rec.Handle, Root: e.Paths.Root()})
-		if !moved {
-			t.Fatal("e.Now seam inside admitMailWithHeld did not fire")
+		if !drainedAtReminderClock {
+			t.Fatalf("pendingReminderInFlight clock seam did not fire (nowCalls=%d)", nowCalls)
 		}
 		if o.Progress != core.Accepted || o.Code != "nothing_unread" {
-			t.Fatalf("Inject = %+v, want Accepted/nothing_unread after cohort vanished", o)
+			t.Fatalf("Inject = %+v, want Accepted/nothing_unread after admitted+held cohort vanished", o)
 		}
 		if len(f.writes) != 0 {
 			t.Fatalf("Inject typed doorbell for drained mail: %q", f.writes)
@@ -1510,56 +1640,47 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 	})
 
 	t.Run("SessionStart drops mail drained between adopt and render", func(t *testing.T) {
-		base := &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
-		e := realAmqEnv(t, base)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
-		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
-		rec := recordNamed(t, e, "codex-01")
-		// Put a-vanish (admitted first by filename order) and z-rem (in-flight
-		// reminder whose pendingReminderInFlight calls e.Now() after a-vanish
-		// is already appended to kept). Inside e.Now(), move a-vanish to cur
-		// so adopt returns a stale a.unreadMail that sessionStart must drop.
-		headed(t, e, "codex-01", "a-vanish", "outside-sender")
-		reqID := "2026-12-10T01-00-00.000Z_pid1_ssreq"
-		if err := e.Store.CommitProvenance(store.Provenance{
-			ID:          reqID,
-			Op:          core.OpSend,
-			From:        rec.Endpoint(),
-			To:          []core.Endpoint{{Handle: "codex-02", Server: rec.Server, SessionID: rec.SessionID, Generation: 1}},
-			SenderPID:   os.Getpid(),
-			HasFollowUp: true,
-			At:          time.Now().UTC(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		sentDir := filepath.Join(e.Paths.Root(), "agents", "codex-01", "outbox", "sent")
-		if err := os.MkdirAll(sentDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		sentHdr := fmt.Sprintf("---\nid: %s\nfrom: codex-01\nto: [codex-02]\nthread: p2p/t1\nsubject: ask\n---\nbody\n", reqID)
-		if err := os.WriteFile(filepath.Join(sentDir, reqID+".md"), []byte(sentHdr), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		zRem := fmt.Sprintf("---\nid: z-rem\nfrom: codex-01\nto: [codex-01]\nthread: p2p/t1\nsubject: \"Follow-up reminder\"\ncontext:\n  follow_up_of: %s\n---\nbody\n", reqID)
-		if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), "z-rem.md"), []byte(zRem), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		drained := false
-		e.Now = func() time.Time {
-			if !drained {
-				if _, err := os.Stat(filepath.Join(amq.Inbox(e.Paths.Root(), "codex-01"), "a-vanish.md")); err == nil {
-					drained = true
-					moveToCur(t, e.Paths.Root(), "codex-01", "a-vanish")
-				}
-			}
-			return time.Now()
-		}
-		r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1"})
+		e, base, rec, t0 := seedPersonalWithHeldReminder(t, true, "tok-ss-rem", "2026-12-10T01-00-00.000Z_pid1_ssreq", "a-vanish", "z-rem")
+
+		// Verify admitMailWithHeld produces kept=[a-vanish] and held=[z-rem]
+		// with zero quarantines.
+		kept0, held0, err := e.admitMailWithHeld(ctx, rec)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !drained {
-			t.Fatal("drain seam between admitHeld and sessionStart render did not fire")
+		if len(kept0) != 1 || kept0[0].id != "a-vanish" || len(held0) != 1 || held0[0].id != "z-rem" {
+			t.Fatalf("fixture sanity: kept=%+v held=%+v, want [a-vanish] and [z-rem]", kept0, held0)
+		}
+
+		// Wrap fakeTerm to detect RenameBlock (adopt.go:607 labelPane) or
+		// RenameWindow (adopt.go:612 followTab), which run right before
+		// admitHeld (adopt.go:618). Once past followTab, the first e.Now() call
+		// is pendingReminderInFlight (gateway.go:218), after a-vanish is
+		// already appended to kept! Moving a-vanish there forces adopt() to
+		// return a nonempty stale a.unreadMail=[a-vanish] to sessionStart,
+		// which filterStillUnread must drop.
+		pastFollowTab := false
+		term := &labelHookTerm{
+			fakeTerm:     base,
+			onPreAdmitUI: func() { pastFollowTab = true },
+		}
+		e.Rex = term
+		e.RexOn = func(string) Terminal { return term }
+
+		drainedAfterAdmit := false
+		e.Now = func() time.Time {
+			if pastFollowTab && !drainedAfterAdmit {
+				drainedAfterAdmit = true
+				moveToCur(t, e.Paths.Root(), "codex-01", "a-vanish")
+			}
+			return t0.Add(time.Second)
+		}
+		r, err := e.Hook(ctx, EventSessionStart, core.Codex, Location{Block: block}, HookInput{SessionID: "s1", AgentPID: os.Getpid()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !drainedAfterAdmit {
+			t.Fatalf("drain seam inside admitHeld did not fire (pastFollowTab=%v)", pastFollowTab)
 		}
 		if strings.Contains(r.Notice, "AMQ: 1 unread") {
 			t.Fatalf("SessionStart named mail drained before render: %q", r.Notice)
@@ -1568,6 +1689,25 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 			t.Fatalf("SessionStart marked vanished mail in ledger: %+v", ann.IDs)
 		}
 	})
+}
+
+type labelHookTerm struct {
+	*fakeTerm
+	onPreAdmitUI func()
+}
+
+func (l *labelHookTerm) RenameBlock(ctx context.Context, blockID, label string) error {
+	if l.onPreAdmitUI != nil {
+		l.onPreAdmitUI()
+	}
+	return l.fakeTerm.RenameBlock(ctx, blockID, label)
+}
+
+func (l *labelHookTerm) RenameWindow(ctx context.Context, windowID, label string) error {
+	if l.onPreAdmitUI != nil {
+		l.onPreAdmitUI()
+	}
+	return l.fakeTerm.RenameWindow(ctx, windowID, label)
 }
 
 // Review S1-3: when S7 falls back to an absolute SelfBin containing spaces,

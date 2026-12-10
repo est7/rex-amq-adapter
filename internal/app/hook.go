@@ -453,19 +453,15 @@ func (e Env) announceMail(ctx context.Context, rec agent, in HookInput, event co
 		return Reply{}, err
 	}
 	allUnread := unread
-	unread = e.holdBack(rec, unread, ledger.IDs)
-	// Drop any message drained or quarantined since admission with one
-	// directory read (no second header or provenance read).
-	if live, uerr := amq.Unread(e.Paths.Root(), string(rec.Handle)); uerr == nil {
+	now, live, hasLive, unread := e.holdBack(rec, unread, ledger.IDs)
+	if hasLive {
 		allUnread = intersectUnread(allUnread, live)
-		unread = intersectUnread(unread, live)
 	}
 	if event == core.TurnEnding || in.Idle {
 		// Passive-only mail must never block Stop to force a continuation or
 		// wake an idle agent to start a new turn.
 		unread = wakeEligible(unread)
 	}
-	now := e.Now()
 	in2 := core.AnnounceInput{Event: event, Unread: admittedIDs(unread), Announced: ledger.IDs, StopHookActive: in.StopHookActive, Idle: in.Idle}
 	if !ledger.At.IsZero() {
 		in2.Since = now.Sub(ledger.At)
@@ -566,17 +562,35 @@ func wakeEligible(unread []admitted) []admitted {
 // holds them, so a hook or Pi's mail watcher tells of routine mail no sooner
 // than the waker would ring for it; urgent mail is never held. A hold that
 // cannot be read holds nothing: it batches, it guards nothing.
-func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) []admitted {
+//
+// After reading e.Now(), it takes one live inbox listing and applies it to
+// both the hold candidates (before HoldUntil, so a vanished urgent message
+// cannot release a still-held normal message) and the returned unread cohort,
+// returning (now, live, hasLive, filteredUnread) for announceMail to reuse.
+func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) (time.Time, []string, bool, []admitted) {
 	root, h := e.Paths.Root(), string(rec.Handle)
+	refreshOnly := func() (time.Time, []string, bool, []admitted) {
+		now := e.Now()
+		live, lerr := amq.Unread(root, h)
+		if lerr == nil {
+			unread = intersectUnread(unread, live)
+			return now, live, true, unread
+		}
+		return now, nil, false, unread
+	}
 	normal, low, err := amq.ReadHolds(root, h)
 	if err != nil {
 		fmt.Fprintf(Diagnostics, "read the doorbell hold of %s: %v\n", h, err)
-		return unread
+		return refreshOnly()
 	}
 	if normal <= 0 && low <= 0 {
-		return unread
+		return refreshOnly()
 	}
-	var fresh []core.Waiting
+	type holdCandidate struct {
+		id string
+		w  core.Waiting
+	}
+	var candidates []holdCandidate
 	for _, m := range unread {
 		if announced[m.id] {
 			continue
@@ -592,10 +606,30 @@ func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) [
 			}
 			w = core.Waiting{Priority: m.priority, Arrived: info.ModTime()}
 		}
-		fresh = append(fresh, w)
+		candidates = append(candidates, holdCandidate{id: m.id, w: w})
 	}
-	if _, held := core.HoldUntil(fresh, normal, low, e.Now()); !held {
-		return unread
+	now := e.Now()
+	live, lerr := amq.Unread(root, h)
+	hasLive := lerr == nil
+	var fresh []core.Waiting
+	if hasLive {
+		have := make(map[string]struct{}, len(live))
+		for _, id := range live {
+			have[id] = struct{}{}
+		}
+		for _, c := range candidates {
+			if _, ok := have[c.id]; ok {
+				fresh = append(fresh, c.w)
+			}
+		}
+		unread = intersectUnread(unread, live)
+	} else {
+		for _, c := range candidates {
+			fresh = append(fresh, c.w)
+		}
+	}
+	if _, held := core.HoldUntil(fresh, normal, low, now); !held {
+		return now, live, hasLive, unread
 	}
 	var out []admitted
 	for _, m := range unread {
@@ -603,7 +637,7 @@ func (e Env) holdBack(rec agent, unread []admitted, announced map[string]bool) [
 			out = append(out, m)
 		}
 	}
-	return out
+	return now, live, hasLive, out
 }
 
 // withWindowNotes builds the reply, taking h's queued window notes when
