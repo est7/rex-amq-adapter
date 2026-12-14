@@ -1,6 +1,6 @@
 --------------------------- MODULE HubInboxRelay ---------------------------
 (*
- * TLA+ specification of the rex-amq-adapter Operator-to-lead relay
+ * TLA+ specification of the corex Operator-to-lead relay
  * (`hub send` / `hub reply` with --op-id): the Hub's durable inbox entry and
  * its delivery sidecar's crash-recovery protocol.
  *

@@ -37,11 +37,11 @@ jobs:
           for p in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
             os=${p%/*} arch=${p#*/} stage=$(mktemp -d)
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
-              -ldflags "-X main.buildVersion=$TAG" -o "$stage/rex-amq-adapter" ./cmd/rex-amq-adapter
+              -ldflags "-X main.buildVersion=$TAG" -o "$stage/corex" ./cmd/corex
             cp README.md LICENSE "$stage/"
-            tar -C "$stage" -czf "dist/rex-amq-adapter_${ver}_${os}_${arch}.tar.gz" rex-amq-adapter README.md LICENSE
+            tar -C "$stage" -czf "dist/corex_${ver}_${os}_${arch}.tar.gz" corex README.md LICENSE
           done
-          (cd dist && sha256sum rex-amq-adapter_*.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum corex_*.tar.gz > SHA256SUMS)
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}

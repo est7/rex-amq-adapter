@@ -1,7 +1,7 @@
 ---
 name: verify-hub-inbox
 description: >
-  Model-check rex-amq-adapter's Operator-to-lead relay (`hub send` /
+  Model-check corex's Operator-to-lead relay (`hub send` /
   `hub reply` with --op-id): Hub inbox durability and crash recovery, with
   TLA+, whenever editing internal/store/hubinbox.go, internal/app/hubsend.go,
   or the relay's post path in internal/app/gateway.go.

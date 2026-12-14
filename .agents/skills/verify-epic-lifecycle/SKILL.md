@@ -1,7 +1,7 @@
 ---
 name: verify-epic-lifecycle
 description: >
-  Formally verify rex-amq-adapter's Epic lifecycle protocol (Open / HandBack / Revive / Close
+  Formally verify corex's Epic lifecycle protocol (Open / HandBack / Revive / Close
   and --op-id recovery) with TLA+ / TLC, and verify repository-wide flock lock-order DAG
   acyclicity with TestFlockLockOrderAcyclic. Use whenever editing Epic lifecycle state
   transitions, op-id reconciliation, hand-back numbering, close/revive locking, link/close
@@ -10,7 +10,7 @@ description: >
 
 # Verify Epic Lifecycle & Flock Lock-Order DAG
 
-This project-local verification skill guards two high-cost concurrency and crash-recovery surfaces in `rex-amq-adapter`:
+This project-local verification skill guards two high-cost concurrency and crash-recovery surfaces in `corex`:
 
 1. **Epic lifecycle state machine, link/close serialization & crash recovery** (`formal/epic-lifecycle/EpicLifecycle.tla`), checked exhaustively with TLA+ / TLC.
 2. **Repository-wide flock lock-acquisition order** (`internal/app/lock_order_test.go`), checked directly on production Go AST + `go/types` without external dependencies.

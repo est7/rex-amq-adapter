@@ -1,6 +1,6 @@
 -------------------------- MODULE DoorbellConfirm --------------------------
 (*
- * Formal TLA+ model of rex-amq-adapter's Doorbell Inject, Hook Turn Ledger,
+ * Formal TLA+ model of corex's Doorbell Inject, Hook Turn Ledger,
  * and Watchdog Confirmation protocol.
  *
  * Sync commit: a2aa4ffdb19d6a206ff1d4ae72c29eb64f04d490

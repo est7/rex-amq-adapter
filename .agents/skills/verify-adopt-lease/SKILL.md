@@ -1,7 +1,7 @@
 ---
 name: verify-adopt-lease
 description: >
-  Formally verify rex-amq-adapter Identity/Lease invariants (I1-I4), 3-phase
+  Formally verify corex Identity/Lease invariants (I1-I4), 3-phase
   Adopt (Probe/Commit/Reconcile), arrival-gate Quarantine Fencing, read-only
   Lead single-seat summon fencing, and exhaustive core.CanExchange gateway
   policy rules. Use before or after changing internal/store/identity.go,
@@ -77,7 +77,7 @@ implementation.
 - **No mail on refused resume (`RefusedLeadResumeNeverMails`)**: A lead single-seat resume refused by `seatTaken` never mails the departed seat. *Harm prevented*: duplicate prompts stacking in a departed seat's inbox on refused retries.
 - **Lead self-harness guard (`LeadOwnHarnessNeverDuplicated`)**: The lead never launches or resumes its own harness in its own directory. *Harm prevented*: seating a duplicate copy of the lead's own harness beside it.
 - **Depth-1 cycle guard (`DepthOneSeatNeverSummonsOwnRole`)**: A summoned depth-1 read-only seat never bypasses `GuardSummon`'s cycle check for its own role. *Harm prevented*: runaway recursive spawning of peer seats.
-- **Launch-before-adoption causality (`NoAdoptionBeforeLaunch`)**: A reservation token cannot be consumed and a brand-new seat cannot adopt until its pane launch has actually started with `REX_AMQ_SUMMON=token`. *Harm prevented*: modeling impossible pre-launch adoptions that hide reservation-drop races.
+- **Launch-before-adoption causality (`NoAdoptionBeforeLaunch`)**: A reservation token cannot be consumed and a brand-new seat cannot adopt until its pane launch has actually started with `COREX_SUMMON=token`. *Harm prevented*: modeling impossible pre-launch adoptions that hide reservation-drop races.
 - **Session cap (`SummonCapRespected`)**: Live non-stealth seats plus pending launches never exceed `SummonCap`. *Harm prevented*: over-subscribing a Rex session past its agent cap.
 
 ### 4. Exhaustive gateway policy (`TestCanExchangeExhaustive`)

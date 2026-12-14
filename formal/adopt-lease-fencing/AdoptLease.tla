@@ -1,7 +1,7 @@
 ---------------------------- MODULE AdoptLease ----------------------------
 (***************************************************************************)
 (* Formal model of Identity/Lease invariants (I1-I4) and 3-phase Adopt     *)
-(* (Probe / Commit / Reconcile) in rex-amq-adapter.                        *)
+(* (Probe / Commit / Reconcile) in corex.                        *)
 (*                                                                         *)
 (* Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc                   *)
 (* ForgetIdentity (two-step forget) re-synced at:                          *)
