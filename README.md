@@ -69,6 +69,12 @@ an earlier version wrote and migrates none: after an upgrade, stop the agents
 and any `amq wake` they left running, remove the state directory
 (`~/.local/state/corex`, or `COREX_HOME`), and start them
 again. The shared AMQ root lives there, so unread mail goes with it. Upgrading
+from a pre-rename install is also clean-slate: `corex` never falls back to the
+pre-rename state directory, config directory, or environment variables, so stop
+any pre-rename `amq wake` processes, move `$XDG_CONFIG_HOME/<pre-rename>/config.toml`
+(`hub_dirs`) and `crews/routing.toml` into `$XDG_CONFIG_HOME/corex/` by hand,
+run `corex install setup` to remove pre-rename hooks/stubs/extensions (and check
+`corex install status`), and remove the old state directory. Upgrading
 past the per-handle records to identities and leases is such an upgrade: a
 waker left over from before is refused by the new injector and types nothing.
 

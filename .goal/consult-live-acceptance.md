@@ -31,7 +31,7 @@ and releasing are reserved).
   opened by `consult open`, typed input, summary, question, reply, a draft
   surviving the doorbell, one closed by `consult close`, one by its harness
   exiting, no new Rex session. Harnesses are scripted agents, not the real CLIs.
-- `TestConsultBootstrapFence` (`cmd/rex-amq-adapter/consult_fence_test.go`):
+- `TestConsultBootstrapFence` (`cmd/corex/consult_fence_test.go`):
   the real `__internal consult-exec` bootstrap on macOS.
 
 ## Not verified
@@ -48,11 +48,11 @@ and releasing are reserved).
 ## How to run it after merging and installing
 
 ```bash
-brew upgrade rex-amq-adapter    # or: go build -o /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter ./cmd/rex-amq-adapter
-rex-amq-adapter install setup   # refresh hooks
+brew install est7/tap/corex     # or: go build -o /opt/homebrew/opt/corex/bin/corex ./cmd/corex
+corex install setup             # refresh hooks (and remove pre-rename hooks/stubs)
 # in the ~/me Hub, from a personal agent's pane, per harness H in claude codex agy pi:
-rex-amq-adapter consult open live-$H --cwd ~/me --harness $H --asked "live acceptance $H" --op-id live:$H
+corex consult open live-$H --cwd ~/me --harness $H --asked "live acceptance $H" --op-id live:$H
 # type two turns into the tab; ask it to summarize to the opener; from the
 # personal agent: mail send --to <consultant> --kind question; observe reply;
-rex-amq-adapter consult close <block>
+corex consult close <block>
 ```
