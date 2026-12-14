@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // An Epic's lifecycle is recorded at its explicit edges, so a retry, a

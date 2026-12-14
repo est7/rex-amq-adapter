@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // The personal agents of one Hub mail each other through the managed

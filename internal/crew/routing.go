@@ -10,7 +10,7 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // RoutingFile is the file in a crews directory that routes roles to a

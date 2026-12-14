@@ -18,8 +18,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 // Group is a noun (or a noun's sub-noun, "trust root") that holds commands.
@@ -199,7 +199,7 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 	p := ctx.Out
 	g := r.ScanGlobals(args)
 	if g.JSON && g.Text {
-		return p.Fail(Usage(nil, "--json and --text pick opposite output modes: give one").WithHint("run `rex-amq-adapter --help`"))
+		return p.Fail(Usage(nil, "--json and --text pick opposite output modes: give one").WithHint("run `corex --help`"))
 	}
 	var words []string
 	for _, a := range args {
@@ -226,14 +226,14 @@ func (r *Registry) Execute(ctx *Ctx, args []string) int {
 		if len(words) > k {
 			kind := "command"
 			if k > 0 {
-				kind = "verb for rex-amq-adapter " + strings.Join(group, " ")
+				kind = "verb for corex " + strings.Join(group, " ")
 			}
 			return p.Fail(groupUsage(group, "unknown %s %s", kind, q(words[k])))
 		}
 		if k == 0 {
-			return p.Fail(groupUsage(nil, "rex-amq-adapter needs a command"))
+			return p.Fail(groupUsage(nil, "corex needs a command"))
 		}
-		return p.Fail(groupUsage(group, "rex-amq-adapter %s needs a verb", strings.Join(group, " ")))
+		return p.Fail(groupUsage(group, "corex %s needs a verb", strings.Join(group, " ")))
 	}
 	p.Verb = cmd.Name()
 	ctx.Out, ctx.Cmd = p, cmd
@@ -481,7 +481,7 @@ func invalidInput(c *Command, field string, kind Kind, err error) *fault.Error {
 	if errors.As(err, &iv) {
 		msg = iv.why
 	}
-	help := "rex-amq-adapter " + c.Name() + " --help"
+	help := "corex " + c.Name() + " --help"
 	return fault.New(fault.InvalidInput, "%s %s", field, msg).
 		With("field", field).With("kind", string(kind)).
 		WithHint("run `" + help + "`").WithNext(help)
@@ -944,8 +944,8 @@ func decodeCursor(s, scope string) (int, error) {
 func Visible(s string) string { return out.Visible(s) }
 
 func groupUsage(group []string, format string, a ...any) *fault.Error {
-	help := strings.Join(append(append([]string{"rex-amq-adapter"}, group...), "--help"), " ")
-	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `rex-amq-adapter schema` describes every command").WithNext(help)
+	help := strings.Join(append(append([]string{"corex"}, group...), "--help"), " ")
+	return fault.New(fault.Usage, format, a...).WithHint("run `" + help + "`; `corex schema` describes every command").WithNext(help)
 }
 
 // Signalled is the interrupted or terminated error ctx was cancelled with,

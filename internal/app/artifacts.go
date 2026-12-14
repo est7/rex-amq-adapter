@@ -13,9 +13,9 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A design Epic's drafts travel byte for byte: the lead's files are

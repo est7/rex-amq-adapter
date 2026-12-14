@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A session's pulse is what its view reports as current (ViewCursor.Pulse)

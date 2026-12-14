@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // The installed hook command is other programs' contract: Codex approves a

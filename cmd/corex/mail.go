@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/blob"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/blob"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 // The mail verbs run amq as the caller through the gateway
@@ -559,7 +559,7 @@ func mailDLQRetry(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 func mailDLQPurge(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if !in.DryRun() && in.Str("confirm") != "purge" {
 		return cli.Result{}, fault.New(fault.ConfirmationRequired, "purging dead letters cannot be undone: confirm it with --confirm purge").
-			WithHint("preview it first with --dry-run").WithNext("rex-amq-adapter mail dlq purge --confirm purge")
+			WithHint("preview it first with --dry-run").WithNext("corex mail dlq purge --confirm purge")
 	}
 	m, err := openMailbox(c)
 	if err != nil {

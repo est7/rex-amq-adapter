@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // Closing an Epic gives its worktree slot back to git-slot under the lease

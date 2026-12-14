@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // retireWorld is watcherWorld (lead codex-01 in block:o, reviewer codex-02,

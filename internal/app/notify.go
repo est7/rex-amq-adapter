@@ -12,10 +12,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // `hub notify` is the one way a producer outside Rex (an Inbox entry, a
@@ -335,7 +335,7 @@ func notifyBody(n Notify) string {
 	var b strings.Builder
 	if n.own {
 		seq := strings.TrimPrefix(n.ref, "hub:")
-		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it, a hand-back's report whole, with `rex-amq-adapter hub inbox --since %s --limit 1`.\n", seq, n.summary, previousSeq(seq))
+		fmt.Fprintf(&b, "An Epic of your Hub wrote entry %s of the Hub's inbox (%s). Read it, a hand-back's report whole, with `corex hub inbox --since %s --limit 1`.\n", seq, n.summary, previousSeq(seq))
 		return b.String()
 	}
 	b.WriteString("An outside producer signalled an entry for you (notify-personal).\n")

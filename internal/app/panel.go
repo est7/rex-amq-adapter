@@ -11,11 +11,11 @@ import (
 	"sort"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
-// `rex-amq-adapter stream panel` is the human's panel on a Rex session: the
+// `corex stream panel` is the human's panel on a Rex session: the
 // events stream of the session (Stream) with the session's panel added, its
 // label, crew, what waits on each agent, its stored view, and, in a personal
 // agent's session, the Epics linked to it. It reads as events does: no lock,

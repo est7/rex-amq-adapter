@@ -18,23 +18,23 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // Paths locates the state directory.
 type Paths struct{ Home string }
 
-// DefaultPaths honours REX_AMQ_ADAPTER_HOME, else ~/.local/state/rex-amq-adapter.
+// DefaultPaths honours COREX_HOME, else ~/.local/state/corex.
 func DefaultPaths() (Paths, error) {
-	if h := os.Getenv("REX_AMQ_ADAPTER_HOME"); h != "" {
+	if h := os.Getenv("COREX_HOME"); h != "" {
 		return Paths{Home: h}, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return Paths{}, err
 	}
-	return Paths{Home: filepath.Join(home, ".local", "state", "rex-amq-adapter")}, nil
+	return Paths{Home: filepath.Join(home, ".local", "state", "corex")}, nil
 }
 
 func (p Paths) Root() string        { return filepath.Join(p.Home, "amq-root") }
@@ -53,7 +53,7 @@ func (p Paths) tabs() string        { return filepath.Join(p.Home, "tabs") }
 
 // PathsForRoot locates the state directory from its AMQ root. The injector
 // uses it: amq wake passes the root explicitly, while the environment a
-// repaired waker runs the injector with carries neither REX_AMQ_ADAPTER_HOME
+// repaired waker runs the injector with carries neither COREX_HOME
 // nor anything else the adapter set.
 func PathsForRoot(root string) (Paths, error) {
 	if !filepath.IsAbs(root) || filepath.Base(root) != "amq-root" {

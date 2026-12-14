@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // WakeArgs is the argv for `amq wake`. --retry-until injected stops
@@ -132,7 +132,7 @@ func wakes(t WakeTarget, handle, root string) bool {
 
 // ErrAmqTooOld is an amq without `init --add`, which the adapter needs to
 // make a mailbox in an existing root.
-var ErrAmqTooOld = errors.New("amq is too old: rex-amq-adapter needs amq >= 0.172.0 (amq init --add); run `brew update && brew upgrade amq`")
+var ErrAmqTooOld = errors.New("amq is too old: corex needs amq >= 0.172.0 (amq init --add); run `brew update && brew upgrade amq`")
 
 // errNoQueue is `amq init --add` finding no meta/config.json (exit 3).
 var errNoQueue = errors.New("no amq queue at the root")
@@ -349,9 +349,9 @@ var ErrNoBinary = errors.New("amq not found")
 
 // ResolveBin finds amq on PATH, then in ~/.local/bin and Homebrew.
 func ResolveBin() (string, error) {
-	if p := os.Getenv("REX_AMQ_AMQ"); p != "" {
+	if p := os.Getenv("COREX_AMQ"); p != "" {
 		if st, err := os.Stat(p); err != nil || st.IsDir() {
-			return "", fmt.Errorf("%w: REX_AMQ_AMQ=%q names no amq binary", ErrNoBinary, p)
+			return "", fmt.Errorf("%w: COREX_AMQ=%q names no amq binary", ErrNoBinary, p)
 		}
 		return p, nil
 	}
@@ -364,7 +364,7 @@ func ResolveBin() (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("%w on PATH, ~/.local/bin, or Homebrew; set REX_AMQ_AMQ", ErrNoBinary)
+	return "", fmt.Errorf("%w on PATH, ~/.local/bin, or Homebrew; set COREX_AMQ", ErrNoBinary)
 }
 
 // Poster sends mail (amq send or reply): CLI and Fake are Posters.

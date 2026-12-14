@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/loaful/corex/internal/amq"
 )
 
 // An `epic open` killed (SIGKILL: no defer, no cleanup) at any point of its
@@ -28,9 +28,9 @@ import (
 //   - after-receipt: as it asks Rex for the session, once the slot's lease
 //     is recorded.
 const (
-	killPointEnv = "REX_AMQ_TEST_KILL_POINT"
-	killInfoEnv  = "REX_AMQ_TEST_KILL_INFO"
-	killOpEnv    = "REX_AMQ_TEST_KILL_OP"
+	killPointEnv = "COREX_TEST_KILL_POINT"
+	killInfoEnv  = "COREX_TEST_KILL_INFO"
+	killOpEnv    = "COREX_TEST_KILL_OP"
 )
 
 // killInfo is what the child tells the parent of its world before it opens.

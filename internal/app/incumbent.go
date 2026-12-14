@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A conversation is one identity, and one process speaks for it at a time.
@@ -51,9 +51,9 @@ type StaleLeaseError struct {
 
 func (e *StaleLeaseError) Error() string {
 	if e.RexSession != "" {
-		return fmt.Sprintf("conversation %s has a stale lease as %s in %s (session %s, pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `rex-amq-adapter agent collect` runs in that Rex session or outside Rex", e.Session, e.Handle, e.Block, e.RexSession, e.PID, e.Reason)
+		return fmt.Sprintf("conversation %s has a stale lease as %s in %s (session %s, pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `corex agent collect` runs in that Rex session or outside Rex", e.Session, e.Handle, e.Block, e.RexSession, e.PID, e.Reason)
 	}
-	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `rex-amq-adapter agent collect` runs in its Rex session or outside Rex", e.Session, e.Handle, e.Block, e.PID, e.Reason)
+	return fmt.Sprintf("conversation %s has a stale lease as %s in %s (pid %d, %s); this pane has no AMQ identity until the next hook takes it over or `corex agent collect` runs in its Rex session or outside Rex", e.Session, e.Handle, e.Block, e.PID, e.Reason)
 }
 
 // staleLeaseOf is the refusal for a caller speaking for session whose lease

@@ -12,11 +12,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
-	"github.com/est7/rex-amq-adapter/internal/out"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The four internal callbacks (§3.2): what installed hooks and amq wake run.
@@ -31,7 +31,7 @@ import (
 // problems can be read.
 func runHook(args []string, s out.Streams, getenv func(string) string, stdin io.Reader) (code int) {
 	if len(args) == 0 {
-		fmt.Fprintln(s.Stderr, "rex-amq-adapter: hook: missing event")
+		fmt.Fprintln(s.Stderr, "corex: hook: missing event")
 		return 1
 	}
 	event := args[0]
@@ -151,7 +151,7 @@ func (l *hookLog) Close() error {
 
 func hookFail(s out.Streams, log *hookLog, err error) int {
 	fmt.Fprintf(log, "%v\n", err)
-	fmt.Fprintf(s.Stderr, "rex-amq-adapter: %v\n", err)
+	fmt.Fprintf(s.Stderr, "corex: %v\n", err)
 	return 1
 }
 
@@ -165,7 +165,7 @@ func runInject(args []string, s out.Streams) int {
 	if len(args) != 3 {
 		// The baseline's bytes: the progress line, then the usage line.
 		out.InjectProgress(s, string(core.Failed), "", "")
-		fmt.Fprintln(s.Stderr, "rex-amq-adapter: inject: want <handle> <root> <payload>")
+		fmt.Fprintln(s.Stderr, "corex: inject: want <handle> <root> <payload>")
 		return 1
 	}
 	handle, root := args[0], args[1]
@@ -205,7 +205,7 @@ func runInternal(args []string, s out.Streams, getenv func(string) string, stdin
 	case len(args) >= 4 && args[0] == "consult-exec" && args[2] == "--":
 		return runConsultExec(args[1], args[3:], s)
 	}
-	fmt.Fprintln(s.Stderr, "rex-amq-adapter: __internal: want `watch <server> <session>` or `pane-title --agent K`")
+	fmt.Fprintln(s.Stderr, "corex: __internal: want `watch <server> <session>` or `pane-title --agent K`")
 	return 1
 }
 
@@ -218,7 +218,7 @@ func runConsultExec(receipt string, argv []string, s out.Streams) int {
 		e := app.Env{Paths: paths, Store: store.Store{P: paths}, Now: time.Now}
 		err = e.ConsultExec(context.Background(), receipt, argv)
 	}
-	fmt.Fprintf(s.Stderr, "rex-amq-adapter: this consult did not start: %v\n", err)
+	fmt.Fprintf(s.Stderr, "corex: this consult did not start: %v\n", err)
 	return 1
 }
 

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // epic show declares FieldModel: app.SessionView{} so unknown --fields names
@@ -24,10 +24,10 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	state := filepath.Join(t.TempDir(), "state-never-made")
-	t.Setenv("REX_AMQ_ADAPTER_HOME", state)
+	t.Setenv("COREX_HOME", state)
 
 	s := "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"
 	checkUnknown := func(label string) {
@@ -71,18 +71,18 @@ func TestEpicShowFieldsRejectsUnknownPreIO(t *testing.T) {
 		t.Errorf("a rejected epic show --fields created state dir %s", state)
 	}
 
-	// Poison $REX_AMQ_ADAPTER_HOME/leases with a regular file: any state read
+	// Poison $COREX_HOME/leases with a regular file: any state read
 	// inside OperatorGate would fail with exit 1 internal ("not a directory"),
 	// proving --fields allowlist validation finishes strictly before state I/O.
 	brokenState := t.TempDir()
 	if err := os.WriteFile(filepath.Join(brokenState, "leases"), []byte("not a dir"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_ADAPTER_HOME", brokenState)
+	t.Setenv("COREX_HOME", brokenState)
 	checkUnknown("poisoned_leases")
 
 	// Valid --fields still hits OperatorGate and exits 6 guard_denied when unattended.
-	t.Setenv("REX_AMQ_ADAPTER_HOME", filepath.Join(t.TempDir(), "state-unattended"))
+	t.Setenv("COREX_HOME", filepath.Join(t.TempDir(), "state-unattended"))
 	t.Setenv("ME_UNATTENDED", "1")
 	check(t, []want{{[]string{"epic", "show", s, "--fields", "lifecycle,hand_back"}, 6, "guard_denied"}})
 }
@@ -99,14 +99,14 @@ func TestEpicShowFieldsOmittedAndPopulated(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 
 	hub, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := store.Store{P: store.Paths{Home: os.Getenv("REX_AMQ_ADAPTER_HOME")}}
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
 	srv := "unix:///t.sock"
 	hubKey := core.NewHubKey(srv, hub)
 	now := time.Now().UTC().Truncate(time.Second)

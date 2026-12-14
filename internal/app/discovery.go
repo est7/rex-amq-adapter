@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // Session is a Rex session as its layout stands now, the boundary of

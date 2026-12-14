@@ -37,9 +37,9 @@ type Client struct {
 
 // ResolveBin finds the rex binary. Rex installs it under a versioned
 // directory that an upgrade replaces, so the path is looked up on every run
-// and never stored: $REX_AMQ_REX, then PATH, then the newest bundled server.
+// and never stored: $COREX_REX, then PATH, then the newest bundled server.
 func ResolveBin() (string, error) {
-	if p := os.Getenv("REX_AMQ_REX"); p != "" {
+	if p := os.Getenv("COREX_REX"); p != "" {
 		return p, nil
 	}
 	if p, err := exec.LookPath("rex"); err == nil {
@@ -52,7 +52,7 @@ func ResolveBin() (string, error) {
 	pattern := filepath.Join(home, "Library", "Application Support", "com.superlogical.rex", "RexServer", "Versions", "*", "Rex Server.app", "Contents", "MacOS", "rex")
 	matches, _ := filepath.Glob(pattern) // only ErrBadPattern, impossible for a constant pattern
 	if len(matches) == 0 {
-		return "", fmt.Errorf("%w: not on PATH and no bundled Rex server; set REX_AMQ_REX", ErrNoBinary)
+		return "", fmt.Errorf("%w: not on PATH and no bundled Rex server; set COREX_REX", ErrNoBinary)
 	}
 	sort.Slice(matches, func(i, j int) bool { return versionOf(matches[i]) > versionOf(matches[j]) })
 	return matches[0], nil

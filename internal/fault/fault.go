@@ -2,7 +2,7 @@
 // fail with, the process exit status each maps to, and the typed error that
 // carries one through the program. Agents branch on Code, so a new value is
 // a contract change: add it to codes below, with its exit status, and never
-// renumber one (`rex-amq-adapter schema errors` publishes the table).
+// renumber one (`corex schema errors` publishes the table).
 package fault
 
 import (
@@ -59,7 +59,7 @@ type Info struct {
 // codes is the table, in exit order: the one owner of each code's exit
 // status, default retryability, and description.
 var codes = []Info{
-	{Internal, 1, false, "unexpected failure inside rex-amq-adapter; a crash dump is in <state>/logs"},
+	{Internal, 1, false, "unexpected failure inside corex; a crash dump is in <state>/logs"},
 	{RexUnavailable, 1, true, "the Rex server or the rex binary cannot be reached"},
 	{AMQUnavailable, 1, true, "the amq binary is missing or failed to run"},
 	{Timeout, 1, true, "a bounded wait ran out"},
@@ -68,7 +68,7 @@ var codes = []Info{
 	{InvalidInput, 2, false, "a value failed validation before any I/O (ids, paths, text kinds)"},
 	{ConfirmationRequired, 2, false, "a named confirmation is missing (--asked, --confirm purge)"},
 	{PermissionDenied, 3, false, "the gateway or a policy refused; details.reason names the rule"},
-	{UntrustedFolder, 3, false, "the directory is not trusted; the user runs `rex-amq-adapter trust grant <dir>`"},
+	{UntrustedFolder, 3, false, "the directory is not trusted; the user runs `corex trust grant <dir>`"},
 	{UnapprovedHooks, 3, false, "Codex has not approved the adapter's hooks; the user approves them with /hooks"},
 	{NoIdentity, 3, false, "the caller has no live AMQ identity in this pane"},
 	{NotFound, 4, false, "the named item does not exist; details.kind is agent, session, block, crew, role, message, thread, artifact, topic, or hub"},

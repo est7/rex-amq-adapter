@@ -17,10 +17,10 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // panelT0 is when the world's attention marks were set.
@@ -38,7 +38,7 @@ func panelWorld(t *testing.T) (Env, *fakeTerm) {
 		windows:  map[string]string{"block:claude-01": "window:1", "block:claude-02": "window:1", "block:pi-04": "window:2", "block:human": "window:2", "block:pi-05": "window:9"},
 		sessions: map[string]string{"window:9": "session:p"}}
 	paths := store.Paths{Home: t.TempDir()}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/rex-amq-adapter", Now: time.Now,
+	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/corex", Now: time.Now,
 		Crews:     func(string) crew.Library { return testCrews() },
 		Ancestors: func() ([]proc, error) { return []proc{{PID: 9001}, {PID: 9000}}, nil }}
 	for i, r := range []seed{

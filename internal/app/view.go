@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A session's view is what the adapter can say of an Epic without moving a
@@ -603,7 +603,7 @@ func (e Env) buildView(ctx context.Context, key core.SessionKey) (SessionView, e
 		case controlPlane(p):
 			control = append(control, h)
 		default:
-			g.add(GapPeerBody, "peer mail that bypassed the lead; the lead reads it with `rex-amq-adapter epic messages --ids`", m.ID)
+			g.add(GapPeerBody, "peer mail that bypassed the lead; the lead reads it with `corex epic messages --ids`", m.ID)
 		}
 		v.Activity = append(v.Activity, ViewMessage{Ref: m.ID, From: m.From, To: m.To, Thread: m.Thread, Subject: m.Subject, Created: m.Created, Kind: h.Kind, Priority: h.Priority})
 	}

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Adoption is the result of adopting the agent in a block.
@@ -1233,7 +1233,7 @@ func (e Env) recordTask(ctx context.Context, loc Location, task string) (agent, 
 	return rec, e.Store.PutIdentity(rec.Identity)
 }
 
-// Exports is the shell text `rex-amq-adapter agent env --sh` prints for the agent in loc.
+// Exports is the shell text `corex agent env --sh` prints for the agent in loc.
 func (e Env) Exports(loc Location) (string, error) {
 	se, err := e.ShellEnvOf(loc)
 	if err != nil {

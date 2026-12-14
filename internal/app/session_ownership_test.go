@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func TestCodexBackgroundSessionCannotRetireTerminalIdentity(t *testing.T) {
@@ -215,7 +215,7 @@ func TestTurnEndRetriesAFailedAdoption(t *testing.T) {
 // from there, so they name the first pane's block and descend from its agent.
 func sharedDaemon(agent int) func() ([]proc, error) {
 	return func() ([]proc, error) {
-		return []proc{{0x3ffffff1, "rex-amq-adapter"}, {0x3ffffff2, "zsh"}, {0x3ffffff3, "codex"}, {agent, "codex"}}, nil
+		return []proc{{0x3ffffff1, "corex"}, {0x3ffffff2, "zsh"}, {0x3ffffff3, "codex"}, {agent, "codex"}}, nil
 	}
 }
 
@@ -264,7 +264,7 @@ func TestSharedCodexDaemonThreadIsNotAdopted(t *testing.T) {
 func TestCodexHookUnderItsShellIsAdopted(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "working"})
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{0x3ffffff1, "rex-amq-adapter"}, {0x3ffffff2, "zsh"}, {os.Getpid(), "codex"}}, nil
+		return []proc{{0x3ffffff1, "corex"}, {0x3ffffff2, "zsh"}, {os.Getpid(), "codex"}}, nil
 	}
 	ctx := context.Background()
 	loc := Location{Block: block}
@@ -293,20 +293,20 @@ func TestRunsUnder(t *testing.T) {
 		ancestors []proc
 		want      error
 	}{
-		{"codex under its shell", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "zsh"}, {agent, "codex"}, {1, "launchd"}}, nil},
-		{"codex under a login shell", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "-zsh"}, {agent, "codex"}}, nil},
-		{"codex directly", core.Codex, []proc{{self, "rex-amq-adapter"}, {agent, "codex"}}, nil},
-		{"codex shared daemon", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "zsh"}, {mid, "codex"}, {agent, "codex"}}, ErrSharedHarness},
-		{"codex shared daemon under a launcher", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "codex"}, {14, "codex"}, {agent, "node"}}, ErrSharedHarness},
-		{"codex native under its launcher", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "codex"}, {agent, "node"}}, nil},
-		{"codex daemon reparented", core.Codex, []proc{{self, "rex-amq-adapter"}, {sh, "zsh"}, {mid, "codex"}, {1, "launchd"}}, errNotUnder},
-		{"agy under its shell", core.Agy, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {agent, "agy"}}, nil},
-		{"agy -p started directly by the pane's program", core.Agy, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "agy"}, {agent, "python3"}}, ErrStartedInPane},
-		{"agy -p exec'd by sh -c under the pane's claude", core.Agy, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {agent, "claude"}}, ErrStartedInPane},
-		{"agy -p run by the pane's agy", core.Agy, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "agy"}, {14, "bash"}, {agent, "agy"}}, ErrStartedInPane},
-		{"agy -p run by the pane's agy without a shell", core.Agy, []proc{{self, "rex-amq-adapter"}, {mid, "agy"}, {agent, "agy"}}, ErrStartedInPane},
-		{"agy -p run by the pane's claude", core.Agy, []proc{{self, "rex-amq-adapter"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {15, "bash"}, {agent, "claude"}}, ErrStartedInPane},
-		{"agy elsewhere", core.Agy, []proc{{self, "rex-amq-adapter"}, {mid, "agy"}}, errNotUnder},
+		{"codex under its shell", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {agent, "codex"}, {1, "launchd"}}, nil},
+		{"codex under a login shell", core.Codex, []proc{{self, "corex"}, {sh, "-zsh"}, {agent, "codex"}}, nil},
+		{"codex directly", core.Codex, []proc{{self, "corex"}, {agent, "codex"}}, nil},
+		{"codex shared daemon", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {mid, "codex"}, {agent, "codex"}}, ErrSharedHarness},
+		{"codex shared daemon under a launcher", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {mid, "codex"}, {14, "codex"}, {agent, "node"}}, ErrSharedHarness},
+		{"codex native under its launcher", core.Codex, []proc{{self, "corex"}, {sh, "sh"}, {mid, "codex"}, {agent, "node"}}, nil},
+		{"codex daemon reparented", core.Codex, []proc{{self, "corex"}, {sh, "zsh"}, {mid, "codex"}, {1, "launchd"}}, errNotUnder},
+		{"agy under its shell", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {agent, "agy"}}, nil},
+		{"agy -p started directly by the pane's program", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {agent, "python3"}}, ErrStartedInPane},
+		{"agy -p exec'd by sh -c under the pane's claude", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {agent, "claude"}}, ErrStartedInPane},
+		{"agy -p run by the pane's agy", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "bash"}, {agent, "agy"}}, ErrStartedInPane},
+		{"agy -p run by the pane's agy without a shell", core.Agy, []proc{{self, "corex"}, {mid, "agy"}, {agent, "agy"}}, ErrStartedInPane},
+		{"agy -p run by the pane's claude", core.Agy, []proc{{self, "corex"}, {sh, "sh"}, {mid, "agy"}, {14, "timeout"}, {15, "bash"}, {agent, "claude"}}, ErrStartedInPane},
+		{"agy elsewhere", core.Agy, []proc{{self, "corex"}, {mid, "agy"}}, errNotUnder},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if err := runsUnder(c.kind, c.ancestors, agent); !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {

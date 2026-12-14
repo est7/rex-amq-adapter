@@ -58,10 +58,10 @@ func GuardHubSummoner(hub bool) SummonCheck {
 
 // ConsultOpenCommand is how the Operator opens a consultant beside a Hub's
 // personal agents (Hub L2).
-const ConsultOpenCommand = `rex-amq-adapter consult open <name> --cwd <dir> --asked "<the user's words>"`
+const ConsultOpenCommand = `corex consult open <name> --cwd <dir> --asked "<the user's words>"`
 
 // EpicOpenCommand is how a personal agent opens an Epic.
-const EpicOpenCommand = `rex-amq-adapter epic open <name> --cwd <dir> --asked "<the user's words>"`
+const EpicOpenCommand = `corex epic open <name> --cwd <dir> --asked "<the user's words>"`
 
 // GuardSummon applies the guards to a summoner at depth, with chain its
 // handles from the user's agent down to itself (itself last), wanting

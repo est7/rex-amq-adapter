@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func TestTurnRecordRoundTripAndForgetIdentityCleanup(t *testing.T) {

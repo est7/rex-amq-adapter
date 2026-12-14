@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Regressions found in review of the slot acquisition itself (OWL-37 04

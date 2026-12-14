@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A design Epic's lead hands back drafts byte for byte beside its report

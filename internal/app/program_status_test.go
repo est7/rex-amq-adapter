@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // agyTerm shows block as an agy pane: status st (working once a doorbell is

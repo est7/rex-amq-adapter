@@ -10,9 +10,9 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // The lead's watchdog runs inside the session watcher's tick (watcher.go). For every
@@ -551,7 +551,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 	subject, body := core.WatchdogReport(peerOf(rec), *ep, code, detail, lines)
 	to, ok := e.findingRecipient(s, rec, orch)
 	if !ok {
-		e.desktop("rex-amq-adapter", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
+		e.desktop("corex", string(rec.Handle)+": "+code+", and no agent of another model family is in the session")
 		e.wdLog(orch, rec, "report-desktop", ep.ID, code+": no other family in the session")
 		ep.Reported[code] = e.Now()
 		return e.Store.PutEpisode(*ep)
@@ -572,7 +572,7 @@ func (e Env) report(ctx context.Context, orch agent, s Session, rec agent, ep *c
 
 // notifyDesktop is best effort and macOS only.
 func notifyDesktop(title, text string) {
-	if runtime.GOOS != "darwin" || os.Getenv("REX_AMQ_ADAPTER_NO_DESKTOP") != "" {
+	if runtime.GOOS != "darwin" || os.Getenv("COREX_NO_DESKTOP") != "" {
 		return
 	}
 	script := fmt.Sprintf("display notification %q with title %q", text, title)
@@ -693,7 +693,7 @@ func (e Env) watchStuckDelivery(ctx context.Context, orch agent, rec agent, root
 		return err
 	}
 	detail := fmt.Sprintf("unread=%d, deferred %s since %s", len(unread), code, core.Ago(e.Now().Sub(since)))
-	e.desktop("rex-amq-adapter", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
+	e.desktop("corex", fmt.Sprintf("%s (%s): mail stuck (%s)", rec.Handle, roleLabel(rec.Role), detail))
 	e.wdLog(orch, rec, "report-desktop", epID, reportCode+": "+detail)
 	return nil
 }

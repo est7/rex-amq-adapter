@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // The watchdog's third look, at every live agent of a led session, the
@@ -36,7 +36,7 @@ func (e Env) blocked(ctx context.Context, orch agent, s Session, rec agent) erro
 	}
 	desktop, err := e.tellBlocked(ctx, orch, s, rec, what, permission, snap.VT)
 	for _, text := range desktop {
-		e.desktop("rex-amq-adapter", text)
+		e.desktop("corex", text)
 	}
 	return err
 }

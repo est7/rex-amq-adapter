@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func TestLedger(t *testing.T) {
@@ -96,7 +96,7 @@ func TestPendingAndAdoptionFailures(t *testing.T) {
 }
 
 func TestPathsForRootRoundTrips(t *testing.T) {
-	p := Paths{Home: "/var/state/rex-amq-adapter"}
+	p := Paths{Home: "/var/state/corex"}
 	got, err := PathsForRoot(p.Root())
 	if err != nil || got != p {
 		t.Fatalf("got %+v %v", got, err)
@@ -183,5 +183,56 @@ func TestSessionCrewStore(t *testing.T) {
 	}
 	if _, ok, _ := s.SessionCrew("session:t"); ok {
 		t.Error("another session took the crew")
+	}
+}
+
+func TestDefaultPathsAndProtocolConstantsUseCorexWithoutLegacyFallback(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("COREX_HOME", "")
+	// Legacy env var must never be consulted (clean-slate cutover).
+	t.Setenv("REX_AMQ_ADAPTER_HOME", filepath.Join(home, "legacy-state"))
+
+	got, err := DefaultPaths()
+	if err != nil {
+		t.Fatalf("DefaultPaths: %v", err)
+	}
+	wantDefault := filepath.Join(home, ".local", "state", "corex")
+	if got.Home != wantDefault {
+		t.Fatalf("DefaultPaths().Home = %q, want %q", got.Home, wantDefault)
+	}
+	if wantExt := filepath.Join(wantDefault, "amq-root", "extensions", "corex"); got.Extensions() != wantExt {
+		t.Fatalf("Extensions() = %q, want %q", got.Extensions(), wantExt)
+	}
+
+	override := filepath.Join(home, "custom-corex")
+	t.Setenv("COREX_HOME", override)
+	got, err = DefaultPaths()
+	if err != nil || got.Home != override {
+		t.Fatalf("DefaultPaths with COREX_HOME = %+v %v, want %q", got, err, override)
+	}
+
+	if ProvenanceContextKey != "corex" {
+		t.Fatalf("ProvenanceContextKey = %q, want corex", ProvenanceContextKey)
+	}
+	g := Grant{
+		SessionID:      "session:1",
+		RelayedBy:      "claude-01",
+		RelayedAt:      time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC),
+		Asked:          "run it",
+		Contract:       "/tmp/goal.md",
+		ContractSHA256: "abc",
+	}
+	if md := g.Markdown(); !strings.Contains(md, "- recorded_by: corex (") || strings.Contains(md, "rex-amq-adapter") {
+		t.Fatalf("Grant.Markdown() recorded_by mismatch:\n%s", md)
+	}
+	rev := Revision{
+		Revision:  2,
+		SessionID: "session:1",
+		Proposal:  Amendment{AmID: "am-1", ProposedBy: "claude-01", ProposedAt: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)},
+		Approval:  Approval{ApprovedVia: ApprovedHumanGate, ApprovedAt: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)},
+	}
+	if md := rev.Markdown(); !strings.Contains(md, "- recorded_by: corex (") || strings.Contains(md, "rex-amq-adapter") {
+		t.Fatalf("Revision.Markdown() recorded_by mismatch:\n%s", md)
 	}
 }

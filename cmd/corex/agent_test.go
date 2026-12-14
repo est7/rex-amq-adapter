@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // testAgent is an agent a test starts from: who it is, where it runs or ran.

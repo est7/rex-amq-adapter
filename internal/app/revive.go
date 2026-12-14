@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/transcript"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // A Rex server that restarts (or a machine that reboots and Rex restores
@@ -155,7 +155,7 @@ func (e Env) ReviveEpic(ctx context.Context, getenv func(string) string, r Reviv
 	case err != nil:
 		return res, err
 	case !ok:
-		return res, fault.New(fault.NotFound, "%s is no Epic: it has no lifecycle (`rex-amq-adapter epic list` lists the Epics linked to you)", r.Session).With("kind", "session")
+		return res, fault.New(fault.NotFound, "%s is no Epic: it has no lifecycle (`corex epic list` lists the Epics linked to you)", r.Session).With("kind", "session")
 	case lc.State == store.EpicClosed:
 		return res, fault.New(fault.Conflict, "the Epic %s is closed, and a closed Epic is never revived: open a new one", r.Session).With("reason", "epic_closed")
 	}
@@ -808,7 +808,7 @@ func (e Env) writeLauncher(dir string, cmd []string) (string, error) {
 	for i, a := range cmd {
 		quoted[i] = shellQuote(a)
 	}
-	body := "#!/bin/sh\n# Written by rex-amq-adapter epic revive: resumes an agent in its own pane.\nrm -- " + shellQuote(path) + " 2>/dev/null || exit 0" +
+	body := "#!/bin/sh\n# Written by corex epic revive: resumes an agent in its own pane.\nrm -- " + shellQuote(path) + " 2>/dev/null || exit 0" +
 		"\ncd -- " + shellQuote(dir) + " || exit 1\nexec " + strings.Join(quoted, " ") + "\n"
 	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		return "", err

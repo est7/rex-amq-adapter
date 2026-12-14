@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // Every kind of the inventory (core.Kinds) has a folder-trust rule; a kind

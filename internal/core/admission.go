@@ -147,7 +147,7 @@ func IntendedRole(f SessionFacts, role string, summoned, unattended, inHub bool)
 
 // HubRefusalNotice is what an agent refused admission to a Hub session is
 // told instead of an identity.
-const HubRefusalNotice = "AMQ: this Rex session is a Hub, for personal agents only, so this agent got no AMQ identity, mailbox, or lease. A question to watch in a pane beside the personal agent is a consult: `rex-amq-adapter consult open <name> --cwd <dir> --asked \"<the user's words>\"` (L2); multi-agent work opens an Epic: `rex-amq-adapter epic open <name> --cwd <dir> --asked \"<the user's words>\"` (L3)."
+const HubRefusalNotice = "AMQ: this Rex session is a Hub, for personal agents only, so this agent got no AMQ identity, mailbox, or lease. A question to watch in a pane beside the personal agent is a consult: `corex consult open <name> --cwd <dir> --asked \"<the user's words>\"` (L2); multi-agent work opens an Epic: `corex epic open <name> --cwd <dir> --asked \"<the user's words>\"` (L3)."
 
 // Blocker is a live agent whose presence refuses an arriving agent the
 // personal role it intends, in a session of no Epic policy or crew: a plain
@@ -214,7 +214,7 @@ func ObligationNotice(n int) string {
 	case n <= 0:
 		return ""
 	case n == 1:
-		return "1 linked Epic has a pending hand-back: `rex-amq-adapter epic list`."
+		return "1 linked Epic has a pending hand-back: `corex epic list`."
 	}
-	return fmt.Sprintf("%d linked Epics have pending hand-backs: `rex-amq-adapter epic list`.", n)
+	return fmt.Sprintf("%d linked Epics have pending hand-backs: `corex epic list`.", n)
 }

@@ -10,10 +10,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A handle whose agent will never be resumed loses its mailbox, so a mailbox

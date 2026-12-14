@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // syncBuffer collects a stream's output while it runs.
@@ -79,7 +79,7 @@ func eventsWorld(t *testing.T) (Env, *fakeTerm) {
 		"block:a": "window:1", "block:b": "window:2", "block:c": "window:3",
 	}, sessions: map[string]string{"window:3": "session:t"}, tabs: map[string]string{"window:1": "Work"}}
 	paths := store.Paths{Home: t.TempDir()}
-	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/rex-amq-adapter", Now: time.Now}
+	e := Env{Paths: paths, Store: store.Store{P: paths}, Rex: term, RexOn: func(string) Terminal { return term }, SelfBin: "/x/corex", Now: time.Now}
 	for _, r := range []seed{
 		{Handle: "codex-reviewer-01", Kind: core.Codex, Role: "reviewer", BlockID: "block:a", SessionID: "session:s", WindowID: "window:1"},
 		{Handle: "pi-01", Kind: core.Pi, BlockID: "block:b", SessionID: "session:s", WindowID: "window:2"},

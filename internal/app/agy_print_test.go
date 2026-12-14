@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // A headless `agy -p` inherits REX_BLOCK from the shell that runs it, and the
@@ -25,7 +25,7 @@ const (
 
 func printRunUnder(agent int, agentName string) func() ([]proc, error) {
 	return func() ([]proc, error) {
-		return []proc{{printAdapter, "rex-amq-adapter"}, {printSh, "sh"}, {printAgy, "agy"}, {printTimeout, "timeout"}, {printShell, "bash"}, {agent, agentName}}, nil
+		return []proc{{printAdapter, "corex"}, {printSh, "sh"}, {printAgy, "agy"}, {printTimeout, "timeout"}, {printShell, "bash"}, {agent, agentName}}, nil
 	}
 }
 
@@ -103,8 +103,8 @@ func TestThePanesOwnAgyIsStillAdopted(t *testing.T) {
 		fg        rex.Process
 		ancestors []proc
 	}{
-		{"hook under sh", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "rex-amq-adapter"}, {printSh, "sh"}, {agy, "agy"}}},
-		{"hook run directly", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "rex-amq-adapter"}, {agy, "agy"}}},
+		{"hook under sh", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "corex"}, {printSh, "sh"}, {agy, "agy"}}},
+		{"hook run directly", rex.Process{PID: agy, Name: "agy"}, []proc{{printAdapter, "corex"}, {agy, "agy"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestThePanesOwnAgyIsStillAdopted(t *testing.T) {
 // agyAt places a test's agy hooks under the agy process pid, which an agy
 // hook must run under to adopt pid as its pane's agent.
 func agyAt(pid int) func() ([]proc, error) {
-	return func() ([]proc, error) { return []proc{{os.Getpid(), "rex-amq-adapter"}, {pid, "agy"}}, nil }
+	return func() ([]proc, error) { return []proc{{os.Getpid(), "corex"}, {pid, "agy"}}, nil }
 }
 
 // A rejected print run must not hold back the pane's own agy: one /resumed in

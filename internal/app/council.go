@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A council (summon --council, after tstack's council skill) puts one

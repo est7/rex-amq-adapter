@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/guide"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/guide"
 )
 
 // A settings file with someone else's hooks and keys in a deliberate order.

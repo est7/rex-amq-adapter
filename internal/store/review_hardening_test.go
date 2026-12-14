@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A lockless reader lists a directory while a writer that holds the lifecycle

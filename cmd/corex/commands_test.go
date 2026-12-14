@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // want is one invocation and the exit status and error code it must give.
@@ -130,8 +130,8 @@ func TestHubNotifyWithNoLivePersonalExitsZero(t *testing.T) {
 			t.Fatalf("result %v", res)
 		}
 	}
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
-	if n, _ := filepath.Glob(filepath.Join(home, "amq-root", "extensions", "rex-amq-adapter", "notifications", "*.json")); len(n) != 0 {
+	home := os.Getenv("COREX_HOME")
+	if n, _ := filepath.Glob(filepath.Join(home, "amq-root", "extensions", "corex", "notifications", "*.json")); len(n) != 0 {
 		t.Errorf("an unsent event was recorded: %v", n)
 	}
 }
@@ -259,7 +259,7 @@ func TestCrewListListsCrewsAndRolesWithTheirPurpose(t *testing.T) {
 // user's routing.toml still routes the role.
 func TestCrewShowReadsOnlyTheBuiltInPrompt(t *testing.T) {
 	isolate(t)
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "rex-amq-adapter", "crews")
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "corex", "crews")
 	project := filepath.Join(t.TempDir(), ".agents", "crews")
 	for _, d := range []string{cfg, project} {
 		if err := os.MkdirAll(filepath.Join(d, "roles"), 0o700); err != nil {
@@ -428,7 +428,7 @@ func TestTrustGrantAndRootCommands(t *testing.T) {
 	if !strings.Contains(string(claude), repo) || !strings.Contains(string(codex), repo) {
 		t.Fatalf("stores under HOME:\n%s\n%s", claude, codex)
 	}
-	if log, _ := os.ReadFile(filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "logs", "trust.log")); !strings.Contains(string(log), repo) {
+	if log, _ := os.ReadFile(filepath.Join(os.Getenv("COREX_HOME"), "logs", "trust.log")); !strings.Contains(string(log), repo) {
 		t.Fatalf("trust.log %q", log)
 	}
 	code, env = machine(t, "trust", "check", repo)
@@ -560,7 +560,7 @@ func TestManagedMailCodes(t *testing.T) {
 func TestStreamFailsBeforeConnectingWithAnEnvelope(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	t.Setenv("REX_AMQ_REX", filepath.Join(t.TempDir(), "no-rex"))
+	t.Setenv("COREX_REX", filepath.Join(t.TempDir(), "no-rex"))
 	check(t, []want{
 		{[]string{"stream", "events", "--session", "session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"}, 1, "rex_unavailable"},
 		{[]string{"stream", "events", "--all"}, 1, "rex_unavailable"},
@@ -669,7 +669,7 @@ func TestTrustRootDryRunChecksAsTheUpdateDoes(t *testing.T) {
 	home := isolate(t)
 	asTheUser(t)
 	root := t.TempDir()
-	book := filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "trust.json")
+	book := filepath.Join(os.Getenv("COREX_HOME"), "trust.json")
 	check(t, []want{
 		{[]string{"trust", "root", "add", "/", "--dry-run"}, 1, "internal"},
 		{[]string{"trust", "root", "add", home, "--dry-run"}, 1, "internal"},
@@ -715,13 +715,13 @@ func TestMailSendReplyNotifyFollowUpNewsWithinValidation(t *testing.T) {
 }
 
 // mail drain --for-turn caps wake-eligible bodies via --max-body-bytes, keeps
-// passive mail as <=160-char digests with rex-amq-adapter mail read pointers,
+// passive mail as <=160-char digests with corex mail read pointers,
 // and reports exact remaining counts through the CLI envelope.
 func TestMailDrainForTurnCLICapsBodiesAndReportsRemaining(t *testing.T) {
 	bin, err := amq.ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skipf("amq not installed: %v", err)
 	}
@@ -739,9 +739,9 @@ esac
 	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", rexBin)
-	t.Setenv("REX_AMQ_AMQ", bin)
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", bin)
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:1")
 	t.Setenv("REX_BLOCK", "block:claude-02")
@@ -829,7 +829,7 @@ esac
 		t.Fatalf("unexpected second drain batch: %+v", got)
 	}
 	readCmd, _ := got.Passive[0]["read"].(string)
-	if !strings.HasPrefix(readCmd, "rex-amq-adapter mail read --id ") {
+	if !strings.HasPrefix(readCmd, "corex mail read --id ") {
 		t.Fatalf("passive read pointer: %q", readCmd)
 	}
 }
@@ -839,8 +839,8 @@ esac
 func TestMailTraceFollowCLI(t *testing.T) {
 	bin, err := amq.ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skipf("amq not installed: %v", err)
 	}
@@ -858,9 +858,9 @@ esac
 	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", rexBin)
-	t.Setenv("REX_AMQ_AMQ", bin)
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", bin)
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:1")
 
@@ -946,8 +946,8 @@ esac
 func TestMailDrainForTurnCLIPreservesPartialBatchOnReadFailure(t *testing.T) {
 	bin, err := amq.ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skipf("amq not installed: %v", err)
 	}
@@ -965,9 +965,9 @@ esac
 	if err := os.WriteFile(rexBin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", rexBin)
-	t.Setenv("REX_AMQ_AMQ", bin)
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", bin)
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:1")
 

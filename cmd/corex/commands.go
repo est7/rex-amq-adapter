@@ -3,8 +3,8 @@ package main
 import (
 	"sync"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
 )
 
 // The registry is the one declaration of every public command: its words,
@@ -94,7 +94,7 @@ func commands() []*cli.Command {
 			DefaultFields: []string{"handle", "kind", "role", "tab", "state", "unread"},
 			Result:        "a list of agents; --fields takes any core.Agent field (agent_session_id, cwd, block_id, lifecycle, delivery, ...)",
 			Guardrails:    []string{"pure read: it never reconciles records or repairs wakers; `agent collect` does"},
-			Examples:      []string{"rex-amq-adapter agent list", "rex-amq-adapter agent list --all --fields handle,block_id,delivery"},
+			Examples:      []string{"corex agent list", "corex agent list --all --fields handle,block_id,delivery"},
 			Run:           agentList,
 		},
 		{
@@ -102,7 +102,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{b("sh", "print `export` lines to eval instead of the envelope; on failure it prints `false`, so `eval \"$(… --sh)\" && …` stops")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:     "{AM_ROOT, AM_ME, ME_UNATTENDED, role, REX_BLOCK, REX_SESSION}",
-			Examples:   []string{"rex-amq-adapter agent env", `eval "$(rex-amq-adapter agent env --sh)"`},
+			Examples:   []string{"corex agent env", `eval "$(corex agent env --sh)"`},
 			Guardrails: []string{"--sh is a shell protocol: text on stdout whatever the mode"},
 			Run:        agentEnv,
 		},
@@ -111,7 +111,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("task", cli.KindSingleLine, false, "the task, a few words; put -- before one that starts with a dash")},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, Audience: cli.AudienceAgent,
 			Result:   "{label}",
-			Examples: []string{`rex-amq-adapter agent title "review S1"`, "rex-amq-adapter agent title"},
+			Examples: []string{`corex agent title "review S1"`, "corex agent title"},
 			Run:      agentTitle,
 		},
 		{
@@ -120,7 +120,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("role", cli.KindRole, "the role to take")},
 			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Doc: true,
 			Result:   "{label, crew, briefing, markdown}; --text prints the briefing",
-			Examples: []string{"rex-amq-adapter agent join --role reviewer", "rex-amq-adapter agent join design"},
+			Examples: []string{"corex agent join --role reviewer", "corex agent join design"},
 			Run:      agentJoin,
 		},
 		{
@@ -142,8 +142,8 @@ func commands() []*cli.Command {
 			Result: "{action, handles, block, harness, passed_over, startup, ...}; refused exits 3 (cap_reached 5), not adopted exits 7",
 			Guardrails: []string{"never from a personal agent; a request kind only; no cycle; depth 2 at most; 6 live agents per session",
 				"a new agent needs --asked (the user's words) or --grant", "allowed under ME_UNATTENDED=1: Epics coordinate through it"},
-			Examples: []string{`rex-amq-adapter agent summon reviewer --subject "review S1" --body @brief.md --grant grant.md --kind review_request`,
-				`rex-amq-adapter agent summon claude-02 --subject "question" --body "Which base?" --dry-run`},
+			Examples: []string{`corex agent summon reviewer --subject "review S1" --body @brief.md --grant grant.md --kind review_request`,
+				`corex agent summon claude-02 --subject "question" --body "Which base?" --dry-run`},
 			Run: agentSummon,
 		},
 		{
@@ -152,7 +152,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{dflt(f("timeout", cli.KindDuration, "how long to wait: 90s, 2m, or seconds"), "30s")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "the startup; anything but adopted exits 7 (not_adopted) with it in data",
-			Examples: []string{"rex-amq-adapter agent await block:01a1eac4-f234-7985-8bef-2ea92c753265", "rex-amq-adapter agent await block:01a1eac4-f234-7985-8bef-2ea92c753265 --timeout 2m"},
+			Examples: []string{"corex agent await block:01a1eac4-f234-7985-8bef-2ea92c753265", "corex agent await block:01a1eac4-f234-7985-8bef-2ea92c753265 --timeout 2m"},
 			Run:      agentAwait,
 		},
 		{
@@ -162,7 +162,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:     "{handle, block, action, pane, ...}; not at rest exits 5 (busy)",
 			Guardrails: []string{"never a personal agent, a consultant, an Epic's lead, nor yourself", "--force skips only the busy check, and only the user authorizes it"},
-			Examples:   []string{"rex-amq-adapter agent retire codex-03", "rex-amq-adapter agent retire codex-03 --dry-run"},
+			Examples:   []string{"corex agent retire codex-03", "corex agent retire codex-03 --dry-run"},
 			Run:        agentRetire,
 		},
 		{
@@ -170,7 +170,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierDestructive, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:     "{scope, session_id} in Rex, or {scope, roster, history} outside; a step that failed is a warning (meta.complete=false)",
 			Guardrails: []string{"outside Rex, permanently removes retired mailboxes and read/sent history older than 720h or above 100MB per mailbox (unread mail, DLQ, extension data, open obligations, and armed follow-ups stay); inside Rex, reconciles only this session"},
-			Examples:   []string{"rex-amq-adapter agent collect", "rex-amq-adapter agent collect --dry-run"},
+			Examples:   []string{"corex agent collect", "corex agent collect --dry-run"},
 			Run:        agentCollect,
 		},
 		// mail
@@ -192,7 +192,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:     "amq's send result: {id, thread, to, subject, ...}",
 			Guardrails: []string{"Epics do not mail each other, and no Epic member mails a personal agent: the Hub's inbox carries what an Epic tells the user", "allowed under ME_UNATTENDED=1"},
-			Examples:   []string{`rex-amq-adapter mail send --to claude-02 --subject "done" --body "S1 is ready"`, `rex-amq-adapter mail send --to codex-01,agy-03 --thread design/cache --kind status --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | rex-amq-adapter mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
+			Examples:   []string{`corex mail send --to claude-02 --subject "done" --body "S1 is ready"`, `corex mail send --to codex-01,agy-03 --thread design/cache --kind status --subject "Round 1 ledger" --body @ledger.md`, "cat <<'EOF' | corex mail send --input -\n{\"to\":\"claude-02\",\"subject\":\"done\",\"body\":\"S1 is ready\"}\nEOF"},
 			Run:        mailSend,
 		},
 		{
@@ -209,7 +209,7 @@ func commands() []*cli.Command {
 			},
 			Tier: cli.TierOutward, Mutating: true, DryRun: true, Input: true, Audience: cli.AudienceAgent,
 			Result:   "amq's reply result: {id, thread, to, ...}",
-			Examples: []string{`rex-amq-adapter mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `rex-amq-adapter mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
+			Examples: []string{`corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body "yes"`, `corex mail reply --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --body @answer.md --dry-run`},
 			Run:      mailReply,
 		},
 		{
@@ -217,7 +217,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the message")), num("max-body-bytes", "16384", 1, 262144, "cap the body; the full text spills to a 0600 file named in full_path")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{header, body, truncated, full_path, total_bytes}",
-			Examples: []string{"rex-amq-adapter mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --max-body-bytes 4096"},
+			Examples: []string{"corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --max-body-bytes 4096"},
 			Run:      mailRead,
 		},
 		{
@@ -230,7 +230,7 @@ func commands() []*cli.Command {
 			},
 			Tier: cli.TierUndoable, Mutating: true, Audience: cli.AudienceAgent,
 			Result:   "{items, total, truncated} (with --for-turn, adds passive digests and remaining {urgent, eligible, passive} counts)",
-			Examples: []string{"rex-amq-adapter mail drain --include-body", "rex-amq-adapter mail drain --for-turn --limit 10"},
+			Examples: []string{"corex mail drain --include-body", "corex mail drain --for-turn --limit 10"},
 			Run:      mailDrain,
 		},
 		{
@@ -238,7 +238,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{b("new", "unread mail only"), b("cur", "read mail only"), f("from", cli.KindHandle, "only mail from this sender"), enum("kind", mailKinds, "only this kind")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, List: true,
 			Result:   "a list of messages {id, from, subject, thread, created, box, snippet}",
-			Examples: []string{"rex-amq-adapter mail list --new", "rex-amq-adapter mail list --from claude-02 --limit 5"},
+			Examples: []string{"corex mail list --new", "corex mail list --from claude-02 --limit 5"},
 			Run:      mailList,
 		},
 		{
@@ -247,7 +247,7 @@ func commands() []*cli.Command {
 				num("limit", "20", 1, 100, "at most this many messages"), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items}; a thread with nothing you may read exits 4 (not_found, kind thread)",
-			Examples: []string{"rex-amq-adapter mail thread --id p2p/claude-02__codex-01", "rex-amq-adapter mail thread --id p2p/claude-02__codex-01 --include-body"},
+			Examples: []string{"corex mail thread --id p2p/claude-02__codex-01", "corex mail thread --id p2p/claude-02__codex-01 --include-body"},
 			Run:      mailThread,
 		},
 		{
@@ -256,7 +256,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{b("follow", "also follow each authorized recipient's delivery, receipt, and replies you may read")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's trace, scoped to what the gateway lets you see",
-			Examples: []string{"rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
+			Examples: []string{"corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail trace 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --follow --json"},
 			Run:      mailTrace,
 		},
 		{
@@ -264,7 +264,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{b("new", "unread dead letters only"), b("cur", "inspected dead letters only")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, List: true,
 			Result:   "a list of dead letters, as amq describes them",
-			Examples: []string{"rex-amq-adapter mail dlq list", "rex-amq-adapter mail dlq list --new"},
+			Examples: []string{"corex mail dlq list", "corex mail dlq list --new"},
 			Run:      mailDLQList,
 		},
 		{
@@ -272,7 +272,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("id", cli.KindMessageID, "the dead letter"))},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "amq's dead letter",
-			Examples: []string{"rex-amq-adapter mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
+			Examples: []string{"corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq read --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15 --text"},
 			Run:      mailDLQRead,
 		},
 		{
@@ -280,7 +280,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("id", cli.KindMessageID, "the dead letter"), b("all", "every dead letter"), b("force", "retry beyond amq's max retries")},
 			Tier:  cli.TierRecoverable, Mutating: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:   "amq's retry result",
-			Examples: []string{"rex-amq-adapter mail dlq retry --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter mail dlq retry --all --dry-run"},
+			Examples: []string{"corex mail dlq retry --id 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex mail dlq retry --all --dry-run"},
 			Run:      mailDLQRetry,
 		},
 		{
@@ -289,7 +289,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierDestructive, Mutating: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:     "amq's purge result",
 			Guardrails: []string{"unrecoverable: needs --confirm purge (exit 2 confirmation_required without it); -y never confirms"},
-			Examples:   []string{"rex-amq-adapter mail dlq purge --dry-run", "rex-amq-adapter mail dlq purge --older-than 168h --confirm purge"},
+			Examples:   []string{"corex mail dlq purge --dry-run", "corex mail dlq purge --older-than 168h --confirm purge"},
 			Run:        mailDLQPurge,
 		},
 		// consult
@@ -309,7 +309,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, window, block, handle, owner_handle, harness, cwd, status, op_id, replayed, passed_over, dry_run}; launched but not adopted exits 7",
 			Guardrails: []string{"no live Hub session: exit 4 no_hub_session, nothing launched", "several live Hub sessions: exit 5 with candidates; name one with --session", "the harness keeps its own approvals; a mail approval waits in the consult's tab"},
-			Examples:   []string{`rex-amq-adapter consult open login-design --cwd ~/projects/x --asked "开个 codex pane 聊聊登录设计" --harness codex --op-id me:consult:login`, `rex-amq-adapter consult open q --asked "ask claude about X" --dry-run`},
+			Examples:   []string{`corex consult open login-design --cwd ~/projects/x --asked "开个 codex pane 聊聊登录设计" --harness codex --op-id me:consult:login`, `corex consult open q --asked "ask claude about X" --dry-run`},
 			Run:        consultOpen,
 		},
 		{
@@ -318,7 +318,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, DefaultLimit: 50, MaxLimit: 100,
 			DefaultFields: []string{"name", "block", "handle", "owner_handle", "harness", "status"},
 			Result:        "a list of consults {name, block, window, session_id, handle, owner_handle, harness, cwd, status, op_id, opened_at, closed_at}",
-			Examples:      []string{"rex-amq-adapter consult list", "rex-amq-adapter consult list --include-closed --fields name,block,status,closed_at"},
+			Examples:      []string{"corex consult list", "corex consult list --include-closed --fields name,block,status,closed_at"},
 			Run:           consultList,
 		},
 		{
@@ -328,7 +328,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{block, handle, action, pane, session_id, dry_run}; action is closed, already_closed, or exited",
 			Guardrails: []string{"busy exits 5 unless --force; a moved block or another foreground exits 5 even with --force", "never closes another block or a session"},
-			Examples:   []string{"rex-amq-adapter consult close block:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "rex-amq-adapter consult close block:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
+			Examples:   []string{"corex consult close block:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "corex consult close block:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
 			Run:        consultClose,
 		},
 		// epic
@@ -348,7 +348,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Input: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, op_id, replayed, lifecycle_state, lead {role, block, status, handle}, goal_path, grant_path, ...}; a partial start exits 7 with it in data",
 			Guardrails: []string{"needs --goal, --asked, or both"},
-			Examples:   []string{`rex-amq-adapter epic open s1 --cwd ~/projects/x --goal goal.md --asked "run the S1 goal"`, `rex-amq-adapter epic open s1 --cwd ~/projects/x --asked "fix the login bug" --op-id me:board:epic-7#open --dry-run`},
+			Examples:   []string{`corex epic open s1 --cwd ~/projects/x --goal goal.md --asked "run the S1 goal"`, `corex epic open s1 --cwd ~/projects/x --asked "fix the login bug" --op-id me:board:epic-7#open --dry-run`},
 			Run:        epicOpen,
 		},
 		{
@@ -359,7 +359,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, parked, unlinked, op_id, lifecycle_state, replayed}",
 			Guardrails: []string{"without --asked: exit 2 confirmation_required", "--force skips only the busy check, and only the user authorizes it"},
-			Examples:   []string{`rex-amq-adapter epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `rex-amq-adapter epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --dry-run`},
+			Examples:   []string{`corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it"`, `corex epic close session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "close it" --dry-run`},
 			Run:        epicClose,
 		},
 		{
@@ -370,7 +370,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierLaunch, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, op_id, replayed, lifecycle_state, server_instance, linked, agents: [{handle, kind, role, block, agent_session_id, cwd, action, status, reason, note}]}; agents' action is already_live, resumed_in_place, respawned_window, or (--dry-run) resume_in_place/respawn_window; a partial start exits 7 with it in data",
 			Guardrails: []string{"a closed Epic is never revived (exit 5)", "an agent whose block holds another agent's process, a non-shell, or unsent input is refused, not clobbered"},
-			Examples:   []string{`rex-amq-adapter epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "把 Epic 恢复起来"`, `rex-amq-adapter epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`},
+			Examples:   []string{`corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --asked "把 Epic 恢复起来"`, `corex epic revive session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run`},
 			Run:        epicRevive,
 		},
 		{
@@ -384,8 +384,8 @@ func commands() []*cli.Command {
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, List: true, FieldModel: epicPage{},
 			Result: "a list of Epics {session_id, name, dir, lifecycle, hand_back, goal_path, narrative, progress, has_view}; progress is null when unrecorded",
 			Examples: []string{
-				"rex-amq-adapter epic list --fields session_id,name,dir,lifecycle,goal_path,narrative,progress",
-				"rex-amq-adapter epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress",
+				"corex epic list --fields session_id,name,dir,lifecycle,goal_path,narrative,progress",
+				"corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress",
 			},
 			Run: epicList,
 		},
@@ -395,7 +395,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("hub", cli.KindDir, "outside Rex: the Hub the Epic is linked to (default: the default Hub)"), f("personal", cli.KindHandle, "outside Rex: a live personal agent of that Hub")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead"}, Guard: cli.GuardOperatorOrSelf, Fields: true, FieldModel: app.SessionView{},
 			Result:   "the view; narrow it with --fields lifecycle,obligations,hand_back",
-			Examples: []string{"rex-amq-adapter epic show --fields lifecycle,obligations,hand_back", "rex-amq-adapter epic show session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
+			Examples: []string{"corex epic show --fields lifecycle,obligations,hand_back", "corex epic show session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
 			Run:      epicShow,
 		},
 		{
@@ -413,10 +413,10 @@ func commands() []*cli.Command {
 				"derived fields (percent, total_slices, done_slices, counts, revision, updated_at) are computed in Go and rejected in input",
 			},
 			Examples: []string{
-				"rex-amq-adapter epic refresh",
-				"rex-amq-adapter epic refresh --summary @summary.md --fields as_of,narrative",
-				"cat <<'EOF' | rex-amq-adapter epic refresh --input - --fields as_of,progress\n{\"summary\":\"S1 implementing\",\"progress\":{\"plan_complete\":true,\"slices\":[{\"id\":\"S1\",\"title\":\"Core model\",\"stage\":\"implementing\"}]}}\nEOF",
-				"rex-amq-adapter epic refresh --clear-progress --fields as_of,progress",
+				"corex epic refresh",
+				"corex epic refresh --summary @summary.md --fields as_of,narrative",
+				"cat <<'EOF' | corex epic refresh --input - --fields as_of,progress\n{\"summary\":\"S1 implementing\",\"progress\":{\"plan_complete\":true,\"slices\":[{\"id\":\"S1\",\"title\":\"Core model\",\"stage\":\"implementing\"}]}}\nEOF",
+				"corex epic refresh --clear-progress --fields as_of,progress",
 			},
 			Run: epicRefresh,
 		},
@@ -425,7 +425,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{req(f("ids", cli.KindMessageIDs, "message ids, comma-separated")), num("max-body-bytes", "16384", 1, 262144, "cap each body")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"lead"},
 			Result:   "{messages, coverage_gaps}",
-			Examples: []string{"rex-amq-adapter epic messages --ids 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "rex-amq-adapter epic messages --ids a1,b2 --max-body-bytes 4096"},
+			Examples: []string{"corex epic messages --ids 2026-11-17T18-41-43.284Z_pid65763_92afbd15", "corex epic messages --ids a1,b2 --max-body-bytes 4096"},
 			Run:      epicMessages,
 		},
 		{
@@ -433,7 +433,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, false, "the Epic session; default yours")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator", "lead"}, Guard: cli.GuardOperatorOrSelf,
 			Result:   "{session_id, revision, grant_path, grant_sha256, asked, relayed_by, relayed_role, relayed_at, words, releases, contract, contract_sha256, contract_sha256_ok, contract_note, contract_detail, proposal, approval, chain: [{revision, path, sha256, am_id, approved_via, ok, note}], chain_ok, markdown}; authority needs chain_ok and, for a contract, contract_sha256_ok; contract_note is words_only (no contract) or drift; proposal and approval are null for revision 1",
-			Examples: []string{"rex-amq-adapter epic grant", "rex-amq-adapter epic grant session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text"},
+			Examples: []string{"corex epic grant", "corex epic grant session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --text"},
 			Doc:      true,
 			Run:      epicGrant,
 		},
@@ -452,8 +452,8 @@ func commands() []*cli.Command {
 			Guardrails: []string{"needs --goal, --asked, --release, or more than one; words or releases alone never edit the contract",
 				"proposing grants nothing: an approver approves it (epic amend approve)", "a closed Epic is a conflict (epic_closed)",
 				"the same --op-id with other input is a conflict (op_id_reused)"},
-			Examples: []string{`rex-amq-adapter epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --goal goal-v2.md --asked "直接合进 main" --op-id me:amend-1`,
-				`rex-amq-adapter epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --release "Reserved: merging to main=repo est7/x PR 12 base main head 0a1b2c3" --asked "merge PR 12" --op-id me:amend-2 --dry-run`},
+			Examples: []string{`corex epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --goal goal-v2.md --asked "直接合进 main" --op-id me:amend-1`,
+				`corex epic amend session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --release "Reserved: merging to main=repo est7/x PR 12 base main head 0a1b2c3" --asked "merge PR 12" --op-id me:amend-2 --dry-run`},
 			Run: epicAmend,
 		},
 		{
@@ -462,7 +462,7 @@ func commands() []*cli.Command {
 				f("epic", cli.KindSessionID, "only this Epic's amendments"), b("all", "every amendment, approved, dropped, and void included")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:   "{items: [{am_id, session_id, hub_dir, base_revision, base_grant_sha256, proposed_by, proposed_role, proposed_at, op_id, words, releases, contract_sha256, source_goal_path, proposal_sha256, state, state_at, revision, reason, intact}]}; state is proposed, approved, dropped, or void",
-			Examples: []string{"rex-amq-adapter epic amend list", "rex-amq-adapter epic amend list --epic session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --all"},
+			Examples: []string{"corex epic amend list", "corex epic amend list --epic session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --all"},
 			Run:      epicAmendList,
 		},
 		{
@@ -471,7 +471,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("hub", cli.KindDir, "the Hub directory (default: a personal agent's own Hub, else the default Hub)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator, Doc: true,
 			Result:   "{am_id, session_id, ..., proposal_sha256, state, intact, base {revision, contract, contract_sha256, contract_sha256_ok, words}, sections: [{section, old, new, changed}], goal, markdown}; sections are GOAL, SCOPE, MODE, BOUNDARIES, DONE WHEN",
-			Examples: []string{"rex-amq-adapter epic amend show am-7", "rex-amq-adapter epic amend show am-7 --text"},
+			Examples: []string{"corex epic amend show am-7", "corex epic amend show am-7 --text"},
 			Run:      epicAmendShow,
 		},
 		{
@@ -488,8 +488,8 @@ func commands() []*cli.Command {
 				"an Epic's agents, unattended runs, and a harness's tool shell are refused (guard_denied); --via grants nothing",
 				"a stale base is a conflict (stale_base) and voids the proposal; a closed Epic is epic_closed; a contract that moved is contract_drift",
 				"approving an approved proposal again replays its receipt and sends the lead's notice again"},
-			Examples: []string{`rex-amq-adapter epic amend approve am-7 --expected-sha256 4f0c2e9d7b1a6c3e8f5d2b9a0c7e4f1d6b3a8c5e2f9d0b7a4c1e8f5d2b9a6c3e --asked "可以，批准"`,
-				`rex-amq-adapter epic amend approve am-7 --expected-sha256 4f0c2e9d7b1a6c3e8f5d2b9a0c7e4f1d6b3a8c5e2f9d0b7a4c1e8f5d2b9a6c3e --via her-weixin --dry-run`},
+			Examples: []string{`corex epic amend approve am-7 --expected-sha256 4f0c2e9d7b1a6c3e8f5d2b9a0c7e4f1d6b3a8c5e2f9d0b7a4c1e8f5d2b9a6c3e --asked "可以，批准"`,
+				`corex epic amend approve am-7 --expected-sha256 4f0c2e9d7b1a6c3e8f5d2b9a0c7e4f1d6b3a8c5e2f9d0b7a4c1e8f5d2b9a6c3e --via her-weixin --dry-run`},
 			Run: epicAmendApprove,
 		},
 		{
@@ -499,7 +499,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierRecoverable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{am_id, session_id, hub, state, changed}",
 			Guardrails: []string{"an approved or void amendment is a conflict; a dropped one again is changed:false"},
-			Examples:   []string{"rex-amq-adapter epic amend drop am-7", "rex-amq-adapter epic amend drop am-7 --dry-run"},
+			Examples:   []string{"corex epic amend drop am-7", "corex epic amend drop am-7 --dry-run"},
 			Run:        epicAmendDrop,
 		},
 		{
@@ -516,7 +516,7 @@ func commands() []*cli.Command {
 				"the same report under another declared revision is a new hand-back: a new seq under a new op id, a conflict under the old one",
 				"the same report with the same artifact bytes again is changed:false; artifacts that changed are a new seq",
 				"a symbolic link, directory, device, or FIFO as an artifact source is invalid_input"},
-			Examples: []string{"rex-amq-adapter epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256>", "rex-amq-adapter epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md"},
+			Examples: []string{"corex epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256>", "corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md"},
 			Run:      epicHandback,
 		},
 		{
@@ -525,7 +525,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{num("seq", "0", 0, 1000000, "one revision (0: the latest)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:   "a list of manifests {session_id, seq, by, at, report_digest, artifacts: [{name, sha256, bytes}]}",
-			Examples: []string{"rex-amq-adapter epic artifacts session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "rex-amq-adapter epic artifacts session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --seq 2"},
+			Examples: []string{"corex epic artifacts session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "corex epic artifacts session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --seq 2"},
 			Run:      epicArtifacts,
 		},
 		{
@@ -535,7 +535,7 @@ func commands() []*cli.Command {
 			Tier:  cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{session_id, seq, into, changed, atomic, complete, items: [{name, sha256, bytes, status}]}; writing into an existing directory is a non-atomic batch, meta.complete=false",
 			Guardrails: []string{"a file changed since it was last materialized is a conflict (exit 5) and nothing is written, unless --replace", "a symbolic link in --into's path is invalid_input"},
-			Examples:   []string{"rex-amq-adapter epic materialize session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --into ./design --dry-run", "rex-amq-adapter epic materialize session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --into ./design --seq 2"},
+			Examples:   []string{"corex epic materialize session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --into ./design --dry-run", "corex epic materialize session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --into ./design --seq 2"},
 			Run:        epicMaterialize,
 		},
 		{
@@ -543,7 +543,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic session")},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"personal"},
 			Result:   "{personal_session, epic_session, changed}",
-			Examples: []string{"rex-amq-adapter epic link session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "rex-amq-adapter epic link session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
+			Examples: []string{"corex epic link session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "corex epic link session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
 			Run:      epicLink,
 		},
 		{
@@ -551,7 +551,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("session", cli.KindSessionID, true, "the Epic session")},
 			Tier: cli.TierUndoable, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"personal"},
 			Result:   "{personal_session, epic_session, changed}",
-			Examples: []string{"rex-amq-adapter epic unlink session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "rex-amq-adapter epic unlink session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
+			Examples: []string{"corex epic unlink session:01a1eac4-f222-7d79-9291-9a8a86d39ec3", "corex epic unlink session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --dry-run"},
 			Run:      epicUnlink,
 		},
 		// hub
@@ -559,7 +559,7 @@ func commands() []*cli.Command {
 			Path: path("hub", "list"), Summary: "the Hub directories: ME_HUB, else config.toml hub_dirs, else ~/me",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items: [{path, source}], configured, config}",
-			Examples: []string{"rex-amq-adapter hub list", "rex-amq-adapter hub list --text"},
+			Examples: []string{"corex hub list", "corex hub list --text"},
 			Run:      hubList,
 		},
 		{
@@ -572,7 +572,7 @@ func commands() []*cli.Command {
 				num("limit", "100", 1, 1000, "at most this many entries")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:   "{hub, items: [{schema, seq, at, epic, hub_key, kind, msg_id, thread, subject, hand_back_seq, digest, body, in_reply_to, amend_id, amend_state, grant_revision, grant_sha256, by, dedupe_key}], next_since, truncated}; kind is handback, attention, operator, or amendment; an amendment entry's amend_state is proposed, approved, dropped, or void, and grant_revision the revision an approval made; its dedupe_key is amendment:<session>:<am-N>:<state>; a handback entry's optional grant_revision and grant_sha256 are the revision its lead declared (absent: undeclared, counted as r1)",
-			Examples: []string{"rex-amq-adapter hub inbox --since 12", "rex-amq-adapter hub inbox --hub ~/me --wait 5m --kind handback"},
+			Examples: []string{"corex hub inbox --since 12", "corex hub inbox --hub ~/me --wait 5m --kind handback"},
 			Run:      hubInbox,
 		},
 		{
@@ -583,7 +583,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{hub, seq, epic, lead, msg_id, thread, control, replayed}; control is hub:<seq>, the directive's request id, which its subject names",
 			Guardrails: []string{"only an Epic linked to the Hub, with a live lead", "the same --op-id with another message is a conflict"},
-			Examples:   []string{`rex-amq-adapter hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body "also cover the logout path"`, `rex-amq-adapter hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body @note.md --op-id me:note-3 --dry-run`},
+			Examples:   []string{`corex hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body "also cover the logout path"`, `corex hub send session:01a1eac4-f222-7d79-9291-9a8a86d39ec3 --body @note.md --op-id me:note-3 --dry-run`},
 			Run:        hubSend,
 		},
 		{
@@ -594,7 +594,7 @@ func commands() []*cli.Command {
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent, Roles: []string{"operator"}, Guard: cli.GuardOperator,
 			Result:     "{hub, seq, epic, lead, msg_id, thread, in_reply_to, control, replayed}",
 			Guardrails: []string{"only an entry of an Epic still linked to the Hub, with a live lead"},
-			Examples:   []string{`rex-amq-adapter hub reply 12 --body "yes, merge it"`, `rex-amq-adapter hub reply 12 --body @answer.md --op-id me:answer-12 --dry-run`},
+			Examples:   []string{`corex hub reply 12 --body "yes, merge it"`, `corex hub reply 12 --body @answer.md --op-id me:answer-12 --dry-run`},
 			Run:        hubReply,
 		},
 		{
@@ -602,7 +602,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("dir", cli.KindDir, true, "the Hub directory")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{path, config, changed, hub_dirs}",
-			Examples: []string{"rex-amq-adapter hub add ~/me", "rex-amq-adapter hub add ~/me --dry-run"},
+			Examples: []string{"corex hub add ~/me", "corex hub add ~/me --dry-run"},
 			Run:      hubAdd,
 		},
 		{
@@ -610,7 +610,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("dir", cli.KindPath, true, "the Hub directory, which may be deleted already")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{path, config, changed, hub_dirs}",
-			Examples: []string{"rex-amq-adapter hub remove ~/old-hub", "rex-amq-adapter hub remove ~/old-hub --dry-run"},
+			Examples: []string{"corex hub remove ~/old-hub", "corex hub remove ~/old-hub --dry-run"},
 			Run:      hubRemove,
 		},
 		{
@@ -620,7 +620,7 @@ func commands() []*cli.Command {
 				f("summary", cli.KindSingleLine, "a one-line hint, delivered quoted as untrusted data")},
 			Tier: cli.TierOutward, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceAgent,
 			Result:   "{status: notified|no_live_personal|deduped, to, session_id, message_id}; no_live_personal exits 0",
-			Examples: []string{"rex-amq-adapter hub notify --ref inbox:42 --event-id inbox-42", `rex-amq-adapter hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
+			Examples: []string{"corex hub notify --ref inbox:42 --event-id inbox-42", `corex hub notify --ref timer:7 --event-id timer-7-1 --summary "standup in 5" --dry-run`},
 			Run:      hubNotify,
 		},
 		// crew
@@ -629,7 +629,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, List: true,
 			Result:   "a list of crews {name, lead, members, roles, layer, conventions, purpose}, and roles",
-			Examples: []string{"rex-amq-adapter crew list", "rex-amq-adapter crew list --cwd ~/projects/x --fields name,lead"},
+			Examples: []string{"corex crew list", "corex crew list --cwd ~/projects/x --fields name,lead"},
 			Run:      crewList,
 		},
 		{
@@ -638,7 +638,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("role", cli.KindRole, "the role"), f("cwd", cli.KindDir, "the directory whose crews apply (default: the current one)")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Doc: true,
 			Result:   "{crew, role, lead, members, routing, markdown}; --text prints the markdown",
-			Examples: []string{"rex-amq-adapter crew show design --text", "rex-amq-adapter crew show --role reviewer"},
+			Examples: []string{"corex crew show design --text", "corex crew show --role reviewer"},
 			Run:      crewShow,
 		},
 		// trust
@@ -647,7 +647,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("dir", cli.KindDir, true, "the directory")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{dir, verdicts, settings, note}",
-			Examples: []string{"rex-amq-adapter trust check .", `agy --settings "$(rex-amq-adapter trust check . --fields settings --json | jq -r .data.settings)"`},
+			Examples: []string{"corex trust check .", `agy --settings "$(corex trust check . --fields settings --json | jq -r .data.settings)"`},
 			Fields:   true,
 			Run:      trustCheck,
 		},
@@ -656,14 +656,14 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("dir", cli.KindDir, true, "the directories")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{items: per-directory results}",
-			Examples: []string{"rex-amq-adapter trust grant ~/projects/x", "rex-amq-adapter trust grant ~/projects/x --dry-run"},
+			Examples: []string{"corex trust grant ~/projects/x", "corex trust grant ~/projects/x --dry-run"},
 			Run:      trustGrant,
 		},
 		{
 			Path: path("trust", "root", "list"), Summary: "the declared trust roots",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items: [{path, ...}]}",
-			Examples: []string{"rex-amq-adapter trust root list", "rex-amq-adapter trust root list --text"},
+			Examples: []string{"corex trust root list", "corex trust root list --text"},
 			Run:      trustRootList,
 		},
 		{
@@ -671,7 +671,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("dir", cli.KindDir, true, "the roots (never / or the home directory)")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{items: the roots afterwards}",
-			Examples: []string{"rex-amq-adapter trust root add ~/projects", "rex-amq-adapter trust root add ~/projects --dry-run"},
+			Examples: []string{"corex trust root add ~/projects", "corex trust root add ~/projects --dry-run"},
 			Run:      trustRootAdd,
 		},
 		{
@@ -679,7 +679,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("dir", cli.KindDir, true, "the roots")},
 			Tier: cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{items: the roots afterwards}",
-			Examples: []string{"rex-amq-adapter trust root remove ~/projects", "rex-amq-adapter trust root remove ~/projects --dry-run"},
+			Examples: []string{"corex trust root remove ~/projects", "corex trust root remove ~/projects --dry-run"},
 			Run:      trustRootRemove,
 		},
 		// stream
@@ -688,7 +688,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("session", cli.KindSessionID, "watch Rex session S"), b("tab", "watch your tab only"), b("all", "watch every agent of the server")},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent, Stream: true,
 			Result:   "an envelope on a failure before it connects; schema:1 frames after (snapshot, upsert, remove, event, heartbeat); 130/143 on SIGINT/SIGTERM",
-			Examples: []string{"rex-amq-adapter stream events", "rex-amq-adapter stream events --all"},
+			Examples: []string{"corex stream events", "corex stream events --all"},
 			Run:      streamEvents,
 		},
 		{
@@ -696,7 +696,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{f("session", cli.KindSessionID, "watch Rex session S")},
 			Tier:  cli.TierRead, Audience: cli.AudienceHuman, Guard: cli.GuardHuman, Stream: true,
 			Result:   "as stream events, with a panel field on the snapshot and panel upserts",
-			Examples: []string{"rex-amq-adapter stream panel", "rex-amq-adapter stream panel --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
+			Examples: []string{"corex stream panel", "corex stream panel --session session:01a1eac4-f222-7d79-9291-9a8a86d39ec3"},
 			Run:      streamPanel,
 		},
 		// install
@@ -705,7 +705,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)")), b("force", "replace what setup did not install")},
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{binary, items, notes}",
-			Examples: []string{"rex-amq-adapter install setup --dry-run", "rex-amq-adapter install setup --agent codex"},
+			Examples: []string{"corex install setup --dry-run", "corex install setup --agent codex"},
 			Run:      installSetup,
 		},
 		{
@@ -713,7 +713,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)"))},
 			Tier:  cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{binary, items, codex_hooks}",
-			Examples: []string{"rex-amq-adapter install status", "rex-amq-adapter install status --agent codex --text"},
+			Examples: []string{"corex install status", "corex install status --agent codex --text"},
 			Run:      installStatus,
 		},
 		{
@@ -721,7 +721,7 @@ func commands() []*cli.Command {
 			Flags: []cli.Flag{rep(enum("agent", harnesses, "only this harness (repeatable)")), b("force", "also remove what setup did not install")},
 			Tier:  cli.TierUser, Mutating: true, Idempotent: true, DryRun: true, Audience: cli.AudienceHuman, Guard: cli.GuardHuman,
 			Result:   "{binary, items, notes}",
-			Examples: []string{"rex-amq-adapter install remove --dry-run", "rex-amq-adapter install remove --agent pi"},
+			Examples: []string{"corex install remove --dry-run", "corex install remove --agent pi"},
 			Run:      installRemove,
 		},
 		// skill
@@ -729,7 +729,7 @@ func commands() []*cli.Command {
 			Path: path("skill", "list"), Summary: "the agent guide's topics",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{items: [{topic, summary, bytes}]}",
-			Examples: []string{"rex-amq-adapter skill list", "rex-amq-adapter skill list --text"},
+			Examples: []string{"corex skill list", "corex skill list --text"},
 			Run:      skillList,
 		},
 		{
@@ -737,7 +737,7 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{a("topic", cli.KindTopic, false, "the topic (default: the index of topics)")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent, Doc: true,
 			Result:   "{topic, markdown}; without a topic, the index; --text prints the markdown; an unknown topic exits 4 naming the topics",
-			Examples: []string{"rex-amq-adapter skill show session --text", "rex-amq-adapter skill show"},
+			Examples: []string{"corex skill show session --text", "corex skill show"},
 			Run:      skillShow,
 		},
 		// top level
@@ -746,14 +746,14 @@ func commands() []*cli.Command {
 			Args: []cli.Arg{rest("command", cli.KindCommand, false, "a command's words, or errors")},
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "the schema: envelope contract, groups, commands, errors",
-			Examples: []string{"rex-amq-adapter schema errors", "rex-amq-adapter schema agent summon"},
+			Examples: []string{"corex schema errors", "corex schema agent summon"},
 			Run:      schemaCmd,
 		},
 		{
 			Path: path("version"), Summary: "the adapter's version",
 			Tier: cli.TierRead, Audience: cli.AudienceAgent,
 			Result:   "{version}",
-			Examples: []string{"rex-amq-adapter version", "rex-amq-adapter version --text"},
+			Examples: []string{"corex version", "corex version --text"},
 			Run:      versionCmd,
 		},
 	}

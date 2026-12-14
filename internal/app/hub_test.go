@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // hubWorld is an Env whose one Hub directory (ME_HUB) is hub, and a Rex
@@ -261,7 +261,7 @@ func TestSummonRefusedInHub(t *testing.T) {
 			t.Fatalf("dry=%v: %+v", dry, res)
 		}
 		f := SummonRefusal(res.Reason)
-		if f.Code != fault.PermissionDenied || fault.ExitCode(f.Code) != 3 || f.Details["reason"] != "hub_session" || !strings.Contains(f.NextAction, "rex-amq-adapter epic open") {
+		if f.Code != fault.PermissionDenied || fault.ExitCode(f.Code) != 3 || f.Details["reason"] != "hub_session" || !strings.Contains(f.NextAction, "corex epic open") {
 			t.Errorf("dry=%v: refusal %+v", dry, f)
 		}
 	}

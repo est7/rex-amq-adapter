@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // An Epic's grant is notarized beside its other state, read-only (0444) and
@@ -123,7 +123,7 @@ func (g Grant) Markdown() string {
 	fmt.Fprintf(&b, "- relayed_at: %s\n", g.RelayedAt.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "- contract: %s\n", orNone(g.Contract))
 	fmt.Fprintf(&b, "- contract_sha256: %s\n", orNone(g.ContractSHA256))
-	b.WriteString("- recorded_by: rex-amq-adapter (read-only; written once when the Epic opened)\n\n")
+	b.WriteString("- recorded_by: corex (read-only; written once when the Epic opened)\n\n")
 	b.WriteString("## The user's words, relayed verbatim\n\n")
 	if g.Asked == "" {
 		b.WriteString("(none relayed: the contract is the whole grant)\n")

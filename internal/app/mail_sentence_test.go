@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // useRealAmq switches e.AMQ to the real amq binary on PATH (without requiring
-// REX_AMQ_REAL=1) so tests that exercise real amq behavior run under plain
+// COREX_REAL=1) so tests that exercise real amq behavior run under plain
 // `go test -race ./...`. It skips only when amq is not installed at all.
 func useRealAmq(t *testing.T, e *Env) {
 	t.Helper()
@@ -135,7 +135,7 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 			term.screens = map[string]string{block: s}
 		}
 		e := realAmqEnv(t, term)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		h := core.Handle(fmt.Sprintf("%s-01", kind))
 		peer := core.Handle("pi-09")
 		if kind == core.Pi {
@@ -195,7 +195,7 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 	}
 
 	wantFor := func(peer core.Handle) string {
-		return fmt.Sprintf("AMQ: 2 unread from operator, %s. Run /opt/test/rex-amq-adapter mail drain --include-body", peer)
+		return fmt.Sprintf("AMQ: 2 unread from operator, %s. Run /opt/test/corex mail drain --include-body", peer)
 	}
 
 	// 1. Typed doorbell for Claude, Codex, Agy.
@@ -296,7 +296,7 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantWithPassive := "AMQ: 3 unread from operator, codex-05, pi-09. Run /opt/test/rex-amq-adapter mail drain --include-body"
+		wantWithPassive := "AMQ: 3 unread from operator, codex-05, pi-09. Run /opt/test/corex mail drain --include-body"
 		if r.Notice != wantWithPassive {
 			t.Errorf("PromptSubmitted with passive:\ngot  %q\nwant %q", r.Notice, wantWithPassive)
 		}
@@ -334,7 +334,7 @@ func TestOneMailSentenceByteIdenticalAcrossAllSurfacesAndHarnesses(t *testing.T)
 }
 
 // AC 3 (S1/S4): Raw amq sends with (a) forged canonical handle, (b) prose handle,
-// (c) ESC[201~ and CR/LF in subject and labels, and (d) --labels rex-amq-adapter
+// (c) ESC[201~ and CR/LF in subject and labels, and (d) --labels corex
 // all render only unverified in printable ASCII with zero header text leaked.
 func TestRawAmqForgedHeadersRenderOnlyUnverifiedPrintableASCII(t *testing.T) {
 	ctx := context.Background()
@@ -365,7 +365,7 @@ func TestRawAmqForgedHeadersRenderOnlyUnverifiedPrintableASCII(t *testing.T) {
 			term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}}
 			e := realAmqEnv(t, term)
 			useRealAmq(t, &e)
-			e.SelfBin = "/opt/test/rex-amq-adapter"
+			e.SelfBin = "/opt/test/corex"
 			put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:a", AgentSessionID: "s1", AgentPID: os.Getpid()})
 			if err := e.AMQ.EnsureMailbox(ctx, e.Paths.Root(), "codex-01"); err != nil {
 				t.Fatal(err)
@@ -374,7 +374,7 @@ func TestRawAmqForgedHeadersRenderOnlyUnverifiedPrintableASCII(t *testing.T) {
 			if _, _, err := e.AMQ.Post(ctx, e.Paths.Root(), "send", args...); err != nil {
 				t.Fatalf("raw amq send: %v", err)
 			}
-			want := "AMQ: 1 unread from unverified. Run /opt/test/rex-amq-adapter mail drain --include-body"
+			want := "AMQ: 1 unread from unverified. Run /opt/test/corex mail drain --include-body"
 
 			// 1. Doorbell
 			o := e.Inject(ctx, InjectRequest{Handle: "codex-01", Root: e.Paths.Root()})
@@ -423,7 +423,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 	t.Run("copied committed message under new filename is unverified and quarantined for personal and consultant", func(t *testing.T) {
 		term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid()}
 		e := realAmqEnv(t, term)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		hubDir := physical(t, t.TempDir())
 		hubKey := core.NewHubKey(fakeServer, hubDir)
 		put(t, e,
@@ -473,7 +473,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantUnv := "AMQ: 1 unread from unverified. Run /opt/test/rex-amq-adapter mail drain --include-body"
+		wantUnv := "AMQ: 1 unread from unverified. Run /opt/test/corex mail drain --include-body"
 		if r.Notice != wantUnv {
 			t.Fatalf("copied committed message for worker:\ngot  %q\nwant %q", r.Notice, wantUnv)
 		}
@@ -536,7 +536,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 	t.Run("pending-only provenance and forged token copy render unverified until commit", func(t *testing.T) {
 		term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid()}
 		e := realAmqEnv(t, term)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		put(t, e,
 			seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: "block:pi", SessionID: "session:a", AgentPID: os.Getpid()},
 			seed{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", BlockID: block, SessionID: "session:a", AgentPID: os.Getpid()},
@@ -571,7 +571,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "AMQ: 1 unread from unverified. Run /opt/test/rex-amq-adapter mail drain --include-body"; r.Notice != want {
+		if want := "AMQ: 1 unread from unverified. Run /opt/test/corex mail drain --include-body"; r.Notice != want {
 			t.Fatalf("pending genuine message:\ngot  %q\nwant %q", r.Notice, want)
 		}
 		// Forged copy with copied pending token and matching embedded id -> also renders unverified.
@@ -583,7 +583,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "AMQ: 2 unread from unverified. Run /opt/test/rex-amq-adapter mail drain --include-body"; r.Notice != want {
+		if want := "AMQ: 2 unread from unverified. Run /opt/test/corex mail drain --include-body"; r.Notice != want {
 			t.Fatalf("forged pending-token copy:\ngot  %q\nwant %q", r.Notice, want)
 		}
 		// Commit provenance for real-1 only -> real-1 now names pi-01, forged-copy-2 stays unverified!
@@ -598,7 +598,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "AMQ: 2 unread from pi-01, unverified. Run /opt/test/rex-amq-adapter mail drain --include-body"; r.Notice != want {
+		if want := "AMQ: 2 unread from pi-01, unverified. Run /opt/test/corex mail drain --include-body"; r.Notice != want {
 			t.Fatalf("after commit:\ngot  %q\nwant %q", r.Notice, want)
 		}
 	})
@@ -606,7 +606,7 @@ func TestS3FilenameIDBindingAndPendingProvenance(t *testing.T) {
 	t.Run("quarantineFenced re-judge keeps the second verdict", func(t *testing.T) {
 		term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid()}
 		e := realAmqEnv(t, term)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		hubKey := core.NewHubKey(fakeServer, t.TempDir())
 		put(t, e, seed{Handle: "agy-05", Kind: core.Agy, Role: implementerRole, BlockID: block, SessionID: "session:e", AgentPID: os.Getpid()})
 		if err := e.Store.PutSessionPolicy(store.SessionPolicy{
@@ -676,7 +676,7 @@ func TestNonCanonicalCommittedHandleRendersPeer(t *testing.T) {
 		t.Run(string(h), func(t *testing.T) {
 			term := &fakeTerm{state: "idle", submit: true, fgPID: os.Getpid()}
 			e := realAmqEnv(t, term)
-			e.SelfBin = "/opt/test/rex-amq-adapter"
+			e.SelfBin = "/opt/test/corex"
 			put(t, e,
 				seed{Handle: h, Kind: core.Codex, Role: "implementer", BlockID: "block:from", SessionID: "session:a", AgentPID: os.Getpid()},
 				seed{Handle: "codex-01", Kind: core.Codex, Role: "reviewer", BlockID: block, SessionID: "session:a", AgentPID: os.Getpid()},
@@ -692,7 +692,7 @@ func TestNonCanonicalCommittedHandleRendersPeer(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			want := "AMQ: 1 unread from peer. Run /opt/test/rex-amq-adapter mail drain --include-body"
+			want := "AMQ: 1 unread from peer. Run /opt/test/corex mail drain --include-body"
 			o := e.Inject(ctx, InjectRequest{Handle: "codex-01", Root: e.Paths.Root()})
 			if o.Progress != core.Accepted || len(term.writes) != 1 {
 				t.Fatalf("inject: %+v %q", o, term.writes)
@@ -712,11 +712,11 @@ func TestControlByteInInstallPathFailsInjectWithNothingWritten(t *testing.T) {
 		name string
 		bin  string
 	}{
-		{"ESC", "/tmp/evil\x1b[201~/rex-amq-adapter"},
-		{"LF", "/tmp/evil\npath/rex-amq-adapter"},
-		{"CR", "/tmp/evil\rpath/rex-amq-adapter"},
-		{"BEL", "/tmp/evil\x07path/rex-amq-adapter"},
-		{"DEL", "/tmp/evil\x7fpath/rex-amq-adapter"},
+		{"ESC", "/tmp/evil\x1b[201~/corex"},
+		{"LF", "/tmp/evil\npath/corex"},
+		{"CR", "/tmp/evil\rpath/corex"},
+		{"BEL", "/tmp/evil\x07path/corex"},
+		{"DEL", "/tmp/evil\x7fpath/corex"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeTerm{state: "idle", submit: true}
@@ -746,20 +746,20 @@ func TestControlByteInInstallPathFailsInjectWithNothingWritten(t *testing.T) {
 func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 	ctx := context.Background()
 	binDir := t.TempDir()
-	selfBin := filepath.Join(binDir, "rex-amq-adapter")
+	selfBin := filepath.Join(binDir, "corex")
 	if err := os.WriteFile(selfBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	symDir := t.TempDir()
-	if err := os.Symlink(selfBin, filepath.Join(symDir, "rex-amq-adapter")); err != nil {
+	if err := os.Symlink(selfBin, filepath.Join(symDir, "corex")); err != nil {
 		t.Fatal(err)
 	}
 	copyDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(copyDir, "rex-amq-adapter"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(copyDir, "corex"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	oldDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(oldDir, "rex-amq-adapter"), []byte("#!/bin/sh\n# older build\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, "corex"), []byte("#!/bin/sh\n# older build\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	emptyDir := t.TempDir()
@@ -773,7 +773,7 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 		{"PATH holds symlink to this binary", symDir, true},
 		{"PATH holds stale copy earlier than this binary", copyDir + string(os.PathListSeparator) + binDir, false},
 		{"PATH holds older build earlier than this binary", oldDir + string(os.PathListSeparator) + binDir, false},
-		{"PATH holds no rex-amq-adapter", emptyDir, false},
+		{"PATH holds no corex", emptyDir, false},
 		{"PATH is empty", "", false},
 	}
 
@@ -782,7 +782,7 @@ func TestS7PathCommandResolutionInHookAndInject(t *testing.T) {
 			t.Setenv("PATH", tc.pathEnv)
 			wantCmd := selfBin
 			if tc.wantBare {
-				wantCmd = "rex-amq-adapter"
+				wantCmd = "corex"
 			}
 			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
 
@@ -1032,7 +1032,7 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "AMQ: 1 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"
+		want := "AMQ: 1 unread from unverified. Run /x/corex mail drain --include-body"
 		if r.Notice != want {
 			t.Fatalf("next hook after window-note recovery:\ngot  %q\nwant %q", r.Notice, want)
 		}
@@ -1063,7 +1063,7 @@ func TestLedgerInvariantsG8G9AndInjectorCrash(t *testing.T) {
 		e = realAmqEnv(t, base)
 		e.Rex = term
 		e.RexOn = func(string) Terminal { return term }
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		put(t, e, seed{Handle: "codex-01", Kind: core.Codex, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", Adopting: true, AgentPID: os.Getpid()})
 		headed(t, e, "codex-01", "m1", "outside-sender")
 
@@ -1272,7 +1272,7 @@ func TestOld206BytePendingDoorbellErasedAndEditedCopyKept(t *testing.T) {
 				t.Fatalf("old 206B leftover at %d cols: outcome=%+v keys=%v writes=%q", cols, o, term.keys, term.writes)
 			}
 			got := stripBracketedPaste(t, term.writes[0])
-			if want := "AMQ: 1 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"; got != want {
+			if want := "AMQ: 1 unread from unverified. Run /x/corex mail drain --include-body"; got != want {
 				t.Errorf("new doorbell after clearing old 206B:\ngot  %q\nwant %q", got, want)
 			}
 		})
@@ -1444,7 +1444,7 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 			fgs:     map[string]rex.Process{block: {PID: os.Getpid(), Name: "codex", Cwd: hubDir}},
 		}
 		e := realAmqEnv(t, f)
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		e.Getenv = func(k string) string {
 			if k == "ME_HUB" {
 				return hubDir
@@ -1522,7 +1522,7 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 
 	t.Run("idle Pi EventMail drops mail drained at hold clock seam", func(t *testing.T) {
 		e := realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}})
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
 		headed(t, e, "pi-01", "m1", "outside-sender")
 		settingsPath := filepath.Join(e.Paths.Root(), "agents", "pi-01", ".wake.settings")
@@ -1552,7 +1552,7 @@ func TestVanishedMailDroppedAfterAdmissionInHookAndInject(t *testing.T) {
 
 	t.Run("vanished urgent mail does not release still-held normal mail", func(t *testing.T) {
 		e := realAmqEnv(t, &fakeTerm{state: "idle", fgPID: os.Getpid(), windows: map[string]string{block: "window:1"}})
-		e.SelfBin = "/opt/test/rex-amq-adapter"
+		e.SelfBin = "/opt/test/corex"
 		put(t, e, seed{Handle: "pi-01", Kind: core.Pi, Role: "implementer", BlockID: block, SessionID: "session:s", AgentSessionID: "s1", AgentPID: os.Getpid()})
 		t0 := time.Now()
 		// One fresh normal message inside a 1-minute hold, plus one urgent message.
@@ -1723,7 +1723,7 @@ func TestS7FallbackCommandRunsWithSpaceInInstallPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	argLog := filepath.Join(t.TempDir(), "argv.txt")
-	fakeBin := filepath.Join(spaceDir, "rex-amq-adapter")
+	fakeBin := filepath.Join(spaceDir, "corex")
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$0\" \"$@\" > %s\n", shellQuote(argLog))
 	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -1764,7 +1764,7 @@ func TestS7FallbackCommandRunsWithSpaceInInstallPath(t *testing.T) {
 // identity notice without the invalid mail sentence and leaves mail unannounced.
 func TestS5NonPrintablePathRejectedOnHooksAndSessionStart(t *testing.T) {
 	ctx := context.Background()
-	badBin := filepath.Join(t.TempDir(), "bad\x07dir", "rex-amq-adapter")
+	badBin := filepath.Join(t.TempDir(), "bad\x07dir", "corex")
 
 	t.Run("hook fails before consuming window notes or marking ledger", func(t *testing.T) {
 		e := fixture(t, &fakeTerm{state: "idle"}, "m1")

@@ -1,7 +1,7 @@
 package core
 
 import (
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // AgentState is the root record of the agent's OSC 7501 program status.

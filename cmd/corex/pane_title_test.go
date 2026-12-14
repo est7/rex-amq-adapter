@@ -22,13 +22,13 @@ func TestPaneTitleAlwaysAnswers(t *testing.T) {
 }
 
 // `eval ""` succeeds, so a failing `agent env --sh` must print a failing
-// command: agents run `eval "$(rex-amq-adapter agent env --sh)" && …` and
+// command: agents run `eval "$(corex agent env --sh)" && …` and
 // must not carry on without an identity. It answers on the shell protocol
 // only: no envelope follows the `false`.
 func TestAFailingEnvStopsTheEvalChain(t *testing.T) {
 	isolate(t)
 	r := invoke(t, "", "agent", "env", "--sh")
-	if r.code == 0 || r.stdout != "false\n" || !strings.HasPrefix(r.stderr, "rex-amq-adapter: ") {
+	if r.code == 0 || r.stdout != "false\n" || !strings.HasPrefix(r.stderr, "corex: ") {
 		t.Errorf("agent env --sh outside Rex: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 	}
 }

@@ -14,7 +14,7 @@
 // in any session. Every crew and prompt is built in: the binary is their one
 // source, so upgrading it updates what agents read. The project's
 // .agents/crews (from the agent's directory upwards) and the user's
-// ~/.config/rex-amq-adapter/crews set only routing.toml (routing.go); a
+// ~/.config/corex/crews set only routing.toml (routing.go); a
 // prompt file in either is not read.
 package crew
 
@@ -283,7 +283,7 @@ func userDir() string {
 		}
 		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(base, "rex-amq-adapter", "crews")
+	return filepath.Join(base, "corex", "crews")
 }
 
 func isDir(p string) bool {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // Entries are numbered from 1 in the order they are appended; one whose

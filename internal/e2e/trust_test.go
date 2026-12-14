@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/install"
 )
 
 // project makes a directory under the world's home that the user trusts in

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
 )
 
 // startAs starts a Pi agent in b with pane label label.

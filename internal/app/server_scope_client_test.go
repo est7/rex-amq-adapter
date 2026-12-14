@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Hub ring: an entry of a Hub rings the personal agents on that Hub's server.
@@ -185,7 +185,7 @@ func TestAJobsCallerIsCheckedOnItsRecordsServer(t *testing.T) {
 	w.jobHook(t, EventSessionStart)
 	shell := w.e
 	shell.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "rex-amq-adapter"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
 	}
 	shell.Rex = &fakeTerm{gone: true} // the caller's client reaches another server
 	shell.RexOn = func(string) Terminal { return w.term }

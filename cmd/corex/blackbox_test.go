@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/cli"
+	"github.com/loaful/corex/internal/cli"
 )
 
 // The black-box contract, run against the built binary as a separate
@@ -22,7 +22,7 @@ import (
 // It needs no Rex or amq and runs in CI (go test -short).
 func TestBlackBoxContract(t *testing.T) {
 	work := t.TempDir()
-	bin := filepath.Join(work, "rex-amq-adapter")
+	bin := filepath.Join(work, "corex")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -31,9 +31,9 @@ func TestBlackBoxContract(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	base := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "REX_AMQ_ADAPTER_HOME=" + state, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
-		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"), "REX_SERVER=unix:///nonexistent/rex.sock", "REX_AMQ_REX=" + filepath.Join(work, "no-rex"),
-		"REX_AMQ_AMQ=" + filepath.Join(work, "no-amq")}
+	base := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "COREX_HOME=" + state, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"), "REX_SERVER=unix:///nonexistent/rex.sock", "COREX_REX=" + filepath.Join(work, "no-rex"),
+		"COREX_AMQ=" + filepath.Join(work, "no-amq")}
 	type proc struct {
 		code           int
 		stdout, stderr string
@@ -120,7 +120,7 @@ func TestBlackBoxContract(t *testing.T) {
 		}
 		args := invocation(t, cmd, "", "", "")
 		c := exec.Command(bin, args...)
-		c.Env, c.Dir = []string{"PATH=/usr/bin:/bin", "REX_AMQ_REX=" + filepath.Join(work, "no-rex"), "REX_AMQ_AMQ=" + filepath.Join(work, "no-amq")}, work
+		c.Env, c.Dir = []string{"PATH=/usr/bin:/bin", "COREX_REX=" + filepath.Join(work, "no-rex"), "COREX_AMQ=" + filepath.Join(work, "no-amq")}, work
 		var o, e bytes.Buffer
 		c.Stdout, c.Stderr = &o, &e
 		_ = c.Run()
@@ -131,7 +131,7 @@ func TestBlackBoxContract(t *testing.T) {
 	// --text failures: nothing on stdout, a diagnostic on stderr, no ANSI.
 	for _, args := range [][]string{{"nonesuch", "--text"}, {"skill", "show", "nope", "--text"}, {"agent", "retire", "../x", "--text"}} {
 		p := runBin(nil, args...)
-		if p.code == 0 || p.stdout != "" || !strings.HasPrefix(p.stderr, "rex-amq-adapter: ") || strings.ContainsRune(p.stderr, 0x1b) {
+		if p.code == 0 || p.stdout != "" || !strings.HasPrefix(p.stderr, "corex: ") || strings.ContainsRune(p.stderr, 0x1b) {
 			t.Errorf("%q: exit %d stdout %q stderr %q", args, p.code, p.stdout, p.stderr)
 		}
 	}
@@ -162,7 +162,7 @@ func TestBlackBoxContract(t *testing.T) {
 // (130) for SIGINT, never the failure its cleanup produced.
 func TestSignalEndsAFiniteCommandWithItsCode(t *testing.T) {
 	work := t.TempDir()
-	bin := filepath.Join(work, "rex-amq-adapter")
+	bin := filepath.Join(work, "corex")
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
@@ -178,7 +178,7 @@ func TestSignalEndsAFiniteCommandWithItsCode(t *testing.T) {
 		exit int
 	}{{syscall.SIGTERM, "terminated", 143}, {syscall.SIGINT, "interrupted", 130}} {
 		cmd := exec.Command(bin, "agent", "await", "block:01a1eac4-f234-7985-8bef-2ea92c753265", "--timeout", "60s")
-		cmd.Env = []string{"HOME=" + work, "PATH=/usr/bin:/bin", "REX_AMQ_ADAPTER_HOME=" + filepath.Join(work, "state"), "REX_AMQ_REX=" + slow, "REX_AMQ_AMQ=" + slow, "REX_SERVER=unix:///nonexistent/rex.sock"}
+		cmd.Env = []string{"HOME=" + work, "PATH=/usr/bin:/bin", "COREX_HOME=" + filepath.Join(work, "state"), "COREX_REX=" + slow, "COREX_AMQ=" + slow, "REX_SERVER=unix:///nonexistent/rex.sock"}
 		var o, e bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &o, &e
 		_ = os.Remove(marker)

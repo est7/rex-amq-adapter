@@ -24,9 +24,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 )
 
 const (
@@ -162,12 +162,12 @@ func sbHandles(agents []core.Agent) []string {
 // and the pane it was started in.
 func sbShellOf(e Env, agent *exec.Cmd, blk string) (Env, func(string) string) {
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: os.Getpid(), Name: "rex-amq-adapter"}, {PID: 999990, Name: "zsh"}, {PID: agent.Process.Pid, Name: "claude"}, {PID: 1, Name: "launchd"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: 999990, Name: "zsh"}, {PID: agent.Process.Pid, Name: "claude"}, {PID: 1, Name: "launchd"}}, nil
 	}
 	return e, envOf("REX_BLOCK", blk, "CLAUDE_CODE_SESSION_ID", sbSession)
 }
 
-// sbEnv runs `rex-amq-adapter env` as main.go does: the caller's location,
+// sbEnv runs `corex env` as main.go does: the caller's location,
 // then its exports.
 func sbEnv(e Env, getenv func(string) string) (string, error) {
 	loc, err := e.Caller(context.Background(), getenv)
@@ -177,7 +177,7 @@ func sbEnv(e Env, getenv func(string) string) (string, error) {
 	return e.Exports(loc)
 }
 
-// sbDrain runs `rex-amq-adapter drain --json` as main.go does and returns its
+// sbDrain runs `corex drain --json` as main.go does and returns its
 // exit code and output.
 func sbDrain(e Env, getenv func(string) string) (int, string) {
 	loc, err := e.Caller(context.Background(), getenv)

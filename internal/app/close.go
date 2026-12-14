@@ -7,13 +7,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/fault"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Closing an Epic is the second half of a two-phase end: the lead hands
@@ -274,7 +274,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 	res := CloseResult{SessionID: r.Session, OpID: r.OpID}
 	if strings.TrimSpace(r.Asked) == "" {
 		return res, fault.New(fault.ConfirmationRequired, "%s: closing an Epic kills its Rex session and what its panes show; it needs the user's own words asking for it (--asked \"<their words>\")", ErrRefused).
-			WithCause(ErrRefused).WithNext("rex-amq-adapter epic close " + r.Session + " --asked \"<the user's words>\"")
+			WithCause(ErrRefused).WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\"")
 	}
 	if err := ValidOpID(r.OpID); err != nil {
 		return res, err
@@ -337,7 +337,7 @@ func (e Env) closeEpic(ctx context.Context, op Operator, r CloseRequest, settle 
 			return res, fault.New(fault.Busy, "%s: not every agent of the Epic is at rest (%s); ask the user again", ErrRefused, strings.Join(busy, "; ")).
 				WithCause(ErrRefused).With("reason", "not_at_rest").With("busy", busy).
 				WithHint("--force closes it anyway; use it only when the user says to close it while its agents work").
-				WithNext("rex-amq-adapter epic close " + r.Session + " --asked \"<the user's words>\" --force")
+				WithNext("corex epic close " + r.Session + " --asked \"<the user's words>\" --force")
 		}
 	}
 	matchOp, err := e.creatingOpenForClose(ctx, on, epic)
@@ -521,7 +521,7 @@ func (e Env) epicHubDirs(session string) ([]string, error) {
 }
 
 func notOfHub(session, dir string) error {
-	return fmt.Errorf("%w: %s is not an Epic of the Hub %s (`rex-amq-adapter epic list --hub %s` lists them)", ErrRefused, session, dir, dir)
+	return fmt.Errorf("%w: %s is not an Epic of the Hub %s (`corex epic list --hub %s` lists them)", ErrRefused, session, dir, dir)
 }
 
 // linksToEpic is every recorded link to the Epic session.
@@ -692,7 +692,7 @@ func (e Env) linkTo(caller agent, me core.Endpoint, session string) (core.Link, 
 			return l, nil
 		}
 	}
-	return core.Link{}, fmt.Errorf("%w: %s is not an Epic linked to %s or its Hub (`rex-amq-adapter epic list` lists them); a session you did not open is the user's to close", ErrRefused, session, caller.Handle)
+	return core.Link{}, fmt.Errorf("%w: %s is not an Epic linked to %s or its Hub (`corex epic list` lists them); a session you did not open is the user's to close", ErrRefused, session, caller.Handle)
 }
 
 // unsettled names each live agent of epic whose role a close waits for

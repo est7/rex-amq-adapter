@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/blob"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/blob"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // epicOpen opens an Epic for the Operator running it (app.OpenEpicFor).
@@ -93,7 +93,7 @@ func epicClose(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if strings.TrimSpace(asked) == "" {
 		return cli.Result{}, fault.New(fault.ConfirmationRequired, "closing an Epic kills its Rex session and what its panes show: it needs the user's own words asking for it (--asked)").
 			WithHint("relay the user's words verbatim; never write them yourself").
-			WithNext("rex-amq-adapter epic close " + session + " --asked \"<the user's words>\"")
+			WithNext("corex epic close " + session + " --asked \"<the user's words>\"")
 	}
 	env, op, err := operator(c)
 	if err != nil {
@@ -261,7 +261,7 @@ func epicRefresh(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 		}
 		parsed, err := store.ParseProgressInput(raw)
 		if err != nil {
-			help := "rex-amq-adapter " + c.Cmd.Name() + " --help"
+			help := "corex " + c.Cmd.Name() + " --help"
 			return cli.Result{}, fault.New(fault.InvalidInput, "--progress: %v", err).
 				With("field", "--progress").With("kind", string(cli.KindJSON)).
 				WithHint("run `" + help + "`").WithNext(help)

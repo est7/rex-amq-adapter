@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/install"
 )
 
 // The same cases against the real git-slot of goal 07 (642fa86 or later),

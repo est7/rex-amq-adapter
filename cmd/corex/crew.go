@@ -7,9 +7,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // crewDir is the directory whose crews apply: --cwd, else the working one.
@@ -142,7 +142,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			return cli.Result{}, err
 		}
 		if !ok {
-			return cli.Result{}, fault.New(fault.NotFound, "no crew %s in %s", name, dir).With("kind", "crew").WithNext("rex-amq-adapter crew list")
+			return cli.Result{}, fault.New(fault.NotFound, "no crew %s in %s", name, dir).With("kind", "crew").WithNext("corex crew list")
 		}
 		if role == "" {
 			if role = cr.Lead; role == "" {
@@ -159,7 +159,7 @@ func crewShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	}
 	switch {
 	case !ok && name == "":
-		return cli.Result{}, fault.New(fault.NotFound, "no prompt for role %s", role).With("kind", "role").WithNext("rex-amq-adapter crew list")
+		return cli.Result{}, fault.New(fault.NotFound, "no prompt for role %s", role).With("kind", "role").WithNext("corex crew list")
 	case !ok:
 		fmt.Fprintf(&md, "\n## Role %s\n\nno prompt: an agent in this role works from the conventions and its brief\n", role)
 	default:

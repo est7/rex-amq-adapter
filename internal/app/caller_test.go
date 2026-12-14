@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // envOf is a command environment holding the given name, value pairs.
@@ -32,9 +32,9 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 	}
 	// The command runs in a shell of the Claude session that the Codex agent
 	// started (claude-01's process is the nearer ancestor), unless noted.
-	nested := []proc{{1, "rex-amq-adapter"}, {2, "zsh"}, {101, "claude"}, {3, "zsh"}, {102, "codex"}}
+	nested := []proc{{1, "corex"}, {2, "zsh"}, {101, "claude"}, {3, "zsh"}, {102, "codex"}}
 	// A command in a harness's tool shell runs under the harness's process.
-	under := func(pid int, name string) []proc { return []proc{{1, "rex-amq-adapter"}, {2, "zsh"}, {pid, name}} }
+	under := func(pid int, name string) []proc { return []proc{{1, "corex"}, {2, "zsh"}, {pid, name}} }
 	for _, c := range []struct {
 		name      string
 		env       func(string) string
@@ -54,7 +54,7 @@ func TestCallerIsTheSessionsRecord(t *testing.T) {
 		{"a departed session", envOf("CODEX_THREAD_ID", "cx-gone", "REX_BLOCK", "block:gone"), nil, "", "has no AMQ identity"},
 		{"an adopted agent another adopted agent started", envOf("CODEX_THREAD_ID", "cx", "CLAUDE_CODE_SESSION_ID", "cl"), nested, "block:claude", ""},
 		{"the nearer agent is the outer harness's kind", envOf("CODEX_THREAD_ID", "cx", "CLAUDE_CODE_SESSION_ID", "cl"),
-			[]proc{{1, "rex-amq-adapter"}, {2, "zsh"}, {102, "codex"}, {101, "claude"}}, "block:codex", ""},
+			[]proc{{1, "corex"}, {2, "zsh"}, {102, "codex"}, {101, "claude"}}, "block:codex", ""},
 		{"several sessions, none an ancestor", envOf("CODEX_THREAD_ID", "cx", "PI_SESSION_ID", "pi"), nested[:2], "", "descends from none"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

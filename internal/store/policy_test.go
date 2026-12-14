@@ -25,7 +25,7 @@ func TestEpicPolicyStore(t *testing.T) {
 	if got, ok, err := s.SessionPolicy("session:e"); err != nil || !ok || got != want {
 		t.Fatalf("got %+v ok=%v err=%v, want %+v", got, ok, err, want)
 	}
-	path := filepath.Join(s.P.Root(), "extensions", "rex-amq-adapter", "sessions", "session_e", "policy.json")
+	path := filepath.Join(s.P.Root(), "extensions", "corex", "sessions", "session_e", "policy.json")
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("policy file %s: %v %v, want mode 0600", path, info, err)

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Once an amendment is approved, every reader of the Epic's grant names
@@ -50,7 +50,7 @@ func TestGrantReadersNameTheHead(t *testing.T) {
 	}
 	// Withheld (no room in the start notice), it carries neither the words
 	// nor the releases, and sends the lead to epic grant.
-	if w := r.Withheld(); w.Complete() || strings.Contains(w.Render(), "abc123") || !strings.Contains(w.Render(), "next_action: rex-amq-adapter epic grant") {
+	if w := r.Withheld(); w.Complete() || strings.Contains(w.Render(), "abc123") || !strings.Contains(w.Render(), "next_action: corex epic grant") {
 		t.Errorf("the withheld receipt:\n%s", w.Render())
 	}
 

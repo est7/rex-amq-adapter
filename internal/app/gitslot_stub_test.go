@@ -22,7 +22,7 @@ import (
 // state (stubState) is a JSON file there, and every call is appended to
 // calls.log, so a test sees exactly what the adapter asked.
 
-const gitSlotStubEnv = "REX_AMQ_TEST_GIT_SLOT_STUB"
+const gitSlotStubEnv = "COREX_TEST_GIT_SLOT_STUB"
 
 // slotOpenBudget bounds an open over a git-slot (the stub, a race-built
 // re-exec of this binary, or the real one) and Git: a loaded machine runs

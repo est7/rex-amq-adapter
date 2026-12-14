@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
-	"github.com/est7/rex-amq-adapter/internal/guide"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/guide"
 )
 
 // Agent is one harness and where its skill and hooks live.

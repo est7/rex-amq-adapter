@@ -3,9 +3,9 @@ package main
 import (
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // consultOpen opens a consultant in a tab of the live Hub session and waits

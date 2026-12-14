@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A live Epic lead (sessionLead: a delivery Epic's implementer, a design
@@ -76,7 +76,7 @@ func (e Env) wakeForDeparture(ctx context.Context, rec agent) (*store.HubInboxEn
 		if t := rec.departedAt(); t != nil {
 			at = t.UTC()
 		}
-		body := fmt.Sprintf("%s (%s), the lead of Epic %s, left its Rex session: it quit, crashed, or its pane closed. `rex-amq-adapter epic show %s --fields lifecycle,hand_back` says what it handed back; `rex-amq-adapter epic revive %s` brings it back.", rec.Handle, rec.Role, rec.SessionID, rec.SessionID, rec.SessionID)
+		body := fmt.Sprintf("%s (%s), the lead of Epic %s, left its Rex session: it quit, crashed, or its pane closed. `corex epic show %s --fields lifecycle,hand_back` says what it handed back; `corex epic revive %s` brings it back.", rec.Handle, rec.Role, rec.SessionID, rec.SessionID, rec.SessionID)
 		x, err := e.keepLeadDeparted(ctx, rec, at.Format(time.RFC3339Nano), body)
 		if err != nil {
 			errs = append(errs, err)
@@ -313,7 +313,7 @@ func (e Env) watchAttention(ctx context.Context, key core.SessionKey) error {
 			if !ok {
 				continue
 			}
-			body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `rex-amq-adapter epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
+			body := fmt.Sprintf("%s (%s) in Epic %s has waited on the user since %s: a prompt or dialog in its pane needs an answer only the user gives. `corex epic show %s --fields members` shows it.", r.Handle, r.Role, r.SessionID, since, r.SessionID)
 			errs = append(errs, e.noteAttentionInHub(ctx, r, attentionWaiting, since, body))
 		}
 	}

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func TestLinkAndUnlink(t *testing.T) {
@@ -36,7 +36,7 @@ func TestLinkAndUnlink(t *testing.T) {
 		t.Fatalf("after unlink %v", links)
 	}
 	// Under the AMQ root's extension area, where amq cleanup leaves it.
-	if _, err := os.Stat(filepath.Join(s.P.Root(), "extensions", "rex-amq-adapter", "links")); err != nil {
+	if _, err := os.Stat(filepath.Join(s.P.Root(), "extensions", "corex", "links")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutLink(core.Link{Personal: p}); err == nil {

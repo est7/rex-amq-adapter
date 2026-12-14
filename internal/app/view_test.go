@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // viewWorld is Epic session:a (its lead claude-01, an implementer, and a
@@ -123,7 +123,7 @@ func TestSessionViewTwoTierRefresh(t *testing.T) {
 		noReceipts(t, e, h)
 	}
 	path := e.Paths.ViewPath("session:a")
-	if !strings.HasPrefix(path, filepath.Join(e.Paths.Root(), "extensions", "rex-amq-adapter", "sessions")+string(filepath.Separator)) || filepath.Base(path) != "view.json" {
+	if !strings.HasPrefix(path, filepath.Join(e.Paths.Root(), "extensions", "corex", "sessions")+string(filepath.Separator)) || filepath.Base(path) != "view.json" {
 		t.Fatalf("view path %s", path)
 	}
 	b, err := os.ReadFile(path)
@@ -259,7 +259,7 @@ func TestHandBackInTheViewWhole(t *testing.T) {
 	e := viewWorld(t)
 	noOpenObligations(e)
 	ctx := context.Background()
-	body := "## Review queue\n- https://github.com/est7/rex-amq-adapter/pull/18\n## Blocked on me\n- merge #18\n" + strings.Repeat("Found: 一行说明。", viewExcerpt)
+	body := "## Review queue\n- https://github.com/loaful/corex/pull/18\n## Blocked on me\n- merge #18\n" + strings.Repeat("Found: 一行说明。", viewExcerpt)
 	if _, err := e.RefreshSessionView(ctx, Location{Block: "block:claude-01"}, "before"); err != nil {
 		t.Fatal(err)
 	}

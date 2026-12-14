@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
 )
 
 // A routing table routes to every kind of the inventory (core.Kinds) and

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A Rex tab (window) is named by whoever the tab ledger (store.Tab) says owns

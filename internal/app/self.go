@@ -41,10 +41,10 @@ func stablePath(real string) string {
 	return real
 }
 
-const bareAdapterCmd = "rex-amq-adapter"
+const bareAdapterCmd = "corex"
 
 // noticeCmd is the command name a mail sentence tells an agent to run (S7):
-// the bare "rex-amq-adapter" only when LookPath in this process's PATH resolves
+// the bare "corex" only when LookPath in this process's PATH resolves
 // that name to the same file as e.SelfBin (including symlinks to the same file,
 // such as Homebrew's opt/bin and bin links); otherwise the absolute e.SelfBin.
 func (e Env) noticeCmd() string {

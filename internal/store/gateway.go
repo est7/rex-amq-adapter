@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // The gateway's state lives in the AMQ root's extension area, which amq
@@ -34,7 +34,7 @@ import (
 
 // Extensions is the adapter's directory in the AMQ root's extension area.
 func (p Paths) Extensions() string {
-	return filepath.Join(p.Root(), "extensions", "rex-amq-adapter")
+	return filepath.Join(p.Root(), "extensions", "corex")
 }
 
 func (p Paths) links() string      { return filepath.Join(p.Extensions(), "links") }
@@ -148,7 +148,7 @@ func (p Provenance) Operation(h core.Handle) core.Operation {
 
 // ProvenanceContextKey is the key of the adapter's object in a message's
 // context (the header's "context"), which carries the pending token.
-const ProvenanceContextKey = "rex_amq_adapter"
+const ProvenanceContextKey = "corex"
 
 func (s Store) provenancePath(id string) string {
 	return filepath.Join(s.P.provenance(), fileKey(id)+".json")

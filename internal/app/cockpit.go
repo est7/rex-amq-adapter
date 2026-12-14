@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The cockpit is the Operator's read of a Hub's Epics (`epic list`, `epic
@@ -311,11 +311,11 @@ func slotNext(a store.SlotAcquisition, record string) string {
 	park := "git-slot -C " + repo + " park " + shellQuote(a.Slot) + " --lease " + shellQuote(a.Lease)
 	switch {
 	case a.State == store.AcqHeld && a.SessionID != "":
-		return "`rex-amq-adapter epic close " + a.SessionID + " --asked \"<the user's words>\"` releases it with the Epic (again, if the Epic is closed already)"
+		return "`corex epic close " + a.SessionID + " --asked \"<the user's words>\"` releases it with the Epic (again, if the Epic is closed already)"
 	case a.State == store.AcqHeld:
 		return "its open ended before recording a session: once no Epic works in " + shellQuote(a.Path) + ", `" + park + "` releases it"
 	case a.State == store.AcqKept && a.SessionID != "":
-		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `rex-amq-adapter epic close " + a.SessionID + " --asked \"<the user's words>\"` or run `" + park + "`"
+		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then retry `corex epic close " + a.SessionID + " --asked \"<the user's words>\"` or run `" + park + "`"
 	case a.State == store.AcqKept:
 		return "git-slot kept it (" + a.Reason + "): settle " + shellQuote(a.Path) + " (commit and push, or approve the hook), then `" + park + "`"
 	case a.Lease != "":

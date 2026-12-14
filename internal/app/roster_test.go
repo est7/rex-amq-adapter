@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // inRoster reports whether h still has its mailbox directory in the amq
@@ -313,7 +313,7 @@ func TestCleanupHistoryCallsNoAmqUnderTheLifecycleLock(t *testing.T) {
 }
 
 // CleanupHistory removes old read history while leaving unread mail untouched,
-// under both amq.Fake and REX_AMQ_REAL=1.
+// under both amq.Fake and COREX_REAL=1.
 func TestCleanupHistoryPreservesUnreadAndRemovesOldHistory(t *testing.T) {
 	e := realAmqEnv(t, &fakeTerm{state: "idle", windows: map[string]string{}})
 	ctx := context.Background()

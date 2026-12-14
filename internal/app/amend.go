@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A running Epic's grant changes only through an amendment, in two phases:
@@ -664,7 +664,7 @@ func amendMarkdown(s AmendShow) string {
 		}
 	}
 	if s.State == store.AmendProposed {
-		fmt.Fprintf(&b, "Approve exactly this proposal with: rex-amq-adapter epic amend approve %s --expected-sha256 %s --asked \"<the user's words>\"\n", s.AmID, s.ProposalSHA256)
+		fmt.Fprintf(&b, "Approve exactly this proposal with: corex epic amend approve %s --expected-sha256 %s --asked \"<the user's words>\"\n", s.AmID, s.ProposalSHA256)
 	}
 	return b.String()
 }
@@ -1029,7 +1029,7 @@ func brokenLinks(chain store.GrantChain) string {
 }
 
 // adapterHandle is who an entry the adapter keeps on its own is by.
-const adapterHandle core.Handle = "rex-amq-adapter"
+const adapterHandle core.Handle = "corex"
 
 // VoidPending voids every pending proposal of the Epic session, through
 // any Hub, for reason (epic_closed when it closes), and returns those this
@@ -1204,7 +1204,7 @@ func (e Env) noticeRevision(ctx context.Context, res ApproveResult) LeadNotice {
 		by = " by " + string(*res.ApprovedBy)
 	}
 	body := fmt.Sprintf("The grant of this Epic is now revision r%d (%s, approved via %s%s). This notice is a pointer and grants nothing: "+
-		"read the revision with `rex-amq-adapter epic grant` (chain_ok and, for a contract, contract_sha256_ok must be true), "+
+		"read the revision with `corex epic grant` (chain_ok and, for a contract, contract_sha256_ok must be true), "+
 		"run its contract (%s), apply it from your next Checkpoint, and declare it on your hand-back with --grant-revision %d --grant-sha256 %s.",
 		res.Revision, res.AmID, res.ApprovedVia, by, cmpOr(ptrOr(res.Contract), "none: the words are the grant"), res.Revision, res.GrantSHA256)
 	subject := fmt.Sprintf("grant r%d: %s", res.Revision, cmpOr(summaryLine(res.Words), res.AmID))

@@ -26,12 +26,12 @@ import (
 // draws. It adopts itself with a real hook, reports idle, draws an empty box, and for each line typed reports working, appends
 // the line to <name>.got, and reports idle again. Sending it `quit` runs
 // SessionEnd; `crash` exits without running any hook; a line that starts
-// with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs rex-amq-adapter
+// with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs corex
 // with those words from its shell, its output and exit to <name>.join. With <name>.obey present, a typed AMQ doorbell is obeyed:
 // the command after its "Run " runs from the agent's shell, its output to
 // <name>.drained. Before it reports ready, its tool shell's ME_UNATTENDED
 // ("unset" when it has none) goes to <name>.unattended, the output of
-// rex-amq-adapter agent env --sh to <name>.env, and ME_UNATTENDED after evaluating that
+// corex agent env --sh to <name>.env, and ME_UNATTENDED after evaluating that
 // output to <name>.unattended-env.
 const agentScript = `name=$1
 harness=${2:-claude}
@@ -86,7 +86,7 @@ type world struct {
 	rexBin  string
 	amqBin  string
 	adapter string
-	home    string // REX_AMQ_ADAPTER_HOME
+	home    string // COREX_HOME
 	env     []string
 	// lastBlock is shown when a test fails.
 	lastBlock string
@@ -148,7 +148,7 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	buildOnce.Do(func() {
 		adapterBin = filepath.Join(os.TempDir(), fmt.Sprintf("rae-adapter-%d", os.Getpid()))
-		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/est7/rex-amq-adapter/cmd/rex-amq-adapter").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
 			adapterErr = fmt.Errorf("build adapter: %w\n%s", err, out)
 		}
 	})
@@ -202,11 +202,11 @@ func newWorldWith(t *testing.T, restore bool) *world {
 		}
 		w.write(filepath.Join(dir, f.path), f.text)
 	}
-	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "REX_AMQ_ADAPTER_HOME="+w.home,
-		"REX_AMQ_AMQ="+amqBin, "REX_AMQ_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
+	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
+		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
 	// A terminal starts from Rex's own environment, so the script carries its own.
 	preamble := "#!/bin/sh\n"
-	for _, kv := range []string{"HOME=" + dir, "REX_AMQ_ADAPTER_HOME=" + w.home, "REX_AMQ_AMQ=" + amqBin, "REX_AMQ_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
+	for _, kv := range []string{"HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
 		preamble += "export '" + kv + "'\n"
 	}
 	w.write(script, preamble+agentScript)

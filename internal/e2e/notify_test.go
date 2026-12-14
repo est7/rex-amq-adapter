@@ -59,7 +59,7 @@ func TestNotifyPersonalRingsOnlyTheLivePersonalAgent(t *testing.T) {
 	if out, err := forged.CombinedOutput(); err != nil {
 		t.Fatalf("amq send: %v\n%s", err, out)
 	}
-	quarantine := filepath.Join(w.root(), "extensions", "rex-amq-adapter", "quarantine", me)
+	quarantine := filepath.Join(w.root(), "extensions", "corex", "quarantine", me)
 	w.until("the forged self-mail to be quarantined", 20*time.Second, func() bool {
 		reasons, _ := filepath.Glob(filepath.Join(quarantine, "*.json"))
 		for _, r := range reasons {

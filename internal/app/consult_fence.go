@@ -9,20 +9,20 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The pre-adoption fence. A consult's tab runs the adapter's bootstrap
-// (`rex-amq-adapter __internal consult-exec <receipt> -- <harness argv>`),
+// (`corex __internal consult-exec <receipt> -- <harness argv>`),
 // which records its own process (pid and start time) on the launch receipt
 // and in the fence registry (consult_registry.go), then executes the
 // harness in place: the harness is that same process, so nothing stays
 // resident. From then on, every process descending from it is the
 // consult's, however its environment was rewritten (`env -i`, another
-// REX_AMQ_ADAPTER_HOME): GuardOperator and the human-only gate refuse one
+// COREX_HOME): GuardOperator and the human-only gate refuse one
 // before its adoption, after a refused adoption, after it, and after its
 // consult closed, while that process lives. Its adoption is authenticated
 // by the same ancestry against the receipt.
@@ -30,7 +30,7 @@ import (
 // ConsultEnv names the launch receipt a consult's process runs under. It is
 // only a pointer: what admits the consultant is the bootstrap's process
 // binding on that receipt, which a copied variable does not carry.
-const ConsultEnv = "REX_AMQ_CONSULT"
+const ConsultEnv = "COREX_CONSULT"
 
 // GuardConsult is the details.reason of a command refused because it runs
 // in a consult's process tree.

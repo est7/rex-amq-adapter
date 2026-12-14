@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Diagnostics receives problems that do not fail the entry point and must
@@ -48,7 +48,7 @@ func (e Env) injector() string { return filepath.Join(e.Paths.Home, "bin", "inje
 // prepareInjector writes the wrapper for the binary that is running now, when
 // it differs; it is normally a no-op.
 func (e Env) prepareInjector() error {
-	want := "#!/bin/sh\n# Written by rex-amq-adapter: amq wake runs this to deliver a doorbell.\nexec " + shellQuote(e.SelfBin) + " \"$@\"\n"
+	want := "#!/bin/sh\n# Written by corex: amq wake runs this to deliver a doorbell.\nexec " + shellQuote(e.SelfBin) + " \"$@\"\n"
 	path := e.injector()
 	if b, err := os.ReadFile(path); err == nil && string(b) == want {
 		return nil

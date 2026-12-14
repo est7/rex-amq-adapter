@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
 // world is a home with every harness store under it and an adapter state

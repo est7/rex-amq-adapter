@@ -16,7 +16,7 @@ import (
 // internal/detect under whatever name the file imports it (the screen
 // decoder); a dot import of internal/detect counts as one.
 func observationCalls(fset *token.FileSet, f *ast.File) []token.Position {
-	const detectPath = "github.com/est7/rex-amq-adapter/internal/detect"
+	const detectPath = "github.com/loaful/corex/internal/detect"
 	var hits []token.Position
 	names := map[string]bool{}
 	for _, imp := range f.Imports {
@@ -60,8 +60,8 @@ func TestObservationConfinedToTheAdapter(t *testing.T) {
 	fset := token.NewFileSet()
 	planted, err := parser.ParseFile(fset, "planted.go", `package app
 import (
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	detector "github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/detect"
+	detector "github.com/loaful/corex/internal/detect"
 )
 func bad(t Terminal) {
 	_, _, _ = t.ProgramStatus(nil, "b")
@@ -81,7 +81,7 @@ func bad(t Terminal) {
 		t.Fatalf("planted violations: found %d hits, want 6", len(hits))
 	}
 	dot, err := parser.ParseFile(fset, "dot.go", `package app
-import . "github.com/est7/rex-amq-adapter/internal/detect"
+import . "github.com/loaful/corex/internal/detect"
 `, 0)
 	if err != nil {
 		t.Fatal(err)

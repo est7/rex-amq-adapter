@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The Operator writes to an Epic's lead from anywhere (`hub send`, a new
@@ -28,7 +28,7 @@ import (
 
 // relayContextKey is the context key of the relay message: the Hub inbox
 // entry it carries.
-const relayContextKey = "rex_amq_adapter_hub"
+const relayContextKey = "corex_hub"
 
 // relayContext is what a relay message names in its context.
 type relayContext struct {
@@ -301,7 +301,7 @@ func (e Env) liveLead(epic core.SessionKey) (agent, error) {
 			return r, nil
 		}
 	}
-	return agent{}, fault.New(fault.FailedPrecondition, "the Epic %s has no live lead to take the message (`rex-amq-adapter epic revive %s` brings it back)", epic.SessionID, epic.SessionID).
+	return agent{}, fault.New(fault.FailedPrecondition, "the Epic %s has no live lead to take the message (`corex epic revive %s` brings it back)", epic.SessionID, epic.SessionID).
 		With("reason", "no_live_lead")
 }
 

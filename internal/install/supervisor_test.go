@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func supervisorAgent(t *testing.T, kind core.Kind, content string) (Agent, string) {

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
@@ -29,7 +29,7 @@ func TestCallerDistinguishesDeadStaleLeaseFromLiveDuplicate(t *testing.T) {
 			Paths: paths,
 			Store: store.Store{P: paths},
 			Ancestors: func() ([]proc, error) {
-				return []proc{{PID: 9001, Name: "rex-amq-adapter"}, {PID: 9000, Name: "zsh"}}, nil
+				return []proc{{PID: 9001, Name: "corex"}, {PID: 9000, Name: "zsh"}}, nil
 			},
 		}
 		if err := e.Store.PutIdentity(store.Identity{Handle: "agy-61", Kind: core.Agy, Role: core.PersonalRole, Sessions: []string{"conv-61"}}); err != nil {

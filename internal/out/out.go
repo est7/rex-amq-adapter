@@ -14,7 +14,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // Version is the envelope's "v".
@@ -96,7 +96,7 @@ type Printer struct {
 
 // TraceID is the caller's trace id, from the environment only.
 func TraceID(getenv func(string) string) string {
-	if v := getenv("REX_AMQ_ADAPTER_TRACE_ID"); v != "" {
+	if v := getenv("COREX_TRACE_ID"); v != "" {
 		return v
 	}
 	return getenv("AGENT_TRACE_ID")
@@ -158,7 +158,7 @@ func (p Printer) Fail(err *fault.Error) int { return p.Emit(Response{Err: err}) 
 // diag writes one human diagnostic line to stderr, its control characters
 // made visible so mail text cannot drive the terminal.
 func (p Printer) diag(format string, a ...any) {
-	fmt.Fprintf(p.Stderr, "rex-amq-adapter: %s\n", Visible(fmt.Sprintf(format, a...)))
+	fmt.Fprintf(p.Stderr, "corex: %s\n", Visible(fmt.Sprintf(format, a...)))
 }
 
 // Frames is where a stream writes its NDJSON frames once connected.
@@ -243,14 +243,14 @@ func PaneTitle(s Streams, title string) { fmt.Fprintln(s.Stdout, title) }
 func InjectProgress(s Streams, progress, code, note string) {
 	fmt.Fprintf(s.Stderr, "AMQ_INJECT_PROGRESS=%s\n", progress)
 	if code != "" {
-		fmt.Fprintf(s.Stderr, "rex-amq-adapter: %s: %s\n", code, note)
+		fmt.Fprintf(s.Stderr, "corex: %s: %s\n", code, note)
 	}
 }
 
 // WatchFailed reports a session watcher's failure: the watcher runs
 // detached, so its stdout carries nothing.
 func WatchFailed(s Streams, err error) {
-	fmt.Fprintf(s.Stderr, "rex-amq-adapter: %v\n", err)
+	fmt.Fprintf(s.Stderr, "corex: %v\n", err)
 }
 
 // Visible is s with every C0/C1 control character but tab and newline, and
@@ -273,7 +273,7 @@ func Visible(s string) string {
 
 func bidi(r rune) bool { return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 }
 
-var secretRe = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|REX_AMQ_SUMMON)\s*[=:]\s*)("[^"]*"|\S+)`)
+var secretRe = regexp.MustCompile(`(?i)((?:token|secret|password|passwd|api[_-]?key|authorization|COREX_SUMMON)\s*[=:]\s*)("[^"]*"|\S+)`)
 
 // Redact hides values that look like secrets (token=…, password: …) in s,
 // for crash dumps.

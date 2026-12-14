@@ -15,8 +15,8 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // --- shared supervisors ---

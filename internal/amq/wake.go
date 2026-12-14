@@ -343,7 +343,7 @@ func runAmqIn(ctx context.Context, amqBin string, stdin io.Reader, args ...strin
 }
 
 // amqEnv is the environment amq runs in: this process's, without the
-// identity or session-pin variables an agent loaded with `rex-amq-adapter
+// identity or session-pin variables an agent loaded with `corex
 // agent env --sh` or `amq env` (AM_ROOT, AM_ME, AM_SESSION, AM_BASE_ROOT,
 // AM_ROOT_ID, AM_BASE_ROOT_ID). Every adapter call names its root and agent
 // explicitly on the command line, and amq refuses or exits 5 (context

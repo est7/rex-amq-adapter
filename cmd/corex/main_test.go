@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/out"
 )
 
 // hostVars are the variables of the host a test must never inherit: the
@@ -18,8 +18,8 @@ import (
 // unattended marker, its trust stores, and its Hub.
 var hostVars = []string{
 	"REX_BLOCK", "REX_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
-	"ME_UNATTENDED", "AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ME_HUB", "AGENT_TRACE_ID", "REX_AMQ_ADAPTER_TRACE_ID",
-	"REX_AMQ_SUMMON", "CLAUDE_PID", "REX_AMQ_REX", "REX_AMQ_AMQ",
+	"ME_UNATTENDED", "AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ME_HUB", "AGENT_TRACE_ID", "COREX_TRACE_ID",
+	"COREX_SUMMON", "CLAUDE_PID", "COREX_REX", "COREX_AMQ",
 }
 
 // TestMain runs the package with no access to the host's adapter state,
@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	for k, v := range map[string]string{
-		"REX_AMQ_ADAPTER_HOME": filepath.Join(root, "state"),
+		"COREX_HOME": filepath.Join(root, "state"),
 		"HOME":                 filepath.Join(root, "home"),
 		"XDG_CONFIG_HOME":      filepath.Join(root, "config"),
 		"XDG_STATE_HOME":       filepath.Join(root, "xdg-state"),
@@ -56,7 +56,7 @@ func isolate(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_ADAPTER_HOME", filepath.Join(home, "state"))
+	t.Setenv("COREX_HOME", filepath.Join(home, "state"))
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("REX_SERVER", "unix:///nonexistent/rex.sock")
@@ -88,8 +88,8 @@ func stubTools(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho stub called >&2\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 }
 
 // result is one invocation's exit status and streams.

@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/transcript"
-	"github.com/est7/rex-amq-adapter/internal/trust"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // Summon on send (core/summon.go for the guards): an agent addresses a peer
@@ -30,7 +30,7 @@ import (
 // until then the token reserves a place in the session's cap.
 
 // SummonEnv is the environment variable a launched agent carries.
-const SummonEnv = "REX_AMQ_SUMMON"
+const SummonEnv = "COREX_SUMMON"
 
 // SummonRequest is what the summoner asks.
 type SummonRequest struct {
@@ -983,8 +983,8 @@ func startCommand(kind core.Kind, brief string) []string {
 // LaunchModelEnv and LaunchEffortEnv carry the model and effort an agent
 // was launched on to its adoption, which records them (store.Identity).
 const (
-	LaunchModelEnv  = "REX_AMQ_MODEL"
-	LaunchEffortEnv = "REX_AMQ_EFFORT"
+	LaunchModelEnv  = "COREX_MODEL"
+	LaunchEffortEnv = "COREX_EFFORT"
 )
 
 // withLaunchEnv runs cmd under env with l in LaunchModelEnv and

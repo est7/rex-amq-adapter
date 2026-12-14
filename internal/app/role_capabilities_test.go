@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // roleOutcome is what an agent of one role gets, observed through the
@@ -134,7 +134,7 @@ func observeRole(t *testing.T, role string) roleOutcome {
 	s := Session{server: fakeServer, id: session, windowOf: map[string]string{"block:r": "window:1", "block:m": "window:1"}}
 
 	// Startup guidance.
-	n := core.SessionNotice("pi-01", role, "/x/rex-amq-adapter", "")
+	n := core.SessionNotice("pi-01", role, "/x/corex", "")
 	o.mailsAnyone = strings.Contains(n, "mail send --to <handle>")
 	o.peersPointer = strings.Contains(n, "skill show session")
 

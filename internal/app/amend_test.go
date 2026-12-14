@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 const amendContract = "---\ntitle: v1\n---\n\n```text\nGOAL: ship the cache\n\nSCOPE: propose\n\nBOUNDARIES:\n- Reserved: merging to main\n\nDONE WHEN:\n- `go test ./...`\n```\n"
@@ -376,7 +376,7 @@ func TestApproverHumanGateRefusesAnUnrecordedHarnessAncestor(t *testing.T) {
 	e, _, _ := amendWorld(t)
 	for _, k := range core.Kinds() {
 		e.Ancestors = func() ([]proc, error) {
-			return []proc{{PID: 7001, Name: "rex-amq-adapter"}, {PID: 7002, Name: "sh"}, {PID: 7003, Name: "env"}, {PID: 7004, Name: string(k)}, {PID: 7005, Name: "node"}}, nil
+			return []proc{{PID: 7001, Name: "corex"}, {PID: 7002, Name: "sh"}, {PID: 7003, Name: "env"}, {PID: 7004, Name: string(k)}, {PID: 7005, Name: "node"}}, nil
 		}
 		if _, err := e.ResolveApprover(userEnv); operatorReason(err) != GuardHumanOnly {
 			t.Errorf("under an unrecorded %s: %v", k, err)
@@ -387,7 +387,7 @@ func TestApproverHumanGateRefusesAnUnrecordedHarnessAncestor(t *testing.T) {
 	}
 	// The bridge: launchd → node → this command; agy acp is node's child.
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: 7001, Name: "rex-amq-adapter"}, {PID: 7010, Name: "node"}}, nil
+		return []proc{{PID: 7001, Name: "corex"}, {PID: 7010, Name: "node"}}, nil
 	}
 	ap, err := e.ResolveApprover(userEnv)
 	if err != nil || ap.Via != store.ApprovedHumanGate || ap.Agent != nil {

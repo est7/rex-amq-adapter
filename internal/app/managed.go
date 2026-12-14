@@ -18,10 +18,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/fault"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // ManagedVerbs are the amq commands the adapter runs for an agent, gateway
@@ -502,7 +502,7 @@ func passiveDigest(header map[string]any, body string) map[string]any {
 		"subject":   str("subject"),
 		"preview":   preview,
 		"truncated": truncated,
-		"read":      "rex-amq-adapter mail read --id " + id,
+		"read":      "corex mail read --id " + id,
 	}
 	if k := str("kind"); k != "" {
 		digest["kind"] = k
