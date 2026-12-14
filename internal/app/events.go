@@ -9,11 +9,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
-// `rex-amq-adapter stream events` streams the projection of a scope as NDJSON
+// `corex stream events` streams the projection of a scope as NDJSON
 // (docs/design.md, "Observing"): a snapshot, then upsert and remove frames for
 // what changed, event frames for what happened (a doorbell's outcome, a
 // message drained or dead-lettered), and a heartbeat. Every frame carries the

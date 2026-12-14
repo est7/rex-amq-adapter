@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // agent is one handle as a decision reads it: its Identity, and its Lease

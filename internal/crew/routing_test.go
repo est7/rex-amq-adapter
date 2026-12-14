@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
 )
 
 // The built-in table is the one the user chose (goal contract
@@ -73,7 +73,7 @@ func writeRouting(t *testing.T, dir, text string) string {
 func TestRoutingLayersOverrideRoleByRole(t *testing.T) {
 	xdg, repo := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	user := writeRouting(t, filepath.Join(xdg, "rex-amq-adapter", "crews"), `
+	user := writeRouting(t, filepath.Join(xdg, "corex", "crews"), `
 [role.reviewer]
 harness = ["agy"]
 agy = { model = "claude-opus-4", effort = "max" }
@@ -130,12 +130,29 @@ func TestRoutingRejectsInvalidFiles(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			xdg := t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", xdg)
-			p := writeRouting(t, filepath.Join(xdg, "rex-amq-adapter", "crews"), text)
+			p := writeRouting(t, filepath.Join(xdg, "corex", "crews"), text)
 			for _, role := range []string{"reviewer", "narrator"} {
 				if r, err := crew.Load("").Routing(role); err == nil || !strings.Contains(err.Error(), p) {
 					t.Errorf("%s: %+v, err %v", role, r, err)
 				}
 			}
 		})
+	}
+}
+
+func TestRoutingIgnoresLegacyConfigDir(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeRouting(t, filepath.Join(xdg, "rex-amq-adapter", "crews"), `
+[role.reviewer]
+harness = ["pi"]
+`)
+	lib := crew.Load("")
+	r, err := lib.Routing("reviewer")
+	if err != nil {
+		t.Fatalf("Routing: %v", err)
+	}
+	if r.Layer != "built-in" || len(r.Harnesses) == 0 || r.Harnesses[0] == core.Pi {
+		t.Fatalf("Routing read legacy rex-amq-adapter/crews: %+v", r)
 	}
 }

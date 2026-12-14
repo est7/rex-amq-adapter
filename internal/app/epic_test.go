@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/loaful/corex/internal/amq"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // epicWorld is a personal agent (claude-01, in session:me) and a goal
@@ -91,9 +91,9 @@ func TestOpenEpicStartsItsLeadAndLinks(t *testing.T) {
 		t.Errorf("lead brief does not open with %q:\n%s", want, brief)
 	}
 	for _, want := range []string{
-		"`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo",
-		"`rex-amq-adapter epic handback @<file>`",
-		"`rex-amq-adapter epic refresh`",
+		"`corex agent summon reviewer --grant <grant file> --kind todo",
+		"`corex epic handback @<file>`",
+		"`corex epic refresh`",
 	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("lead brief lacks %q:\n%s", want, brief)

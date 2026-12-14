@@ -5,9 +5,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // GrantRead is an Epic's grant as `epic grant` returns it: the head of its

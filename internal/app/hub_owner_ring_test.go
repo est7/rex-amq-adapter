@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // ownerWorld is attentionWorld (lead codex-01 of the Epic session:s, its Hub

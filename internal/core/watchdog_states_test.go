@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/detect"
 )
 
 func TestStuckNeedsAHeldDeferralThatIsNotWork(t *testing.T) {

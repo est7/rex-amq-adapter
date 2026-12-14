@@ -10,7 +10,7 @@ import (
 )
 
 // probed is what the agent called name's tool shell read for ME_UNATTENDED
-// (agentScript): raw, and after evaluating rex-amq-adapter env.
+// (agentScript): raw, and after evaluating corex env.
 func (w *world) probed(name string) (raw, afterEnv, env string) {
 	read := func(suffix string) string {
 		b, _ := os.ReadFile(filepath.Join(w.dir, name+suffix))

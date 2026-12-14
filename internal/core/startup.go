@@ -3,7 +3,7 @@ package core
 import (
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // StartupStatus is what became of an agent started in a block.

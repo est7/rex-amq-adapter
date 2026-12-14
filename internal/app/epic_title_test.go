@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/guide"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/guide"
 )
 
 // epicWorld is a terminal whose block:a sits in a Rex session labelled epic.

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/install"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/install"
+	"github.com/loaful/corex/internal/store"
 )
 
 // gitCommitted makes dir a git repository with one commit.

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The injector is told a handle, not a block (spec §4.3): it finds the block

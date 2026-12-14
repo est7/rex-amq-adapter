@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/install"
 )
 
 // trustTemp records, in the world's own Claude store under TranscriptHome,

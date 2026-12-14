@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	repoModulePath = "github.com/est7/rex-amq-adapter"
+	repoModulePath = "github.com/loaful/corex"
 	repoFsutilPath = repoModulePath + "/internal/fsutil"
 )
 

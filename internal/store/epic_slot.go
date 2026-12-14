@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // An Epic's worktree is a git-slot slot, and each one an `epic open` asks

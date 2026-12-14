@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // frozenAgyTerm models antigravity-cli#1915: an agy pane whose OSC 7501 status
@@ -132,7 +132,7 @@ func frozenAgyWorld(t *testing.T, submit bool) (Env, *frozenAgyTerm, agent, Sess
 		Rex:            ft,
 		RexOn:          func(string) Terminal { return ft },
 		AMQ:            &amq.Fake{},
-		SelfBin:        "/x/rex-amq-adapter",
+		SelfBin:        "/x/corex",
 		Now:            func() time.Time { return *now },
 		TranscriptHome: t.TempDir(),
 		Notify:         func(string, string) {},
@@ -439,7 +439,7 @@ func TestTurnLedgerHookFiltersContinuingAndIncarnation(t *testing.T) {
 		// Nested `claude -p` under agy must be ignored by startedUnderOwner.
 		eNested := e
 		eNested.Ancestors = func() ([]proc, error) {
-			return []proc{{os.Getpid() + 50, "rex-amq-adapter"}, {os.Getpid() + 40, "sh"}, {os.Getpid() + 30, "claude"}, {os.Getpid() + 20, "bash"}, {os.Getpid(), "agy"}}, nil
+			return []proc{{os.Getpid() + 50, "corex"}, {os.Getpid() + 40, "sh"}, {os.Getpid() + 30, "claude"}, {os.Getpid() + 20, "bash"}, {os.Getpid(), "agy"}}, nil
 		}
 		if _, err := eNested.Hook(context.Background(), EventStopFailure, core.Claude, loc, HookInput{SessionID: "nested-c", AgentPID: os.Getpid() + 30, Error: "boom"}); err != nil {
 			t.Fatal(err)

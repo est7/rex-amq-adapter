@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
 )
 
 func TestRoutingFirstHarnessMatchesBuiltinRolesOnly(t *testing.T) {
@@ -160,7 +160,7 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 		!strings.Contains(impl, "run-goal sets how you cut branches, commit, get reviewed, and hand back; the review loop below is for work outside it") {
 		t.Errorf("implementer prompt restates or contradicts run-goal:\n%s", impl)
 	}
-	for _, want := range []string{"`rex-amq-adapter agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`rex-amq-adapter epic handback @<report> --artifact"} {
+	for _, want := range []string{"`corex agent summon architect --council --cwd <dir> --grant <grant file> --kind brainstorm", "outside the target repository", "`lint_goal.py`", "`corex epic handback @<report> --artifact"} {
 		if !strings.Contains(arch, want) {
 			t.Errorf("architect prompt lacks %q", want)
 		}
@@ -169,7 +169,7 @@ func TestCrewSelectionAndLeadRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1 := regexp.MustCompile(`rex-amq-adapter (who|env|title|join|crews|summon|await|retire|collect|send|reply|read|drain|thread|trace|dlq|list|link|unlink|view|hand-back|notify-personal|events|panel)\b|epic "|sol` + `-loop`)
+	v1 := regexp.MustCompile(`corex (who|env|title|join|crews|summon|await|retire|collect|send|reply|read|drain|thread|trace|dlq|list|link|unlink|view|hand-back|notify-personal|events|panel)\b|epic "|sol` + `-loop`)
 	for _, e := range entries {
 		texts := []string{}
 		for _, r := range e.Roles {

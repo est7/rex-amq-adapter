@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 // Help is a help page: the text a person reads, and in machine mode the
@@ -28,7 +28,7 @@ func (r *Registry) emitHelp(p out.Printer, h Help) int {
 
 // Signature renders "agent retire <handle> [--force] [--dry-run]".
 func (c *Command) Signature() string {
-	parts := []string{"rex-amq-adapter", c.Name()}
+	parts := []string{"corex", c.Name()}
 	for _, a := range c.Args {
 		n := a.Name
 		if a.Rest {
@@ -68,10 +68,10 @@ func (r *Registry) groupHelp(group []string) Help {
 	var b strings.Builder
 	name := strings.Join(group, " ")
 	if len(group) == 0 {
-		b.WriteString("rex-amq-adapter: AMQ messaging between coding agents in Rex terminals\n\n")
-		b.WriteString("Usage: rex-amq-adapter <noun> <verb> [ARGS] [--json | --text] [--help]\n\n")
+		b.WriteString("corex: AMQ messaging between coding agents in Rex terminals\n\n")
+		b.WriteString("Usage: corex <noun> <verb> [ARGS] [--json | --text] [--help]\n\n")
 	} else {
-		fmt.Fprintf(&b, "rex-amq-adapter %s: %s\n\nUsage: rex-amq-adapter %s <verb> [ARGS] [--help]\n\n", name, r.groupSummary(group), name)
+		fmt.Fprintf(&b, "corex %s: %s\n\nUsage: corex %s <verb> [ARGS] [--help]\n\n", name, r.groupSummary(group), name)
 	}
 	type row struct{ name, summary string }
 	var rows []row
@@ -107,8 +107,8 @@ func (r *Registry) groupHelp(group []string) Help {
 	if len(group) == 0 {
 		b.WriteString("\nOff a terminal (or with --json) every command prints one v:2 JSON envelope line on stdout\n" +
 			"and nothing on stderr: {ok, v, data, error, meta, warnings}. --text forces text.\n" +
-			"`rex-amq-adapter <noun> --help` lists a noun's verbs; `rex-amq-adapter schema` describes every\n" +
-			"command offline, and `rex-amq-adapter schema errors` lists the error codes and exit statuses.\n")
+			"`corex <noun> --help` lists a noun's verbs; `corex schema` describes every\n" +
+			"command offline, and `corex schema errors` lists the error codes and exit statuses.\n")
 	}
 	return Help{Command: name, Text: b.String(), Commands: infos}
 }
@@ -256,7 +256,7 @@ func (r *Registry) Schema() Schema {
 			Partial:  `exit 7: ok:false and data holds what took effect; read data before ok`,
 			Streams:  `machine mode: one JSON line on stdout, nothing on stderr, failures and panics included; stream commands print schema:1 NDJSON frames once connected`,
 			Modes:    `machine off a terminal or with --json; text on a terminal or with --text`,
-			TraceEnv: `meta.trace_id is REX_AMQ_ADAPTER_TRACE_ID, else AGENT_TRACE_ID`,
+			TraceEnv: `meta.trace_id is COREX_TRACE_ID, else AGENT_TRACE_ID`,
 		},
 		Errors: fault.Table(),
 	}

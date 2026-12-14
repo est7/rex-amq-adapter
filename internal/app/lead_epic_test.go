@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/store"
 )
 
 // epic opens an Epic with its lead alone: no narrator pane, the lead
@@ -160,7 +160,7 @@ func TestEpicLeadAndPersonalDoNotMailEachOther(t *testing.T) {
 		}
 	}
 	_, _, err := run(t, e, ctx, "claude-10", "send", "--to", "claude-01", "--subject", "done", "--body", "b")
-	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonPersonalOnly) || !strings.Contains(err.Error(), `report with "rex-amq-adapter epic handback @<file>"`) {
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), core.ReasonPersonalOnly) || !strings.Contains(err.Error(), `report with "corex epic handback @<file>"`) {
 		t.Errorf("the lead mailing the personal agent: %v", err)
 	}
 	if _, _, err := run(t, e, ctx, "claude-01", "send", "--to", "claude-10", "--subject", "s", "--body", "b"); !errors.Is(err, ErrRefused) || strings.Contains(err.Error(), "hand-back") {

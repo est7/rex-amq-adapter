@@ -11,8 +11,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // managedWorld is three agents on a real amq: two members of Epic a, one of

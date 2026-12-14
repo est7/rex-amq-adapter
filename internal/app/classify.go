@@ -6,12 +6,12 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/trust"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // Classify maps an error the app returns to its code in the closed set
@@ -61,7 +61,7 @@ func Classify(err error) *fault.Error {
 		var stale *StaleLeaseError
 		_ = errors.As(err, &stale)
 		f := fault.Wrap(err, fault.NoIdentity).With("reason", "stale_lease").
-			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `rex-amq-adapter agent collect` in the lease's recorded Rex session or outside Rex")
+			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
 		if stale.RexSession != "" {
 			f.With("lease_session", stale.RexSession)
 		}
@@ -123,7 +123,7 @@ func SummonRefusal(reason string) *fault.Error {
 	return f
 }
 
-var grantRe = regexp.MustCompile("rex-amq-adapter trust grant ([^`\\s]+)")
+var grantRe = regexp.MustCompile("corex trust grant ([^`\\s]+)")
 
 // untrustedNext names, as the next action, the trust grant the user runs
 // themselves: never an agent.
@@ -133,5 +133,5 @@ func untrustedNext(f *fault.Error, msg string) {
 		dir = m[1]
 	}
 	f.WithHint("only the user grants folder trust: ask them to run the next action in their own terminal").
-		WithNext("rex-amq-adapter trust grant "+dir).With("for", "user")
+		WithNext("corex trust grant "+dir).With("for", "user")
 }

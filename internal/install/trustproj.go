@@ -18,7 +18,7 @@ import (
 
 	toml "github.com/pelletier/go-toml/v2"
 
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // Folder trust lives in two stores the harnesses own and write themselves:

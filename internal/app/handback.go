@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // An Epic's lead ends its run by recording its final report with
-// `rex-amq-adapter epic handback`: the whole text (review queue, PR links,
+// `corex epic handback`: the whole text (review queue, PR links,
 // Blocked on me, Decided for you, Changed, Found) goes into
 // sessions/<id>/hand-back.json, the view carries it whole (hand_back), and
 // the Epic's Hub inbox keeps it once (noteHandBackInHub), ringing the
@@ -276,12 +276,12 @@ func (e Env) checkGrantDeclaration(session string, r HandBackRequest) error {
 	}
 	head := chain.Head().Revision
 	if r.GrantRevision > head {
-		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (rex-amq-adapter epic grant)", r.GrantRevision, head).
+		return refusal(fault.Conflict, "grant_mismatch", "the grant has no revision r%d: its head is r%d (corex epic grant)", r.GrantRevision, head).
 			With("head_revision", head)
 	}
 	link := chain.Links[r.GrantRevision-1]
 	if link.SHA256 != r.GrantSHA256 {
-		return refusal(fault.Conflict, "grant_mismatch", "r%d's grant_sha256 is %s, not %s: read it again with rex-amq-adapter epic grant", r.GrantRevision, link.SHA256, r.GrantSHA256).
+		return refusal(fault.Conflict, "grant_mismatch", "r%d's grant_sha256 is %s, not %s: read it again with corex epic grant", r.GrantRevision, link.SHA256, r.GrantSHA256).
 			With("head_revision", head)
 	}
 	if !link.OK {

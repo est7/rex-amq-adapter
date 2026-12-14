@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // clearHarnessSessions keeps the session of the agent running these tests,
@@ -68,9 +68,9 @@ esac
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", bin)
-	t.Setenv("REX_AMQ_AMQ", "/usr/bin/false") // discovery must not need an AMQ subprocess
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", bin)
+	t.Setenv("COREX_AMQ", "/usr/bin/false") // discovery must not need an AMQ subprocess
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:stale") // use the block's current location
 	t.Setenv("REX_BLOCK", "block:self")
@@ -278,8 +278,8 @@ func TestAgentListPure(t *testing.T) {
 	if err := os.WriteFile(amq, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_AMQ", amq)
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	t.Setenv("COREX_AMQ", amq)
+	home := os.Getenv("COREX_HOME")
 	before := snapshot(t, home)
 	for _, args := range [][]string{{"agent", "list"}, {"agent", "list", "--all"}, {"agent", "list", "--fields", "handle,lifecycle,delivery"}} {
 		code, env := machine(t, args...)
@@ -415,15 +415,15 @@ func TestAgentCollectParksAClosedBlockOfThisTab(t *testing.T) {
 // whoWorkingAmq lets a park succeed, for tests that are not about its failure.
 func whoWorkingAmq(t *testing.T) {
 	t.Helper()
-	bin := filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "amq")
+	bin := filepath.Join(os.Getenv("COREX_HOME"), "amq")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"schema\":2,\"wake\":{\"status\":\"missing\",\"live\":false}}'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_AMQ", bin)
+	t.Setenv("COREX_AMQ", bin)
 }
 
 func whoStore() store.Store {
-	return store.Store{P: store.Paths{Home: os.Getenv("REX_AMQ_ADAPTER_HOME")}}
+	return store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
 }
 
 // whoAgent records a live agent on the fixture's server, recorded in
@@ -581,7 +581,7 @@ func TestAgentCollectReconcilesEveryRecordPastAFailure(t *testing.T) {
 
 func TestAgentCollectReportsAnUnusableLifecycleLock(t *testing.T) {
 	whoFixture(t)
-	lock := filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "lifecycle.lock")
+	lock := filepath.Join(os.Getenv("COREX_HOME"), "lifecycle.lock")
 	if err := os.WriteFile(lock, nil, 0o400); err != nil {
 		t.Fatal(err)
 	}
@@ -598,8 +598,8 @@ func TestAgentCollectReportsAnUnusableLifecycleLock(t *testing.T) {
 func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
 	bin, err := amq.ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skipf("amq not installed: %v", err)
 	}
@@ -609,9 +609,9 @@ func TestAgentCollectOutsideRexCleansHistory(t *testing.T) {
 	if err := os.WriteFile(rexBin, []byte("#!/bin/sh\necho '{}'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", rexBin)
-	t.Setenv("REX_AMQ_AMQ", bin)
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", bin)
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "")
 	t.Setenv("REX_SESSION", "")
 	t.Setenv("REX_BLOCK", "")

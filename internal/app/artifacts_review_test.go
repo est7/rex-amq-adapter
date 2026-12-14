@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // codex-08's Slice 3 Round-1 reproducers (review-codex-08-r1.txt S1-S3),

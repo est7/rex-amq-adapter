@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 func spawnDeadPID(t *testing.T) int {
@@ -28,7 +28,7 @@ func spawnDeadPID(t *testing.T) int {
 func agyAncestors(pid int) func() ([]proc, error) {
 	return func() ([]proc, error) {
 		return []proc{
-			{PID: os.Getpid(), Name: "rex-amq-adapter"},
+			{PID: os.Getpid(), Name: "corex"},
 			{PID: pid, Name: "agy"},
 			{PID: 1, Name: "launchd"},
 		}, nil
@@ -786,7 +786,7 @@ func TestGhostNotReapedWhenLivePeerMakesAdmissionOutcomeIdentical(t *testing.T) 
 }
 
 // Review finding S4: a valid consult authenticated by ancestry alone (without
-// REX_AMQ_CONSULT token) in a Hub session with a ghost crew peer must agree
+// COREX_CONSULT token) in a Hub session with a ghost crew peer must agree
 // between Probe and Commit and reap the ghost rather than exhausting retries.
 func TestTokenlessConsultReapsGhostCrewWithoutStaleProbeExhaustion(t *testing.T) {
 	e, term, hubDir := hubWorld(t)

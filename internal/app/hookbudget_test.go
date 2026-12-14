@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // The whole hook reply stays within core.ContextCap, not only its start
@@ -100,7 +100,7 @@ func TestHookReplyBudget(t *testing.T) {
 			}
 		case strings.Contains(got, "- complete: false"):
 			sawWithheld = true
-			if strings.Contains(got, "asked_verbatim") || strings.Contains(got, "> aaaa") || !strings.Contains(got, "- next_action: rex-amq-adapter epic grant "+lead.SessionID) {
+			if strings.Contains(got, "asked_verbatim") || strings.Contains(got, "> aaaa") || !strings.Contains(got, "- next_action: corex epic grant "+lead.SessionID) {
 				t.Errorf("asked %d: a withheld receipt carries part of the words or no next_action:\n%s", n, got)
 			}
 		default:

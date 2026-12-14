@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // unknownKind is a harness outside the kind inventory (core.Kinds).

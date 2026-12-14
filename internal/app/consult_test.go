@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 var signalChecks int
@@ -437,7 +437,7 @@ func TestConsultPreAdoptionGuard(t *testing.T) {
 	}
 	e.Ancestors = nil
 
-	// Another state directory (REX_AMQ_ADAPTER_HOME moved) reads the same
+	// Another state directory (COREX_HOME moved) reads the same
 	// registry: the fence holds.
 	other := e
 	other.Paths = store.Paths{Home: t.TempDir()}
@@ -542,7 +542,7 @@ func TestConsultMail(t *testing.T) {
 	if len(inboxAfter) != len(inboxBefore) || len(linksAfter) != len(linksBefore) {
 		t.Errorf("a consult touched the Hub inbox (%d -> %d) or links (%d -> %d)", len(inboxBefore), len(inboxAfter), len(linksBefore), len(linksAfter))
 	}
-	if strings.Contains(core.SessionNotice(c1.Handle, core.ConsultantRole, "/x/rex-amq-adapter", ""), "skill show session") {
+	if strings.Contains(core.SessionNotice(c1.Handle, core.ConsultantRole, "/x/corex", ""), "skill show session") {
 		t.Error("a consultant is pointed at starting peers")
 	}
 }

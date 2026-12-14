@@ -108,7 +108,7 @@ func declaredKinds(t testing.TB, extra ...string) []Kind {
 		parsed = append(parsed, pf)
 	}
 	conf := types.Config{Importer: importer.ForCompiler(fset, "source", nil)}
-	pkg, err := conf.Check("github.com/est7/rex-amq-adapter/internal/core", fset, parsed, nil)
+	pkg, err := conf.Check("github.com/loaful/corex/internal/core", fset, parsed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

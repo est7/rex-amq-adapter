@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/loaful/corex/internal/amq"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // fakeTerm is one Codex terminal. Its input box holds box; a write lands in
@@ -296,7 +296,7 @@ func fixture(t *testing.T, term *fakeTerm, unread ...string) Env {
 		Paths: paths, Store: store.Store{P: paths},
 		Rex: term, RexOn: func(string) Terminal { return term },
 		AMQ:     amq.CLI{}, // no binary: an amq call fails as it did with an empty AmqBin
-		SelfBin: "/x/rex-amq-adapter", Now: time.Now,
+		SelfBin: "/x/corex", Now: time.Now,
 	}
 	if term.fgPID == 0 {
 		term.fgPID = os.Getpid()
@@ -343,7 +343,7 @@ func TestDoorbellToIdleAgentIsConfirmedByWorking(t *testing.T) {
 	if len(f.writes) != 1 || !strings.HasPrefix(f.writes[0], bracketedPasteStart) || !strings.HasSuffix(f.writes[0], bracketedPasteEnd+"\r") {
 		t.Fatalf("one bracketed write expected: %q", f.writes)
 	}
-	if !strings.Contains(f.writes[0], "AMQ: 2 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body") {
+	if !strings.Contains(f.writes[0], "AMQ: 2 unread from unverified. Run /x/corex mail drain --include-body") {
 		t.Fatalf("doorbell text: %q", f.writes[0])
 	}
 	ann, _ := e.Store.Announced("codex")
@@ -385,7 +385,7 @@ func TestUserTextIsNeverErased(t *testing.T) {
 func TestLeftoverDoorbellIsErasedBeforeTheNextOne(t *testing.T) {
 	f := &fakeTerm{state: "idle", submit: true}
 	e := fixture(t, f, "m1")
-	left := "AMQ: 99 unread from unverified. Run /x/rex-amq-adapter mail drain --include-body"
+	left := "AMQ: 99 unread from unverified. Run /x/corex mail drain --include-body"
 	f.box = left
 	if err := e.Store.SetPending(block, left); err != nil {
 		t.Fatal(err)

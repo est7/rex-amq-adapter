@@ -10,7 +10,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // lineage is the session ids that make up in's conversation, its own first,

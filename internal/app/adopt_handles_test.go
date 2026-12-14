@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A mailbox no record names is reused for a new agent only when it holds no

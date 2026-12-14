@@ -15,7 +15,7 @@ func newMailFlags(name string, stdout io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {
-		fmt.Fprintf(stdout, "Usage: rex-amq-adapter %s [options]\n", name)
+		fmt.Fprintf(stdout, "Usage: corex %s [options]\n", name)
 		fs.SetOutput(stdout)
 		fs.PrintDefaults()
 		fs.SetOutput(io.Discard)

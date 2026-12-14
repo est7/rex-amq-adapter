@@ -8,12 +8,12 @@ A running Epic's grant changes only through an amendment. Mail of any kind
 (`hub send`, `hub reply`) steers within the grant and never widens it.
 
 ```bash
-rex-amq-adapter epic amend <session_id> --goal <new goal file> --asked "<the user's words>" --op-id <id>
-rex-amq-adapter epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" --op-id <id>
-rex-amq-adapter epic amend list [--epic <session_id>] [--all]
-rex-amq-adapter epic amend show am-7 --text
-rex-amq-adapter epic amend approve am-7 --expected-sha256 <proposal_sha256> --asked "<the user's yes, verbatim>"
-rex-amq-adapter epic amend drop am-7
+corex epic amend <session_id> --goal <new goal file> --asked "<the user's words>" --op-id <id>
+corex epic amend <session_id> --release "<item>=<target>" --asked "<the user's words>" --op-id <id>
+corex epic amend list [--epic <session_id>] [--all]
+corex epic amend show am-7 --text
+corex epic amend approve am-7 --expected-sha256 <proposal_sha256> --asked "<the user's yes, verbatim>"
+corex epic amend drop am-7
 ```
 
 Any Operator proposes (`epic amend`): a complete new contract, with GOAL and
@@ -57,7 +57,7 @@ revive. `epic amend drop` removes a pending proposal; it needs no approver.
 
 ## The lead
 
-The grant is the head revision `rex-amq-adapter epic grant` returns:
+The grant is the head revision `corex epic grant` returns:
 `revision`, `grant_path`, `contract` (the revision's own snapshot), and
 `approval`. Act on it only with `chain_ok: true` and, for a contract,
 `contract_sha256_ok: true` (`contract_note` is `words_only` when the words
@@ -68,7 +68,7 @@ are the whole grant, `drift` when the contract moved). Re-read it on a
 Declare the revision you verified DONE WHEN against when you hand back:
 
 ```bash
-rex-amq-adapter epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256> --op-id <id>
+corex epic handback @hand-back.md --grant-revision 2 --grant-sha256 <grant_sha256> --op-id <id>
 ```
 
 A declaration that matches no kept revision is refused (`grant_mismatch`).

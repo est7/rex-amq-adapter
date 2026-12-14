@@ -21,11 +21,11 @@ func TestVersionOfPicksTheNumericDirectory(t *testing.T) {
 }
 
 // TestLiveClient runs against the Rex server of the terminal running the
-// tests. Set REX_AMQ_LIVE=1 inside a Rex terminal.
+// tests. Set COREX_LIVE=1 inside a Rex terminal.
 func TestLiveClient(t *testing.T) {
 	block := os.Getenv("REX_BLOCK")
-	if os.Getenv("REX_AMQ_LIVE") != "1" || block == "" {
-		t.Skip("set REX_AMQ_LIVE=1 inside a Rex terminal")
+	if os.Getenv("COREX_LIVE") != "1" || block == "" {
+		t.Skip("set COREX_LIVE=1 inside a Rex terminal")
 	}
 	bin, err := ResolveBin()
 	if err != nil {
@@ -62,7 +62,7 @@ func TestLiveClient(t *testing.T) {
 	if err != nil || !listed {
 		t.Fatalf("list blocks: %s in %s not among %+v (%v)", block, b.WindowID, blocks, err)
 	}
-	w, nb, err := c.NewWindow(ctx, b.SessionID, "rex-amq-live-test", "probe", os.TempDir(), []string{"sleep", "20"})
+	w, nb, err := c.NewWindow(ctx, b.SessionID, "corex-live-test", "probe", os.TempDir(), []string{"sleep", "20"})
 	if err != nil {
 		t.Fatalf("new window: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestLiveClient(t *testing.T) {
 			tab = x.Label
 		}
 	}
-	if err != nil || nbl.Label != "probe" || nbl.WindowID != w || tab != "rex-amq-live-test" {
+	if err != nil || nbl.Label != "probe" || nbl.WindowID != w || tab != "corex-live-test" {
 		t.Fatalf("new window: block %+v (%v), tab %q", nbl, err, tab)
 	}
 	p, ok, err := c.Foreground(ctx, block)
@@ -89,7 +89,7 @@ func TestLiveClient(t *testing.T) {
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing block: want ErrNotFound, got %v", err)
 	}
-	unreachable := Client{Bin: bin, Server: "unix:///nonexistent-rex-amq.sock"}
+	unreachable := Client{Bin: bin, Server: "unix:///nonexistent-corex.sock"}
 	if _, err := unreachable.Whoami(ctx); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("unreachable server: want ErrUnreachable, got %v", err)
 	}

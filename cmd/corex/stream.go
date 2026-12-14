@@ -4,8 +4,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
 )
 
 // A stream answers in two ways: a failure before its first frame is one v:2

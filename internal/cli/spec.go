@@ -1,4 +1,4 @@
-// Package cli is the one declaration of every public rex-amq-adapter
+// Package cli is the one declaration of every public corex
 // command (CommandSpec). Parsing, pre-I/O validation, the human guard, the
 // three help tiers, `schema`, --input, --fields, and list bounds are all
 // derived from it, so they cannot drift from each other or from dispatch.
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 // Tier says how far a command reaches (agent-cli-design R6).
@@ -233,7 +233,7 @@ type List[T any] struct {
 func Usage(c *Command, format string, a ...any) *fault.Error {
 	e := fault.New(fault.Usage, format, a...)
 	if c != nil {
-		help := "rex-amq-adapter " + c.Name() + " --help"
+		help := "corex " + c.Name() + " --help"
 		e.WithHint("run `" + help + "`").WithNext(help)
 	}
 	return e

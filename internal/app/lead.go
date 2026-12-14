@@ -3,8 +3,8 @@ package app
 import (
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // An Epic's lead is the one agent that runs its goal: it hears its grant,

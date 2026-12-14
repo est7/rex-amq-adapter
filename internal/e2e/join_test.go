@@ -2,8 +2,8 @@ package e2e
 
 import (
 	"encoding/json"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 	"os"
 	"path/filepath"
 	"slices"

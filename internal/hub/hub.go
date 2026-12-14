@@ -1,7 +1,7 @@
 // Package hub resolves the user's Hub directories, the places a personal
 // agent works from, and keeps the configured list. Resolution takes the
 // first source that names any: ME_HUB (as me-cli reads it), the hub_dirs of
-// $XDG_CONFIG_HOME/rex-amq-adapter/config.toml (which Add and Remove keep),
+// $XDG_CONFIG_HOME/corex/config.toml (which Add and Remove keep),
 // then $HOME/me when that directory exists. Every path is made absolute and
 // has its symlinks resolved, so a repository linked under the hub is not in
 // it.
@@ -16,7 +16,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // Sources of a Hub directory.
@@ -42,7 +42,7 @@ func ConfigPath(getenv func(string) string) (string, error) {
 		}
 		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(base, "rex-amq-adapter", "config.toml"), nil
+	return filepath.Join(base, "corex", "config.toml"), nil
 }
 
 // Canonical is dir made absolute with its symlinks resolved.

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 func file(t *testing.T, text string) string {

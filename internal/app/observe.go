@@ -6,8 +6,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // An observer reads the adapter's state and Rex's layout, and writes nothing:

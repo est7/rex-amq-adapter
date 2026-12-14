@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A launcher (agent summon, epic open, epic revive) knows the handle its
@@ -24,7 +24,7 @@ import (
 
 // ReservationEnv is the environment variable that names a launched agent's
 // handle reservation.
-const ReservationEnv = "REX_AMQ_RESERVATION"
+const ReservationEnv = "COREX_RESERVATION"
 
 // reserveHandle names a new handle of kind for an agent about to be
 // launched, under the lifecycle lock (so no adoption or other launch takes

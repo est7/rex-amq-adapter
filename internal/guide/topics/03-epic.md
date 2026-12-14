@@ -13,8 +13,8 @@ gets exit 6 `guard_denied` (`operator_only`, `unattended`).
 ## Open and close (the Operator)
 
 ```bash
-rex-amq-adapter epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
-rex-amq-adapter epic close <session_id> --asked "<the user's words>" --op-id <id>   # with no standing instruction of the Hub's, only on the user's words
+corex epic open <name> --cwd <dir> --goal <file|-> --asked "<the user's words>" --op-id <id> [--crew design]
+corex epic close <session_id> --asked "<the user's words>" --op-id <id>   # with no standing instruction of the Hub's, only on the user's words
 ```
 
 `epic open` creates the Epic's Rex session with one agent, its lead: an
@@ -35,7 +35,7 @@ which. The slot is not parked when the Epic closes.
 
 The user's words and the contract are notarized read-only (the grant). When
 the lead's start notice says `complete: false`, run
-`rex-amq-adapter epic grant <session_id>` and read the whole grant first.
+`corex epic grant <session_id>` and read the whole grant first.
 
 Give each `epic open` and `epic close` an `--op-id` of your own and, after a
 timeout or a failure, rerun the same command with it: a retry never starts a
@@ -50,11 +50,11 @@ unread mail, unless the user says `--force`.
 ## Watch and read
 
 ```bash
-rex-amq-adapter epic list --fields session_id,name,dir,lifecycle,hand_back,narrative,progress
-rex-amq-adapter epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
-rex-amq-adapter epic show <session_id> --fields lifecycle,obligations,hand_back
-rex-amq-adapter epic link <session_id>        # link an Epic to this session's Hub
-rex-amq-adapter epic unlink <session_id>      # revoke that link
+corex epic list --fields session_id,name,dir,lifecycle,hand_back,narrative,progress
+corex epic list --include-closed --closed-within 24h --fields session_id,name,lifecycle,progress
+corex epic show <session_id> --fields lifecycle,obligations,hand_back
+corex epic link <session_id>        # link an Epic to this session's Hub
+corex epic unlink <session_id>      # revoke that link
 ```
 
 Outside a personal pane, pass `--hub` or `--personal`.
@@ -66,16 +66,16 @@ which alone sets how many Slices run, in what order or side by side, and how
 the review goes and each finding is ruled. What only this adapter adds:
 
 - When run-goal calls for a reviewer, summon it:
-  `rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
+  `corex agent summon reviewer --grant <grant file> --kind todo --subject "<Slice>" --body @<brief>`,
   naming each branch and its base.
 - Record each stage change in the view (below).
-- End with `rex-amq-adapter epic handback @<file>`.
+- End with `corex epic handback @<file>`.
 
 On "council" (a score after it, "council 9", is the bar), fix known issues and
 run the checks first, then:
 
 ```bash
-rex-amq-adapter agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
+corex agent summon reviewer --council --cwd <worktree> --grant <file> --kind review_request --subject "<task>" --body "<the request>"
 ```
 
 One seat per harness of the reviewer's routing, each answering
@@ -83,13 +83,13 @@ One seat per harness of the reviewer's routing, each answering
 while a seat reads the checkout. Record the scores, seat by round, in the PR
 description; a bar still unmet after run-goal's follow-up goes to the human with the
 open findings. The reply format is in the reviewer's role prompt
-(`rex-amq-adapter crew show --role reviewer --text`).
+(`corex crew show --role reviewer --text`).
 
 ## The lead's view
 
 ```bash
-rex-amq-adapter epic refresh --input - --fields as_of,progress     # also --progress, --summary, --dry-run
-rex-amq-adapter epic messages --ids <id>,<id> --max-body-bytes 4096   # read session mail, receipt-free
+corex epic refresh --input - --fields as_of,progress     # also --progress, --summary, --dry-run
+corex epic messages --ids <id>,<id> --max-body-bytes 4096   # read session mail, receipt-free
 ```
 
 The lead keeps `summary` and Slice `progress` current: pipe JSON to
@@ -111,7 +111,7 @@ When run-goal reaches its hand-back, the lead records its whole final report (re
 Changed, Found) as the session's hand-back:
 
 ```bash
-rex-amq-adapter epic handback @report.md --op-id <id>
+corex epic handback @report.md --op-id <id>
 ```
 
 A new hand-back replaces the last (`-` reads stdin) under a new `seq`; the
@@ -122,15 +122,15 @@ asks for comes back to the lead.
 
 With `--crew design` an `architect` leads, read-only, with no `run-goal`. It
 follows the design crew's conventions
-(`rex-amq-adapter crew show design --text`): it holds its own harness's seat
+(`corex crew show design --text`): it holds its own harness's seat
 and convenes the rest with `agent summon architect --council --cwd <dir>`, or
 one seat at a time with `--harness <other>`; drafts `spec.md` and goal files
 outside the repository; and hands them back byte for byte:
 
 ```bash
-rex-amq-adapter epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md
-rex-amq-adapter epic artifacts <session_id> --seq 2
-rex-amq-adapter epic materialize <session_id> --into <dir> --seq 2   # --seq 0 is the latest
+corex epic handback @report.md --artifact spec.md=@/tmp/design/spec.md --artifact 01-cache.md=@/tmp/design/01-cache.md
+corex epic artifacts <session_id> --seq 2
+corex epic materialize <session_id> --into <dir> --seq 2   # --seq 0 is the latest
 ```
 
 At most 16 artifacts, 256 KiB each, 1 MiB in all. A file changed since
@@ -140,8 +140,8 @@ At most 16 artifacts, 256 KiB each, 1 MiB in all. A file changed since
 ## After a Rex restart: revive
 
 ```bash
-rex-amq-adapter epic revive <session_id> --dry-run   # who would resume where; nothing written
-rex-amq-adapter epic revive <session_id> --asked "<the user's words>" --op-id <id>
+corex epic revive <session_id> --dry-run   # who would resume where; nothing written
+corex epic revive <session_id> --asked "<the user's words>" --op-id <id>
 ```
 
 It resumes each agent that died, in its own block, by its latest conversation,
@@ -151,11 +151,11 @@ revived (exit 5).
 ## Hub
 
 ```bash
-rex-amq-adapter hub list                                   # ME_HUB, else config.toml hub_dirs, else ~/me
-rex-amq-adapter hub inbox --since <next_since> --wait 5m   # what the Hub's Epics told the Operator
-rex-amq-adapter hub send <session_id> --body "<the user's words>" --op-id <id>   # a new topic for the Epic's lead
-rex-amq-adapter hub reply <seq> --body "<the user's words>" --op-id <id>   # answer an inbox entry
-rex-amq-adapter hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
+corex hub list                                   # ME_HUB, else config.toml hub_dirs, else ~/me
+corex hub inbox --since <next_since> --wait 5m   # what the Hub's Epics told the Operator
+corex hub send <session_id> --body "<the user's words>" --op-id <id>   # a new topic for the Epic's lead
+corex hub reply <seq> --body "<the user's words>" --op-id <id>   # answer an inbox entry
+corex hub notify --ref inbox:42 --event-id inbox-42 --summary "<hint>"
 ```
 
 `hub inbox` needs no Rex. It keeps each hand-back once (`handback`, its body

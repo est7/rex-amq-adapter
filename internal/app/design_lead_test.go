@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/store"
 )
 
 // epicLead maps each crew to the role that leads its Epic: a design Epic's
@@ -236,7 +236,7 @@ func TestDesignBrief(t *testing.T) {
 			for _, want := range []string{
 				"read-only",
 				"design crew's conventions",
-				"rex-amq-adapter agent summon architect --council --cwd " + dir + " --grant ",
+				"corex agent summon architect --council --cwd " + dir + " --grant ",
 				"--kind brainstorm",
 				"`spec.md`", "`NN-<slug>.md`", "never in the repository",
 				"lint_goal.py",
@@ -244,7 +244,7 @@ func TestDesignBrief(t *testing.T) {
 				"only to fix located factual errors, every one known in a single revision, never for a policy dissent",
 				"at most three revisions, and each revision needs a new round on its new sha256",
 				"After the round on the last revision `spec.md` is final", "each factual error still open, verbatim, as a known defect",
-				"rex-amq-adapter epic handback @",
+				"corex epic handback @",
 				"--artifact spec.md=@",
 				goal,
 			} {

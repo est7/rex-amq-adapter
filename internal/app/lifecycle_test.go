@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
 )
 
 // realAmqEnv is fixture plus an amq Queue and an injector script, for the
 // paths that send mail and start and retire wakers. The Queue is amq.Fake, so
-// these tests run where amq is not installed (CI); REX_AMQ_REAL=1 runs them
+// these tests run where amq is not installed (CI); COREX_REAL=1 runs them
 // against amq itself, the oracle the fake is held to.
 func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 	t.Helper()
@@ -28,13 +28,13 @@ func realAmqEnv(t *testing.T, term *fakeTerm) Env {
 		t.Fatal(err)
 	}
 	e.SelfBin = injector
-	if os.Getenv("REX_AMQ_REAL") != "1" {
+	if os.Getenv("COREX_REAL") != "1" {
 		e.AMQ = &amq.Fake{}
 		return e
 	}
 	amqBin, err := amq.ResolveBin()
 	if err != nil {
-		t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		t.Fatalf("COREX_REAL=1 but %v", err)
 	}
 	e.AMQ = amq.CLI{Bin: amqBin}
 	// Wakers a test started under its root are stopped with it, so test runs
@@ -64,7 +64,7 @@ func unwrapQueue(q Queue) Queue {
 
 // hookQueue intercepts selected Queue operations on any Queue implementation
 // (amq.Fake or amq.CLI) so fault-injection and race-scheduling tests run under
-// both the default fake and REX_AMQ_REAL=1.
+// both the default fake and COREX_REAL=1.
 type hookQueue struct {
 	Queue
 	beforeEnsureMailbox  func(root, handle string) error
@@ -365,11 +365,11 @@ func TestWakerStartsWhenTheBinaryLivesInAGroupWritableDir(t *testing.T) {
 }
 
 // needsAmq skips a test that exercises what only amq does (why), not the
-// adapter's use of the Queue, unless it runs against amq (REX_AMQ_REAL=1).
+// adapter's use of the Queue, unless it runs against amq (COREX_REAL=1).
 func needsAmq(t *testing.T, e Env, why string) {
 	t.Helper()
 	if _, ok := unwrapQueue(e.AMQ).(*amq.Fake); ok {
-		t.Skip("needs " + why + ", which amq.Fake does not emulate: run with REX_AMQ_REAL=1")
+		t.Skip("needs " + why + ", which amq.Fake does not emulate: run with COREX_REAL=1")
 	}
 }
 
@@ -383,12 +383,12 @@ func noOpenObligations(e Env) {
 
 // realBin is the amq binary e runs, for a test that calls amq itself or wraps
 // it in a fault-injecting script; under the fake such a test is skipped and
-// runs with REX_AMQ_REAL=1.
+// runs with COREX_REAL=1.
 func realBin(t *testing.T, e Env) string {
 	t.Helper()
 	c, ok := unwrapQueue(e.AMQ).(amq.CLI)
 	if !ok {
-		t.Skip("needs amq itself (it runs or wraps the binary): run with REX_AMQ_REAL=1")
+		t.Skip("needs amq itself (it runs or wraps the binary): run with COREX_REAL=1")
 	}
 	return c.Bin
 }

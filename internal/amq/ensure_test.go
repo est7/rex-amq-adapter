@@ -15,17 +15,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // realAmq is the installed amq binary. Without one the test skips, except
-// under REX_AMQ_REAL=1, which promises real amq and so fails instead.
+// under COREX_REAL=1, which promises real amq and so fails instead.
 func realAmq(t *testing.T) string {
 	t.Helper()
 	bin, err := ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skip(err)
 	}

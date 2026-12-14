@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // Black-box regressions of the detection boundary (OWL-37 goal 02). They use
@@ -135,7 +135,7 @@ func wrapEnv(t *testing.T, box string, submit bool) (Env, *wrapTerm) {
 // doorbell just pasted. A doorbell left soft-wrapped in the box, by either
 // path and at either width, is ours and erased.
 func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
-	left := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/homebrew/bin/rex-amq-adapter")
+	left := core.MailSentence(1, []core.Sender{core.ClassifySender(core.SenderVerdict{})}, "/opt/homebrew/bin/corex")
 	edits := map[string]struct {
 		cols int
 		edit func(string) string
@@ -148,7 +148,7 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		// The genuine row ends exactly at the box's edge; the edit breaks it
 		// where a box two cells narrower would.
 		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "unread from", "unread\u00a0from", 1) }},
-		"a newline where a narrower box wraps": {60, func(s string) string {
+		"a newline where a narrower box wraps": {50, func(s string) string {
 			return strings.Replace(s, "mail drain --include-body", "mail drain\n--include-body", 1)
 		}},
 	}
@@ -207,11 +207,11 @@ func TestAnAmbiguouslyWrappedDoorbellIsNeitherErasedNorTakenForGone(t *testing.T
 		selfBin string
 		rises   bool
 	}{
-		{40, "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", true},
-		{40, "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", false},
+		{30, "/opt/homebrew/opt/corex/bin/corex", true},
+		{30, "/opt/homebrew/opt/corex/bin/corex", false},
 		// A wrap swallows both spaces of a run in the path.
-		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/rex-amq-adapter", true},
-		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/rex-amq-adapter", false},
+		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/corex", true},
+		{42, "/Users/alex/Development/Active/Toolchain/Binaries/Rex  Tools/Archive/Experimental/LongNamedBundle/Contents/corex", false},
 	} {
 		rises := tc.rises
 		e, term := wrapEnv(t, "", false)

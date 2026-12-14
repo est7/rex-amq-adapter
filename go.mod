@@ -1,4 +1,4 @@
-module github.com/est7/rex-amq-adapter
+module github.com/loaful/corex
 
 go 1.27
 

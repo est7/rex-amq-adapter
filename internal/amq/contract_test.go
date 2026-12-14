@@ -45,8 +45,8 @@ func targets(t *testing.T) []contractTarget {
 		func(_ context.Context, root, h string) (WakeState, error) { return f.Waker(root, h), nil },
 		func(_ *testing.T, root, h string) { f.Kill(root, h) }}}
 	bin, err := ResolveBin()
-	if err != nil && os.Getenv("REX_AMQ_REAL") == "1" {
-		t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+	if err != nil && os.Getenv("COREX_REAL") == "1" {
+		t.Fatalf("COREX_REAL=1 but %v", err)
 	}
 	if err == nil {
 		out = append(out, contractTarget{"amq", CLI{Bin: bin},
@@ -243,11 +243,11 @@ func TestQueueContractMultiRecipient(t *testing.T) {
 // An override that names no binary is an error, so a run without amq skips
 // its real-amq tests instead of failing each one on a missing executable.
 func TestResolveBinRejectsAMissingOverride(t *testing.T) {
-	t.Setenv("REX_AMQ_AMQ", filepath.Join(t.TempDir(), "no-amq"))
+	t.Setenv("COREX_AMQ", filepath.Join(t.TempDir(), "no-amq"))
 	if bin, err := ResolveBin(); err == nil {
 		t.Fatalf("resolved %q for a path that does not exist", bin)
 	}
-	t.Setenv("REX_AMQ_AMQ", t.TempDir())
+	t.Setenv("COREX_AMQ", t.TempDir())
 	if bin, err := ResolveBin(); err == nil {
 		t.Fatalf("resolved directory %q as amq", bin)
 	}

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 var t0 = time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)

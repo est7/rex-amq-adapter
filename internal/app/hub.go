@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/hub"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/hub"
+	"github.com/loaful/corex/internal/store"
 )
 
 // HubDirs resolves the user's Hub directories (internal/hub): ME_HUB, then
@@ -105,7 +105,7 @@ func admissionRefused(f core.SessionFacts, h core.Handle, from, to, reason strin
 		err.With("policy_conflict", true)
 	}
 	if reason == core.ReasonSessionPure {
-		err.WithNext(`rex-amq-adapter epic open <name> --cwd <dir> --asked "<the user's words>"`).
+		err.WithNext(`corex epic open <name> --cwd <dir> --asked "<the user's words>"`).
 			WithHint("a question the user wants to watch in a pane beside the personal agent is a consult: " + core.ConsultOpenCommand + " (L2); an Epic (L3) is for multi-agent work")
 	}
 	return err

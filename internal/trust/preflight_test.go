@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A root covers the projects strictly under it: not itself, not a sibling
@@ -43,7 +43,7 @@ func TestTrustPreflightGrantsUnderARootOnly(t *testing.T) {
 	gitInit(t, repoDir)
 	err := g.Preflight(ctx, repoDir, core.Claude, core.Codex, core.Claude)
 	var u Untrusted
-	if !errors.As(err, &u) || u.Root != repoDir || len(u.Asking) != 2 || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "rex-amq-adapter trust grant "+repoDir) {
+	if !errors.As(err, &u) || u.Root != repoDir || len(u.Asking) != 2 || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "corex trust grant "+repoDir) {
 		t.Fatalf("%v %+v", err, u)
 	}
 	for _, f := range []string{g.Stores.Claude, g.Stores.Codex, g.logPath()} {

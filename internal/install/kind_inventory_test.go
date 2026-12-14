@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // installedHooks is what setup must write into a kind's hook file: check

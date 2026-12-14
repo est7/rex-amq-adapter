@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/store"
 )
 
 // grantWorld is an Epic opening whose lead's first hook (SessionStart, on
@@ -118,7 +118,7 @@ func TestOpenEpicGrantNotarizesGoalAndAskedTogether(t *testing.T) {
 		t.Errorf("lead brief %q", brief)
 	}
 	a := <-done
-	grantLine := "Grant: " + res.GrantPath + " (user's words relayed verbatim by personal claude-01, recorded by rex-amq-adapter)"
+	grantLine := "Grant: " + res.GrantPath + " (user's words relayed verbatim by personal claude-01, recorded by corex)"
 	if a.err != nil || !strings.HasSuffix(a.notice, "Goal: "+goal+"\n"+grantLine) {
 		t.Fatalf("the lead's start notice (%v) does not end with its Goal and Grant lines:\n%s", a.err, a.notice)
 	}

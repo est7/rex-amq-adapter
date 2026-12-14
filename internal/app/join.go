@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Joined is what join made of the agent: its record, its pane label, and the
@@ -69,7 +69,7 @@ func (e Env) Join(ctx context.Context, loc Location, crewName, role string) (Joi
 		}
 	}
 	if rest := othersNeeded(c.Members, rec.Role); len(rest) > 0 {
-		out.Briefing += fmt.Sprintf("\n\nCrew %s is %s; it still needs %s. Start each in a new tab of this session: `rex-amq-adapter agent summon <role> --subject \"<task>\" --body \"<brief>\" --kind todo --asked \"<the user's words>\"` (or `--grant <file>`), or `rex run -s \"$REX_SESSION\" --label \"<role> | <task>\" --focus=false -c \"$PWD\" -- <agent> \"<brief>\"` then `rex-amq-adapter agent await <block>`.",
+		out.Briefing += fmt.Sprintf("\n\nCrew %s is %s; it still needs %s. Start each in a new tab of this session: `corex agent summon <role> --subject \"<task>\" --body \"<brief>\" --kind todo --asked \"<the user's words>\"` (or `--grant <file>`), or `rex run -s \"$REX_SESSION\" --label \"<role> | <task>\" --focus=false -c \"$PWD\" -- <agent> \"<brief>\"` then `corex agent await <block>`.",
 			c.Name, strings.Join(c.Members, ", "), strings.Join(rest, ", "))
 	}
 	return out, nil
@@ -230,7 +230,7 @@ func (e Env) joinPlan(ctx context.Context, loc Location, crewName, role string) 
 			return joinPlan{}, err
 		}
 		if !found {
-			return joinPlan{}, fault.New(fault.NotFound, "no crew %q: `rex-amq-adapter crew list` lists them", name).With("kind", "crew")
+			return joinPlan{}, fault.New(fault.NotFound, "no crew %q: `corex crew list` lists them", name).With("kind", "crew")
 		}
 		c.Name = name
 		if role == "" {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func (p Paths) policyPath(id string) string { return filepath.Join(p.SessionDir(id), "policy.json") }

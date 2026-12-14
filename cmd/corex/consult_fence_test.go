@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The fence through the real bootstrap: a binary built with its own fence
@@ -29,12 +29,12 @@ func TestConsultBootstrapFence(t *testing.T) {
 	}
 	fence := filepath.Join(scratch, "fence")
 	bin := filepath.Join(scratch, "adapter")
-	build := exec.Command("go", "build", "-ldflags", "-X github.com/est7/rex-amq-adapter/internal/app.FenceRoot="+fence, "-o", bin, ".")
+	build := exec.Command("go", "build", "-ldflags", "-X github.com/loaful/corex/internal/app.FenceRoot="+fence, "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	home := isolate(t)
-	state := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	state := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: state}}
 	if err := s.PutConsult(store.ConsultReceipt{ID: "rcpt", State: store.ConsultBound, Server: "unix:///x", SessionID: "session:s", Window: "window:w", Block: "block:b", Harness: "claude", OpenedAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 		"run() { label=$1; shift; out=$(\"$@\" trust grant /tmp --dry-run --json 2>&1); echo \"$label exit=$? $out\" >>'" + results + "'; }\n" +
 		"run inherited '" + bin + "'\n" +
 		"run env-i env -i '" + bin + "'\n" +
-		"run other-state env REX_AMQ_ADAPTER_HOME='" + filepath.Join(home, "other") + "' HOME='" + filepath.Join(home, "other") + "' '" + bin + "'\n" +
+		"run other-state env COREX_HOME='" + filepath.Join(home, "other") + "' HOME='" + filepath.Join(home, "other") + "' '" + bin + "'\n" +
 		"( sh -c 'sleep 0' ; run grandchild '" + bin + "' )\n"
 	if err := os.WriteFile(probe, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestConsultBootstrapFence(t *testing.T) {
 	if err != nil || !ok || r.Process.PID == 0 || r.Process.StartTime == 0 {
 		t.Fatalf("the receipt's process: %+v %v %v", r, ok, err)
 	}
-	entries, _ := os.ReadDir(filepath.Join(fence, "rex-amq-consult-"+strconv.Itoa(os.Getuid())))
+	entries, _ := os.ReadDir(filepath.Join(fence, "corex-consult-"+strconv.Itoa(os.Getuid())))
 	if len(entries) != 1 {
 		t.Fatalf("fence entries %v", entries)
 	}

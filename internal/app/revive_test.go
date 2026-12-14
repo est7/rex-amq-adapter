@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Conversation ids of the revive world's agents, shaped as Pi writes them.
@@ -403,7 +403,7 @@ func TestReviveLauncherCarriesUnattendedAndLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(b)
-	want := "exec 'env' 'ME_UNATTENDED=1' 'REX_AMQ_MODEL=anthropic/claude-opus' 'REX_AMQ_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
+	want := "exec 'env' 'ME_UNATTENDED=1' 'COREX_MODEL=anthropic/claude-opus' 'COREX_EFFORT=high' 'pi' '--model' 'anthropic/claude-opus' '--thinking' 'high' '--session' '" + orchSID + "' "
 	if !strings.Contains(body, want) || !strings.Contains(body, "cd -- '"+w.dir+"' || exit 1") || !strings.Contains(body, "rm -- '"+script+"' 2>/dev/null || exit 0") {
 		t.Errorf("launcher:\n%s\nwant %s", body, want)
 	}

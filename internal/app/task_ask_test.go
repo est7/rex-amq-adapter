@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func promptNotice(t *testing.T, e Env, kind core.Kind, event string, in HookInput) string {

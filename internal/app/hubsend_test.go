@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // relayWorld is a real amq root with the Hub hub: session:e its Epic (its
@@ -320,7 +320,7 @@ func TestOperatorSendOpIDSerializesAndFailsClosedOnUnresolvedAttempt(t *testing.
 		t.Fatalf("unresolved DeliveryAttempted retry: got %v, want failed_precondition", err)
 	}
 	// Simulate the orphan AMQ child landing the relay in agy-05's inbox.
-	msg := "---json\n{\"schema\":1,\"id\":\"relay-orphan-1\",\"from\":\"agy-05\",\"to\":[\"agy-05\"],\"thread\":\"hub/e/unres\",\"subject\":\"operator hub:3: hold on\",\"created\":\"2026-11-24T00:00:00Z\",\"context\":{\"rex_amq_adapter_delivery\":{\"token\":\"tok-op-unres\"}}}\n---\nhold on\n"
+	msg := "---json\n{\"schema\":1,\"id\":\"relay-orphan-1\",\"from\":\"agy-05\",\"to\":[\"agy-05\"],\"thread\":\"hub/e/unres\",\"subject\":\"operator hub:3: hold on\",\"created\":\"2026-11-24T00:00:00Z\",\"context\":{\"corex_delivery\":{\"token\":\"tok-op-unres\"}}}\n---\nhold on\n"
 	if err := os.WriteFile(filepath.Join(amq.Inbox(e.Paths.Root(), "agy-05"), "relay-orphan-1.md"), []byte(msg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestOperatorSendOpIDCorruptSidecarWithOrphanChildFailsClosed(t *testing.T) 
 			t.Cleanup(func() { _ = releaseOrphan() })
 
 			e.AMQ = orphan
-			rc := []byte(`{"rex_amq_adapter_hub":{"hub":"` + hub + `","seq":1},"rex_amq_adapter_delivery":{"token":"tok-op-corrupt-orphan"}}`)
+			rc := []byte(`{"corex_hub":{"hub":"` + hub + `","seq":1},"corex_delivery":{"token":"tok-op-corrupt-orphan"}}`)
 			_, _, _ = e.post(ctx, Outgoing{
 				From: "agy-05", To: []core.Handle{"agy-05"}, Check: true, Context: rc,
 				Op:   core.Operation{Kind: core.OpOperatorRelay, System: true, Hub: hubKey},

@@ -10,16 +10,16 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The fence registry. The fence must hold whatever environment a consult's
-// process runs with: REX_AMQ_ADAPTER_HOME and HOME pick the state
+// process runs with: COREX_HOME and HOME pick the state
 // directory, and a child that rewrites them (or runs under env -i) would
 // otherwise read another directory's receipts and pass as the user. So
 // every consult bootstrap also records its process under a directory no
-// variable names: /tmp/rex-amq-consult-<uid>, owned by this user and
+// variable names: /tmp/corex-consult-<uid>, owned by this user and
 // private to it. Each entry is the bootstrap's incarnation. An entry stays
 // until that process is gone, whatever its receipt says: a process that
 // outlives its closed consult is still the consult's.
@@ -31,7 +31,7 @@ var FenceRoot = "/tmp"
 
 // consultRegistryDir is the fence registry's directory for this user.
 func consultRegistryDir() string {
-	return filepath.Join(FenceRoot, "rex-amq-consult-"+strconv.Itoa(os.Getuid()))
+	return filepath.Join(FenceRoot, "corex-consult-"+strconv.Itoa(os.Getuid()))
 }
 
 // fenceEntry is one consult process in the registry.

@@ -57,12 +57,12 @@ func MatesNotice(mates []Peer) string {
 		names[i] = m.named()
 	}
 	return "Agents beside you in this Rex session: " + strings.Join(names, ", ") +
-		". Reach them with `rex-amq-adapter mail send --to <handle>`."
+		". Reach them with `corex mail send --to <handle>`."
 }
 
 // JoinedNotice tells a session-mate that p started beside it.
 func JoinedNotice(p Peer) string {
-	return fmt.Sprintf("AMQ: %s joined your Rex session. Reach it with `rex-amq-adapter mail send --to %s`.", p.named(), p.Handle)
+	return fmt.Sprintf("AMQ: %s joined your Rex session. Reach it with `corex mail send --to %s`.", p.named(), p.Handle)
 }
 
 // LeadNotice tells an agent that its Epic's lead (Peer.Lead) among mates
@@ -87,7 +87,7 @@ func LeadNotice(mates []Peer) string {
 // amendment: revision k (notarized when amendment am was approved via via),
 // its readable form grant, and the contract it runs ("" for none).
 func GrantRevisionNotice(contract, grant string, k int, am, via string) string {
-	line := fmt.Sprintf("Grant: %s (revision r%d of the user's grant, notarized by rex-amq-adapter when amendment %s was approved via %s; `rex-amq-adapter epic grant` reads it whole)", grant, k, am, via)
+	line := fmt.Sprintf("Grant: %s (revision r%d of the user's grant, notarized by corex when amendment %s was approved via %s; `corex epic grant` reads it whole)", grant, k, am, via)
 	if contract == "" {
 		return line
 	}
@@ -101,11 +101,11 @@ func GrantNotice(contract, grant string, by Handle, role string) string {
 	var line string
 	switch role {
 	case GrantRolePersonal:
-		line = fmt.Sprintf("Grant: %s (user's words relayed verbatim by personal %s, recorded by rex-amq-adapter)", grant, by)
+		line = fmt.Sprintf("Grant: %s (user's words relayed verbatim by personal %s, recorded by corex)", grant, by)
 	case GrantRoleUser:
-		line = fmt.Sprintf("Grant: %s (the user's own words, recorded by rex-amq-adapter when they opened the Epic)", grant)
+		line = fmt.Sprintf("Grant: %s (the user's own words, recorded by corex when they opened the Epic)", grant)
 	default:
-		line = fmt.Sprintf("Grant: %s (user's words relayed verbatim by %s %s, recorded by rex-amq-adapter)", grant, GrantRelayer(role), by)
+		line = fmt.Sprintf("Grant: %s (user's words relayed verbatim by %s %s, recorded by corex)", grant, GrantRelayer(role), by)
 	}
 	if contract == "" {
 		return line
@@ -130,7 +130,7 @@ func UndeliveredNotice(to Handle, occupant *Peer, mates []Peer) string {
 	if beside := MatesNotice(mates); beside != "" {
 		return notice + " " + beside
 	}
-	return notice + " Run `rex-amq-adapter agent list` for the agents in your Rex session."
+	return notice + " Run `corex agent list` for the agents in your Rex session."
 }
 
 // LeadPeerLeft is the mail telling an Epic's lead that p departed. session is
@@ -244,16 +244,16 @@ func conventionsPointer(crew string) string {
 	if name == "" {
 		name = "<crew>"
 	}
-	return "rex-amq-adapter crew show " + name + " --text"
+	return "corex crew show " + name + " --text"
 }
 
 // rolePointer is how the notice names role's prompt when it does not inline
 // it.
 func rolePointer(crew, role string) string {
 	if crew == "" {
-		return "rex-amq-adapter crew show --role " + role + " --text"
+		return "corex crew show --role " + role + " --text"
 	}
-	return "rex-amq-adapter crew show " + crew + " --role " + role + " --text"
+	return "corex crew show " + crew + " --role " + role + " --text"
 }
 
 func prompt(title, text, path string, name bool, pointer string) string {
@@ -408,7 +408,7 @@ func WindowNotesCount(n int) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf("AMQ: %d earlier note(s) about agents joining or leaving your Rex session did not fit here: `rex-amq-adapter agent list` names who is here now.", n)
+	return fmt.Sprintf("AMQ: %d earlier note(s) about agents joining or leaving your Rex session did not fit here: `corex agent list` names who is here now.", n)
 }
 
 // joinSpaced joins the non-empty notices with a space.
@@ -474,5 +474,5 @@ func MatesCount(mates string) string {
 	}
 	list, _, _ := strings.Cut(strings.TrimPrefix(mates, "Agents beside you in this Rex session: "), ". Reach them")
 	n := len(strings.Split(list, "), "))
-	return fmt.Sprintf("%d agent(s) are beside you in this Rex session: `rex-amq-adapter agent list` names them.", n)
+	return fmt.Sprintf("%d agent(s) are beside you in this Rex session: `corex agent list` names them.", n)
 }

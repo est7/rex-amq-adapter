@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // agy runs a subagent as a conversation of its own in the parent's process,

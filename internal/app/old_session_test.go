@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // An Epic the adapter opened before the narrator retired keeps its lead: its

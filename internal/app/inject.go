@@ -6,11 +6,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // InjectRequest is what amq wake passes the injector: the handle to wake and
@@ -342,7 +342,7 @@ func (e Env) clearLeftover(ctx context.Context, rec agent) (core.Outcome, bool) 
 // and SendKeys (block.event) as separate stateless RPCs with no atomic
 // compare-and-erase or screen-generation precondition, so a user keystroke
 // arriving in the residual IPC gap between CaptureVT returning and ctrl+u
-// landing cannot be fenced inside rex-amq-adapter alone.
+// landing cannot be fenced inside corex alone.
 func (e Env) eraseIfOurs(ctx context.Context, rec agent, expected string) (erased bool, surf detect.Verdict, o core.Outcome, ok bool) {
 	if expected == "" {
 		return false, detect.Verdict{}, core.Outcome{}, true

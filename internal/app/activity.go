@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
 )
 
 // ScreenPolicy controls whether assessActivity captures the terminal screen.

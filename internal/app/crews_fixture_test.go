@@ -3,7 +3,7 @@ package app
 import (
 	"testing/fstest"
 
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/crew"
 )
 
 // testCrews is the built-in library plus two crews with a lead and members

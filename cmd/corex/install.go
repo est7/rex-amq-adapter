@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
 // installResult is what install setup, status, and remove return.

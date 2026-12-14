@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 func setTask(t *testing.T, e Env, b, task string) string {

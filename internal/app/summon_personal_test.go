@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A personal agent's summon is refused before anything happens: no pane is
@@ -19,7 +19,7 @@ func TestSummonRefusesAPersonalCallerBeforeAnyPane(t *testing.T) {
 	add(t, e, departed(seed{Handle: "codex-07", Kind: core.Codex, Server: "unix:///fake.sock", BlockID: "block:gone", SessionID: "session:s", Role: "reviewer", AgentPID: 7, AgentSessionID: "thread-7", AdoptedAt: e.Now().Add(-time.Hour), Cwd: t.TempDir()}, e.Now().Add(-time.Minute)))
 	for _, target := range []string{"implementer", "reviewer", "codex-07"} {
 		res := summon(t, e, loc, target, func(r *SummonRequest) { r.Asked = "开个 agent" })
-		if res.Action != "refused" || !strings.Contains(res.Reason, "rex-amq-adapter epic") || res.Mailed || res.Block != "" {
+		if res.Action != "refused" || !strings.Contains(res.Reason, "corex epic") || res.Mailed || res.Block != "" {
 			t.Fatalf("%s: %+v", target, res)
 		}
 	}

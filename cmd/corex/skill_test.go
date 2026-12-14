@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/guide"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/guide"
 )
 
 // Every topic and the index fit what one `skill show` may print (§5.1: a
@@ -29,7 +29,7 @@ func TestSkillTopicSizes(t *testing.T) {
 			t.Errorf("skill show %s --text: %d, %d bytes", tp.Name, r.code, len(r.stdout))
 		}
 	}
-	idx := guide.Index("/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter")
+	idx := guide.Index("/opt/homebrew/opt/corex/bin/corex")
 	if len(idx) > guide.MaxIndex {
 		t.Errorf("index is %d bytes, more than %d:\n%s", len(idx), guide.MaxIndex, idx)
 	}
@@ -48,7 +48,7 @@ func TestSkillTopicSizes(t *testing.T) {
 	// A topic this binary does not have, the old whole-guide one included.
 	for _, stale := range []string{"guide", "nope"} {
 		_, env := machine(t, "skill", "show", stale)
-		if env.Error == nil || env.Error.Code != "not_found" || env.Error.Details["kind"] != "topic" || env.Error.NextAction == nil || *env.Error.NextAction != "rex-amq-adapter skill list" {
+		if env.Error == nil || env.Error.Code != "not_found" || env.Error.Details["kind"] != "topic" || env.Error.NextAction == nil || *env.Error.NextAction != "corex skill list" {
 			t.Errorf("skill show %s: %+v", stale, env.Error)
 		}
 		if topics, _ := env.Error.Details["topics"].([]any); len(topics) != len(want) {
@@ -69,12 +69,12 @@ func TestSkillTopicsTeachEveryAgentCommand(t *testing.T) {
 		if c.Audience != cli.AudienceAgent {
 			continue
 		}
-		if !strings.Contains(text, "rex-amq-adapter "+c.Name()) {
-			t.Errorf("no skill topic teaches `rex-amq-adapter %s`", c.Name())
+		if !strings.Contains(text, "corex "+c.Name()) {
+			t.Errorf("no skill topic teaches `corex %s`", c.Name())
 		}
 	}
 	// No topic teaches a v1 command form, which v:2 refuses.
-	v1 := regexp.MustCompile(`rex-amq-adapter (who|env|title|join|crews|summon|await|retire|collect|send|reply|read|drain|thread|trace|dlq|list|link|unlink|view|hand-back|notify-personal|events|panel|setup|status|remove)\b`)
+	v1 := regexp.MustCompile(`corex (who|env|title|join|crews|summon|await|retire|collect|send|reply|read|drain|thread|trace|dlq|list|link|unlink|view|hand-back|notify-personal|events|panel|setup|status|remove)\b`)
 	if m := v1.FindAllString(text, -1); len(m) > 0 {
 		t.Errorf("topics teach v1 forms: %v", m)
 	}
@@ -110,7 +110,7 @@ func TestEpicTopicDefersTheRunToRunGoal(t *testing.T) {
 			t.Errorf("epic topic restates run-goal's run rules (%q)", restated)
 		}
 	}
-	for _, want := range []string{"which alone sets how many slices run", "`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo"} {
+	for _, want := range []string{"which alone sets how many slices run", "`corex agent summon reviewer --grant <grant file> --kind todo"} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("epic topic lacks %q", want)
 		}

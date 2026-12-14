@@ -10,11 +10,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
 )
 
 // agentRow is an agent as `agent list` returns it: every core.Agent field,
@@ -125,7 +125,7 @@ func agentEnv(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 			}
 			io.WriteString(c.Out.Frames(), prefix+"false\n")
 			f := app.Classify(err)
-			fmt.Fprintf(c.Out.Stderr, "rex-amq-adapter: %s\n", out.Visible(f.Message))
+			fmt.Fprintf(c.Out.Stderr, "corex: %s\n", out.Visible(f.Message))
 			return cli.Result{Streamed: true}, f
 		}
 		io.WriteString(c.Out.Frames(), exports)

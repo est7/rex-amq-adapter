@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/transcript"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/transcript"
 )
 
 // The watchdog's second look at every live agent of a led session,
@@ -41,7 +41,7 @@ func (e Env) health(ctx context.Context, orch agent, s Session, rec agent) error
 	screen := e.screenLines(ctx, rec)
 	desktop, err := e.tellFindings(ctx, orch, s, rec, tail, h, screen)
 	for _, text := range desktop {
-		e.desktop("rex-amq-adapter", text)
+		e.desktop("corex", text)
 	}
 	return err
 }
@@ -221,7 +221,7 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		if err := e.markTurnError(ctx, rec); err != nil {
 			// Unmarked, the agent would be routed further error notices
 			// though it may be unable to act: the user hears instead.
-			e.desktop("rex-amq-adapter", summary+" (turn-error flag failed: "+err.Error()+")")
+			e.desktop("corex", summary+" (turn-error flag failed: "+err.Error()+")")
 			return err
 		}
 	}
@@ -231,12 +231,12 @@ func (e Env) reportTurnError(ctx context.Context, kind core.Kind, loc Location, 
 		return ok && e.flagged(cand)
 	})
 	if !found {
-		e.desktop("rex-amq-adapter", summary)
+		e.desktop("corex", summary)
 		return nil
 	}
 	subject, body := core.ErrorNotice(peerOf(rec), code, detail, why, tail)
 	if err := e.sendSystem(ctx, rec.Handle, to.Handle, subject, body); err != nil {
-		e.desktop("rex-amq-adapter", summary+" (mail to "+string(to.Handle)+" failed)")
+		e.desktop("corex", summary+" (mail to "+string(to.Handle)+" failed)")
 		return err
 	}
 	return nil

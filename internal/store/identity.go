@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
 )
 
 // An agent's state has two owners, so that what it is and where it runs
@@ -213,7 +213,7 @@ const (
 	DepartSessionEnd = "session_end" // the harness ended the session
 	DepartReplaced   = "replaced"    // another agent or session took the block
 	DepartEpicClosed = "epic_closed" // the personal agent closed its Epic's session
-	DepartRetired    = "retired"     // a session-mate retired it as finished (rex-amq-adapter agent retire)
+	DepartRetired    = "retired"     // a session-mate retired it as finished (corex agent retire)
 )
 
 // Departure is how a lease ends.

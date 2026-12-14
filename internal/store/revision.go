@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A running Epic's grant changes only through an amendment: an Operator
@@ -480,7 +480,7 @@ func (rec Revision) Markdown() string {
 	} else {
 		b.WriteString("- contract: (none)\n- contract_sha256: (none)\n")
 	}
-	b.WriteString("- recorded_by: rex-amq-adapter (read-only; written once when the amendment was approved)\n\n")
+	b.WriteString("- recorded_by: corex (read-only; written once when the amendment was approved)\n\n")
 	b.WriteString("## The words with the proposal, relayed verbatim\n\n")
 	quote(&b, p.Words, "(none relayed with the proposal)")
 	b.WriteString("\n## The words with the approval, relayed verbatim\n\n")

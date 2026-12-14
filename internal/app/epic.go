@@ -10,12 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/trust"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // An Epic is one Rex session: a lead that owns its goal and starts any peers
@@ -367,7 +367,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 		if _, found, err := e.Crews(dir).Crew(crewName); err != nil {
 			return EpicResult{}, err
 		} else if !found {
-			return EpicResult{}, fmt.Errorf("%w: no crew %q in %s: `rex-amq-adapter crew list` lists them", ErrUsage, crewName, dir)
+			return EpicResult{}, fmt.Errorf("%w: no crew %q in %s: `corex crew list` lists them", ErrUsage, crewName, dir)
 		}
 	}
 	physical, err := filepath.EvalSymlinks(dir)
@@ -608,7 +608,7 @@ func (e Env) OpenEpicFor(ctx context.Context, op Operator, r EpicRequest) (EpicR
 	res := EpicResult{SessionID: session, Lead: EpicLead{Role: lead, EpicAgent: EpicAgent{Block: blocks[0], harness: kind}}, OpID: r.OpID, Hub: o.hub.Dir(), NoHub: o.noHub(),
 		Worktree: wt, NoWorktree: plan.none, WorktreeBase: wtBase}
 	if res.NoHub {
-		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `rex-amq-adapter hub add DIR`, or ~/me links one)\n", session)
+		fmt.Fprintf(Diagnostics, "no Hub directory is configured: the Epic %s opened unlinked (--hub DIR, `corex hub add DIR`, or ~/me links one)\n", session)
 	}
 	var errs []error
 	if policyErr != nil {
@@ -797,10 +797,10 @@ func leadBrief(kind core.Kind, g epicGrant, crewName, dir string) string {
 		"Done when every DONE WHEN line holds on fresh evidence, or when every Slice left is blocked " +
 		"(a thrash fuse, a Boundaries item, or a Slice it builds on) and the hand-back lists each under Blocked on me. " +
 		"run-goal sets the Slices and their review; when it calls for a reviewer, summon it with " +
-		"`rex-amq-adapter agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
-		"and end with `rex-amq-adapter epic handback @<file>`. " +
-		"Keep the Epic's view current: when a Slice changes stage, record it with `rex-amq-adapter epic refresh` " +
-		"(`rex-amq-adapter skill show epic --text`, \"The lead's view\")."
+		"`corex agent summon reviewer --grant <grant file> --kind todo --subject … --body …`, naming each branch and its base, " +
+		"and end with `corex epic handback @<file>`. " +
+		"Keep the Epic's view current: when a Slice changes stage, record it with `corex epic refresh` " +
+		"(`corex skill show epic --text`, \"The lead's view\")."
 	if kind == core.Claude {
 		run = "/goal " + run
 	}
@@ -827,11 +827,11 @@ func designBrief(g epicGrant, dir string) string {
 	}
 	return "You lead a design Epic: a read-only deliberation that ends in drafts, not code. " + ask + "\n\n" +
 		"1. Chair it by the design crew's conventions (your start notice carries them): seal your own proposal first, broadcast every proposal verbatim, relay the debate, and draft `spec.md`.\n" +
-		"2. Convene the council of architects beside you: `rex-amq-adapter agent summon architect --council --cwd " + dir + " --grant <the path on the Grant: line of your start notice> --kind brainstorm --subject \"<the question in a few words>\" --body @<the question file>`. You hold your own harness's seat; one architect starts on each other harness.\n" +
+		"2. Convene the council of architects beside you: `corex agent summon architect --council --cwd " + dir + " --grant <the path on the Grant: line of your start notice> --kind brainstorm --subject \"<the question in a few words>\" --body @<the question file>`. You hold your own harness's seat; one architect starts on each other harness.\n" +
 		"3. Edit nothing in " + dir + ", and let no member edit it: read it, and probe only outside it. Draft `spec.md` and one goal file per Goal (`NN-<slug>.md`) in a run directory or a temporary directory of your own, never in the repository.\n" +
 		"4. Check each goal file with make-goal's linter (`python3 <make-goal skill dir>/scripts/lint_goal.py <file>`) and fix every FAIL.\n" +
 		"5. Run the closing round: send every seat the final `spec.md` path and its sha256; each answers `sign-off <sha256>` or a dissent of at most five lines, which the report includes verbatim. Change `spec.md` after it only to fix located factual errors, every one known in a single revision, never for a policy dissent: at most three revisions, and each revision needs a new round on its new sha256. After the round on the last revision `spec.md` is final, and the report lists each factual error still open, verbatim, as a known defect.\n" +
-		"6. Hand back the report and the drafts byte for byte: `rex-amq-adapter epic handback @<report file> --artifact spec.md=@<draft dir>/spec.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
+		"6. Hand back the report and the drafts byte for byte: `corex epic handback @<report file> --artifact spec.md=@<draft dir>/spec.md --artifact 01-<slug>.md=@<draft dir>/01-<slug>.md` (one --artifact per file). The user's personal agent materializes them; a revision the user asks for comes back to you, and you hand back again."
 }
 
 // notarize keeps g for session as the personal agent by relayed it: a piped

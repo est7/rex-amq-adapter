@@ -84,7 +84,7 @@ const MaxMailSenders = 3
 // doorbell, every harness hook reply, Pi wakeups, and SessionNotice's unread
 // tail). count is the number of distinct eligible unread messages; senders are
 // their provenance-classified tokens; cmd is the drain command resolved per S7
-// ("rex-amq-adapter" when PATH resolves to this binary, else absolute SelfBin).
+// ("corex" when PATH resolves to this binary, else absolute SelfBin).
 func MailSentence(count int, senders []Sender, cmd string) string {
 	if count <= 0 {
 		return ""
@@ -129,7 +129,7 @@ func MailSentence(count int, senders []Sender, cmd string) string {
 
 // shellCommandWord quotes cmd for POSIX /bin/sh command position only when it
 // contains spaces or shell metacharacters (including '=' which at command
-// position would be parsed as an assignment). Bare "rex-amq-adapter" and
+// position would be parsed as an assignment). Bare "corex" and
 // ordinary slash-delimited install paths stay unquoted verbatim. Any
 // non-printable byte stays inside the returned string so PrintableASCII still
 // rejects it.

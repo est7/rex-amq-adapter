@@ -3,7 +3,7 @@ package app
 import (
 	"errors"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/fault"
 )
 
 // ErrNoRexClient is an operation on a record refused because no Rex client

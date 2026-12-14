@@ -1,4 +1,4 @@
-// Command rex-amq-adapter lets coding agents in Rex terminals message each
+// Command corex lets coding agents in Rex terminals message each
 // other over AMQ. See docs/design.md.
 //
 // Every public command is declared once in the registry (commands.go) and
@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
 )
 
 func main() {
@@ -60,7 +60,7 @@ func protect(c *cli.Ctx, f func() int) (code int) {
 				p.Verb = c.Cmd.Name()
 			}
 			path := writeCrash(p.Verb, p.TraceID, r, debug.Stack())
-			code = p.Fail(fault.New(fault.Internal, "rex-amq-adapter crashed: %v", r).With("crash_dump", path))
+			code = p.Fail(fault.New(fault.Internal, "corex crashed: %v", r).With("crash_dump", path))
 		}
 	}()
 	return f()

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
 )
 
 // stuckWorld is an Epic session led by orch-01 in block:g, codex (the peer) in
@@ -19,7 +19,7 @@ import (
 // injector to record the reason.
 func stuckWorld(t *testing.T, box, state string, history bool) (Env, *fakeTerm, agent, Session, *time.Time) {
 	t.Helper()
-	t.Setenv("REX_AMQ_ADAPTER_NO_DESKTOP", "1")
+	t.Setenv("COREX_NO_DESKTOP", "1")
 	term := &fakeTerm{state: state, submit: true, box: box,
 		windows: map[string]string{block: "window:1", "block:g": "window:1"},
 		tabs:    map[string]string{"window:1": "Work"},

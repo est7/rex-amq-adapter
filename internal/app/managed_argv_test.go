@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/loaful/corex/internal/amq"
 )
 
 func TestManagedMailRejectsHiddenRoutingOverrides(t *testing.T) {

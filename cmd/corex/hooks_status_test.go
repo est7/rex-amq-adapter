@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
 // status names each Codex hook still waiting for approval, the fix (/hooks),

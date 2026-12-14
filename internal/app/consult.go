@@ -10,12 +10,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/detect"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/detect"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Hub L2 consult: the Operator opens a consultant in a tab of a live Hub
@@ -705,7 +705,7 @@ func (e Env) consultOfBlock(ctx context.Context, op Operator, block string) (sto
 		return store.ConsultReceipt{}, err
 	}
 	i := slices.IndexFunc(rs, func(r store.ConsultReceipt) bool { return block != "" && r.Bound() && r.Block == block })
-	notFound := fault.New(fault.NotFound, "no consult runs in block %s (`rex-amq-adapter consult list` lists them)", block).With("kind", "block")
+	notFound := fault.New(fault.NotFound, "no consult runs in block %s (`corex consult list` lists them)", block).With("kind", "block")
 	if i < 0 {
 		return store.ConsultReceipt{}, notFound
 	}
@@ -791,7 +791,7 @@ func (e Env) consultAtRest(ctx context.Context, rcpt store.ConsultReceipt) error
 	return fault.New(fault.Busy, "%s: the consultant is not at rest (%s); wait for it to finish", ErrRefused, why).
 		WithCause(ErrRefused).With("reason", "not_at_rest").
 		WithHint("--force closes it anyway; use it only when the user says to close it while it works").
-		WithNext("rex-amq-adapter consult close " + rcpt.Block + " --force")
+		WithNext("corex consult close " + rcpt.Block + " --force")
 }
 
 // consultUnrest says how a consult's harness is not at rest, from one full

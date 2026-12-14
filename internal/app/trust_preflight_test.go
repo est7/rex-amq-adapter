@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
 // gitRepo makes a git repository with no origin under parent.
@@ -49,7 +49,7 @@ func TestOpenEpicTrustPreflightRefusesBeforeAnySession(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := e.OpenEpic(ctx, loc, EpicRequest{Name: "x", Dir: repo, Goal: goal})
-	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "rex-amq-adapter trust grant "+repo) {
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "untrusted_folder") || !strings.Contains(err.Error(), "corex trust grant "+repo) {
 		t.Fatalf("err %v", err)
 	}
 	if len(term.sessions_) != 0 || claudeTrusts(t, e, repo) || trustLog(t, e) != "" {

@@ -6,7 +6,7 @@ import (
 )
 
 // The tests run amq themselves too; the identity of an agent running them
-// (eval "$(rex-amq-adapter env)") must not stand for theirs. Run as the
+// (eval "$(corex env)") must not stand for theirs. Run as the
 // git-slot stub (gitslot_stub_test.go), the binary is that stub instead.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(gitSlotStubEnv); dir != "" {

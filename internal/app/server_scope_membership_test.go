@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // otherServer is a second Rex server whose session and block ids equal the

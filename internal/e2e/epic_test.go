@@ -54,7 +54,7 @@ func TestPersonalAgentOpensAnEpic(t *testing.T) {
 		res.Lead.Handle != w.handleOf("lead") {
 		t.Fatalf("result %+v\n%s", res, w.dump())
 	}
-	links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "links", "*.json"))
+	links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "corex", "links", "*.json"))
 	if len(links) != 1 {
 		t.Fatalf("links %v", links)
 	}
@@ -162,7 +162,7 @@ func TestPersonalAgentClosesAnEpic(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(w.root(), "agents", orch)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the closed Epic's lead kept its mailbox: %v", err)
 	}
-	if links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "links", "*.json")); len(links) != 0 {
+	if links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "corex", "links", "*.json")); len(links) != 0 {
 		t.Errorf("links left: %v", links)
 	}
 }
@@ -226,7 +226,7 @@ func TestExternalOperatorOpensAndClosesAnEpic(t *testing.T) {
 	if _, err := w.rexErr("session", "inspect", res.Session); err == nil {
 		t.Errorf("the Epic's session %s is still there", res.Session)
 	}
-	if links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "links", "*.json")); len(links) != 0 {
+	if links, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "corex", "links", "*.json")); len(links) != 0 {
 		t.Errorf("links left: %v", links)
 	}
 }

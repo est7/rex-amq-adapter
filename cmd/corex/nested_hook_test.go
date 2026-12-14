@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/out"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
 )
 
 // F14 through the public command: a Codex hook whose process descends from
@@ -28,9 +28,9 @@ func TestNestedHarnessHookExitsZeroAndLeavesTheOwner(t *testing.T) {
 	if err := os.WriteFile(rexBin, []byte("#!/bin/sh\necho \"$*\" >>'"+calls+"'\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", rexBin)
-	t.Setenv("REX_AMQ_AMQ", "/usr/bin/false")
-	t.Setenv("REX_AMQ_ADAPTER_HOME", dir)
+	t.Setenv("COREX_REX", rexBin)
+	t.Setenv("COREX_AMQ", "/usr/bin/false")
+	t.Setenv("COREX_HOME", dir)
 	t.Setenv("REX_SERVER", "unix:///test.sock")
 	t.Setenv("REX_SESSION", "session:1")
 	t.Setenv("REX_BLOCK", "block:pane")

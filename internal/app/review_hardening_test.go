@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // An adoption that died between PutIdentity and AcquireLease leaves an
@@ -66,7 +66,7 @@ func TestStartTimeOfAReusedPIDIsRefreshedAtAPrompt(t *testing.T) {
 	plant(t, e, seed{Handle: "codex-01", Kind: core.Codex, Server: fakeServer, BlockID: block, AgentPID: os.Getpid(), AgentSessionID: "same-thread"})
 	st := selfStart(t)
 	reacquire(t, e, "codex-01", func(l *store.Lease) { l.Incarnation.StartTime = st - 1 })
-	e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid(), Name: "rex-amq-adapter"}}, nil }
+	e.Ancestors = func() ([]proc, error) { return []proc{{PID: os.Getpid(), Name: "corex"}}, nil }
 	if _, err := e.Hook(context.Background(), EventPrompt, core.Codex, Location{Block: block}, HookInput{SessionID: "same-thread"}); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestSessionEndOwnershipOfALateCodexEndNeedsAncestry(t *testing.T) {
 	owner, old := sbAgent(t), sbAgent(t)
 	plant(t, e, seed{Handle: "codex-01", Kind: core.Codex, Server: fakeServer, BlockID: block, AgentPID: owner.Process.Pid, AgentSessionID: "same-thread"})
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: os.Getpid(), Name: "rex-amq-adapter"}, {PID: old.Process.Pid, Name: "codex"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: old.Process.Pid, Name: "codex"}}, nil
 	}
 	if _, err := e.Hook(context.Background(), EventSessionEnd, core.Codex, Location{Block: block}, HookInput{SessionID: "same-thread"}); err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestSessionEndOwnershipOfALateCodexEndNeedsAncestry(t *testing.T) {
 	}
 	// The owner's own end, placed by its ancestry, releases it.
 	e.Ancestors = func() ([]proc, error) {
-		return []proc{{PID: os.Getpid(), Name: "rex-amq-adapter"}, {PID: owner.Process.Pid, Name: "codex"}}, nil
+		return []proc{{PID: os.Getpid(), Name: "corex"}, {PID: owner.Process.Pid, Name: "codex"}}, nil
 	}
 	if _, err := e.Hook(context.Background(), EventSessionEnd, core.Codex, Location{Block: block}, HookInput{SessionID: "same-thread"}); err != nil {
 		t.Fatal(err)

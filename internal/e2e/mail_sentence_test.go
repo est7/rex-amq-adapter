@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
+	"github.com/loaful/corex/internal/amq"
 )
 
 // AC 7 (S7) end-to-end on the real binary, real Rex server, and real amq wake
 // waker:
-//   - A hook reply resolves bare "rex-amq-adapter" iff the hook process's PATH
+//   - A hook reply resolves bare "corex" iff the hook process's PATH
 //     resolves that name to this exact binary (including a symlink), and the
 //     absolute path otherwise (stale copy, older build, missing, empty PATH).
 //   - A real doorbell inject resolves against the waker's PATH (inherited from
@@ -25,9 +25,9 @@ import (
 func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	w := newWorld(t)
 
-	// Put a copy of the built binary at <selfDir>/rex-amq-adapter under
+	// Put a copy of the built binary at <selfDir>/corex under
 	// t.TempDir() (outside /tmp) so it has the real bare basename
-	// "rex-amq-adapter" and its own unique inode.
+	// "corex" and its own unique inode.
 	binBase := t.TempDir()
 	rawBin, err := os.ReadFile(w.adapter)
 	if err != nil {
@@ -37,7 +37,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	if err := os.MkdirAll(selfDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	selfBin := filepath.Join(selfDir, "rex-amq-adapter")
+	selfBin := filepath.Join(selfDir, "corex")
 	if err := os.WriteFile(selfBin, rawBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	if err := os.MkdirAll(symDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(selfBin, filepath.Join(symDir, "rex-amq-adapter")); err != nil {
+	if err := os.Symlink(selfBin, filepath.Join(symDir, "corex")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,7 +59,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	if err := os.MkdirAll(copyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(copyDir, "rex-amq-adapter"), rawBin, 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(copyDir, "corex"), rawBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -67,7 +67,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	if err := os.MkdirAll(oldDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(oldDir, "rex-amq-adapter"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, "corex"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -88,7 +88,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 	unreadCount := 1
 
 	// Helper to run the real selfBin with explicit PATH, REX_SERVER,
-	// REX_AMQ_REX, and REX_AMQ_AMQ.
+	// COREX_REX, and COREX_AMQ.
 	runSelf := func(t *testing.T, pathEnv string, extraEnv []string, stdin string, args ...string) (string, int) {
 		t.Helper()
 		cmd := exec.Command(selfBin, args...)
@@ -103,8 +103,8 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			"PATH="+pathEnv,
 			"ADAPTER="+selfBin,
 			"REX_SERVER="+w.server,
-			"REX_AMQ_REX="+w.rexBin,
-			"REX_AMQ_AMQ="+w.amqBin,
+			"COREX_REX="+w.rexBin,
+			"COREX_AMQ="+w.amqBin,
 		)
 		env = append(env, extraEnv...)
 		cmd.Env = env
@@ -172,7 +172,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			}
 			wantCmd := selfReal
 			if tc.wantBare {
-				wantCmd = "rex-amq-adapter"
+				wantCmd = "corex"
 			}
 			want := fmt.Sprintf("AMQ: 1 unread from unverified. Run %s mail drain --include-body", wantCmd)
 			if doc.HookSpecificOutput.AdditionalContext != want {
@@ -231,7 +231,7 @@ func TestS7PathCommandResolutionInRealHookAndWakerInject(t *testing.T) {
 			})
 			wantCmd := selfReal
 			if tc.wantBare {
-				wantCmd = "rex-amq-adapter"
+				wantCmd = "corex"
 			}
 			want := fmt.Sprintf("AMQ: %d unread from unverified. Run %s mail drain --include-body", unreadCount, wantCmd)
 			if line != want {
@@ -262,7 +262,7 @@ func TestS5ControlByteInInstallPathFailsRealInjectBinary(t *testing.T) {
 	if err := os.MkdirAll(badDir, 0o755); err != nil {
 		t.Fatalf("mkdir control-byte dir: %v", err)
 	}
-	badBin := filepath.Join(badDir, "rex-amq-adapter")
+	badBin := filepath.Join(badDir, "corex")
 	if err := os.WriteFile(badBin, rawBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -275,13 +275,13 @@ func TestS5ControlByteInInstallPathFailsRealInjectBinary(t *testing.T) {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "PATH=", "REX_SERVER="+w.server, "REX_AMQ_REX="+w.rexBin, "REX_AMQ_AMQ="+w.amqBin)
+	env = append(env, "PATH=", "REX_SERVER="+w.server, "COREX_REX="+w.rexBin, "COREX_AMQ="+w.amqBin)
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("expected non-zero exit for control-byte install path; output:\n%s", out)
 	}
-	if !strings.Contains(string(out), "AMQ_INJECT_PROGRESS=failed\n") || !strings.Contains(string(out), "rex-amq-adapter: invalid_doorbell:") {
+	if !strings.Contains(string(out), "AMQ_INJECT_PROGRESS=failed\n") || !strings.Contains(string(out), "corex: invalid_doorbell:") {
 		t.Fatalf("stderr marker mismatch:\n%s", out)
 	}
 	if strings.Contains(w.got("alice"), "AMQ: ") {

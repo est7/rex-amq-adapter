@@ -129,7 +129,7 @@ func TestRexRestartKeepsTheHandleMailAndEpic(t *testing.T) {
 	epic.split("peer", "implementer")
 	w.ready("peer")
 	peer := w.handleOf("peer")
-	lifecycles, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "rex-amq-adapter", "sessions", "*", "lifecycle.json"))
+	lifecycles, _ := filepath.Glob(filepath.Join(w.root(), "extensions", "corex", "sessions", "*", "lifecycle.json"))
 	if len(lifecycles) != 1 {
 		t.Fatalf("lifecycles %v\n%s", lifecycles, w.dump())
 	}

@@ -5,10 +5,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
-	"github.com/est7/rex-amq-adapter/internal/trust"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
+	"github.com/loaful/corex/internal/trust"
 )
 
 // trustGate is the user's own trust stores and the adapter's book.

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/app"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // epic refresh validates --progress, --clear-progress, and --input strictly
@@ -25,10 +25,10 @@ func TestEpicRefreshPreIOValidationAndInputContracts(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	state := filepath.Join(t.TempDir(), "state-never-made")
-	t.Setenv("REX_AMQ_ADAPTER_HOME", state)
+	t.Setenv("COREX_HOME", state)
 
 	validJSON := `{"plan_complete":true,"slices":[{"id":"S1","title":"Core","stage":"implementing"}]}`
 	validFile := filepath.Join(t.TempDir(), "progress.json")
@@ -176,7 +176,7 @@ func TestEpicRefreshSchemaAndFieldsProjection(t *testing.T) {
 func TestEpicRefreshCLILeadOnlyGuard(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	for _, a := range []testAgent{
 		{Handle: "agy-02", Kind: core.Agy, Role: "implementer", Server: "unix:///t.sock", BlockID: "block:impl", SessionID: "session:e1", WindowID: "window:1", AgentPID: 999999},
@@ -207,7 +207,7 @@ func TestEpicRefreshCLILeadOnlyGuard(t *testing.T) {
 func TestEpicRefreshRejectsUnknownFieldsBeforeMutation(t *testing.T) {
 	isolate(t)
 	stubTools(t)
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	if err := putAgent(s, testAgent{
 		Handle: "agy-04", Kind: core.Agy, Role: "implementer",
@@ -265,14 +265,14 @@ func TestEpicListCLIProgressProjectionAndClosedFiltering(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 
 	hub, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := store.Store{P: store.Paths{Home: os.Getenv("REX_AMQ_ADAPTER_HOME")}}
+	s := store.Store{P: store.Paths{Home: os.Getenv("COREX_HOME")}}
 	srv := "unix:///t.sock"
 	hubKey := core.NewHubKey(srv, hub)
 	otherHub, err := filepath.EvalSymlinks(t.TempDir())

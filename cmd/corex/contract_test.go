@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/out"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/out"
+	"github.com/loaful/corex/internal/store"
 )
 
 // specExits is §3.4's table, copied from the spec by hand: the oracle the
@@ -87,7 +87,7 @@ func TestExitCodeMap(t *testing.T) {
 		}
 		check(t, []want{c})
 	}
-	t.Setenv("REX_AMQ_REX", filepath.Join(t.TempDir(), "no-rex"))
+	t.Setenv("COREX_REX", filepath.Join(t.TempDir(), "no-rex"))
 	check(t, []want{{[]string{"agent", "list", "--session", s}, 1, "rex_unavailable"}})
 	t.Setenv("ME_UNATTENDED", "1")
 	check(t, []want{{[]string{"trust", "grant", t.TempDir()}, 6, "guard_denied"}})
@@ -216,10 +216,10 @@ func TestPreIOValidation(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	state := filepath.Join(t.TempDir(), "state-never-made")
-	t.Setenv("REX_AMQ_ADAPTER_HOME", state)
+	t.Setenv("COREX_HOME", state)
 	// An agent shell would be refused by the human guard instead: run as
 	// the human so validation is what answers.
 	cases := 0
@@ -293,8 +293,8 @@ func TestHumanGate(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	var gated []*cli.Command
 	for _, cmd := range registry().Commands {
 		if cmd.Guard == cli.GuardHuman {
@@ -357,7 +357,7 @@ func TestHumanGate(t *testing.T) {
 	}
 	// A pane that holds a live agent, and a process descending from one,
 	// are agents however the environment was trimmed.
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	if err := putAgent(s, testAgent{Handle: "claude-07", Kind: core.Claude, Role: core.PersonalRole, Server: "unix:///t.sock", BlockID: "block:pane",
 		SessionID: "session:1", WindowID: "window:1", AgentPID: 999999}); err != nil {
@@ -387,8 +387,8 @@ func TestOperatorGuard(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	var gated []*cli.Command
 	for _, cmd := range registry().Commands {
 		if cmd.Guard == cli.GuardOperator || cmd.Guard == cli.GuardOperatorOrSelf {
@@ -460,7 +460,7 @@ func TestOperatorGuard(t *testing.T) {
 	}
 	admitted("the user's shell", nil)
 
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	epic := "session:epic"
 	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "claude-02"}); err != nil {
@@ -530,8 +530,8 @@ func TestApproverGuard(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	var names []string
 	for _, cmd := range registry().Commands {
 		if cmd.Guard == cli.GuardApprover {
@@ -573,7 +573,7 @@ func TestApproverGuard(t *testing.T) {
 		refused(v+" outside Rex", "human_only")
 		t.Setenv(v, "")
 	}
-	home := os.Getenv("REX_AMQ_ADAPTER_HOME")
+	home := os.Getenv("COREX_HOME")
 	s := store.Store{P: store.Paths{Home: home}}
 	epic := "session:epic"
 	if err := s.PutSessionPolicy(store.SessionPolicy{Kind: store.PolicyEpic, SessionID: epic, Server: "unix:///t.sock", LeadRole: "implementer", LeadHandle: "claude-02"}); err != nil {
@@ -633,7 +633,7 @@ func TestInjectArgvUnchanged(t *testing.T) {
 		t.Fatalf("waker target %+v", tgt)
 	}
 	progress := regexp.MustCompile(`^AMQ_INJECT_PROGRESS=[a-z_]+\n`)
-	root := filepath.Join(os.Getenv("REX_AMQ_ADAPTER_HOME"), "amq-root")
+	root := filepath.Join(os.Getenv("COREX_HOME"), "amq-root")
 	for _, c := range []struct {
 		args []string
 		want string // the progress line
@@ -650,7 +650,7 @@ func TestInjectArgvUnchanged(t *testing.T) {
 		}
 	}
 	// The wrong argc answers with v1's exact bytes.
-	if r := invoke(t, "", "inject", "a", "b"); r.code != 1 || r.stdout != "" || r.stderr != "AMQ_INJECT_PROGRESS=failed\nrex-amq-adapter: inject: want <handle> <root> <payload>\n" {
+	if r := invoke(t, "", "inject", "a", "b"); r.code != 1 || r.stdout != "" || r.stderr != "AMQ_INJECT_PROGRESS=failed\ncorex: inject: want <handle> <root> <payload>\n" {
 		t.Errorf("wrong argc: %d %q", r.code, r.stderr)
 	}
 }
@@ -726,12 +726,12 @@ func TestOutputModes(t *testing.T) {
 	if env.Meta.TraceID != "trace-a" {
 		t.Errorf("trace id %q", env.Meta.TraceID)
 	}
-	t.Setenv("REX_AMQ_ADAPTER_TRACE_ID", "trace-b")
+	t.Setenv("COREX_TRACE_ID", "trace-b")
 	if _, env := machine(t, "version"); env.Meta.TraceID != "trace-b" {
-		t.Errorf("REX_AMQ_ADAPTER_TRACE_ID does not win: %q", env.Meta.TraceID)
+		t.Errorf("COREX_TRACE_ID does not win: %q", env.Meta.TraceID)
 	}
 	r := invoke(t, "", "nonesuch", "--text")
-	if r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, "rex-amq-adapter: unknown command") || strings.Contains(r.stderr, "\x1b") {
+	if r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, "corex: unknown command") || strings.Contains(r.stderr, "\x1b") {
 		t.Errorf("--text failure: %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	if r := invoke(t, "", "version", "--json", "--text"); r.code != 2 {
@@ -753,8 +753,8 @@ func TestHubInboxReadsWithRexDown(t *testing.T) {
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\ntouch "+marker+"\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REX_AMQ_REX", stub)
-	t.Setenv("REX_AMQ_AMQ", stub)
+	t.Setenv("COREX_REX", stub)
+	t.Setenv("COREX_AMQ", stub)
 	hub, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

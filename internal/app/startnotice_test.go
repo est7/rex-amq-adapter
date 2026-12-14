@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/store"
 )
 
 // receiptWorld is an Epic session whose lead and one worker are recorded,
@@ -78,7 +78,7 @@ func TestGrantReceipt(t *testing.T) {
 	e, contract, lead, worker := receiptWorld(t, "", implementerRole, asked)
 	n := startNoticeOf(e, lead, nil, 0)
 	for _, want := range []string{
-		"Grant receipt (recorded by rex-amq-adapter",
+		"Grant receipt (recorded by corex",
 		"- relayed_by: claude-01 (personal agent)",
 		"- grant_path: " + e.Paths.GrantPath(lead.SessionID),
 		"- contract_path: " + contract,
@@ -90,7 +90,7 @@ func TestGrantReceipt(t *testing.T) {
 			t.Errorf("complete receipt lacks %q:\n%s", want, n)
 		}
 	}
-	grantLine := "Grant: " + e.Paths.GrantPath(lead.SessionID) + " (user's words relayed verbatim by personal claude-01, recorded by rex-amq-adapter)"
+	grantLine := "Grant: " + e.Paths.GrantPath(lead.SessionID) + " (user's words relayed verbatim by personal claude-01, recorded by corex)"
 	if !strings.HasSuffix(n, "Goal: "+contract+"\n"+grantLine) {
 		t.Errorf("the notice does not end with its Goal and Grant lines:\n%s", n)
 	}
@@ -108,7 +108,7 @@ func TestGrantReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	n = startNoticeOf(e, lead, nil, 0)
-	for _, want := range []string{"- contract_sha256_ok: false", "- complete: false", "- next_action: rex-amq-adapter epic grant " + lead.SessionID} {
+	for _, want := range []string{"- contract_sha256_ok: false", "- complete: false", "- next_action: corex epic grant " + lead.SessionID} {
 		if !strings.Contains(n, want) {
 			t.Errorf("changed-contract receipt lacks %q:\n%s", want, n)
 		}
@@ -130,7 +130,7 @@ func grantReceiptOverflowAndInjection(t *testing.T) {
 	if l := core.ContextLen(n); l > core.StartBudget {
 		t.Fatalf("notice is %d, budget %d", l, core.StartBudget)
 	}
-	if !strings.Contains(n, "- complete: false") || !strings.Contains(n, "- next_action: rex-amq-adapter epic grant "+lead.SessionID) || !strings.Contains(n, "- contract_sha256_ok: true") {
+	if !strings.Contains(n, "- complete: false") || !strings.Contains(n, "- next_action: corex epic grant "+lead.SessionID) || !strings.Contains(n, "- contract_sha256_ok: true") {
 		t.Errorf("overflow receipt:\n%s", n)
 	}
 	if strings.Contains(n, "Only touch the docs") || strings.Contains(n, "NEVER MERGE") {
@@ -233,7 +233,7 @@ func TestStartNoticeBudget(t *testing.T) {
 	if l := core.ContextLen(n); l > core.StartBudget {
 		t.Fatalf("design lead: %d", l)
 	}
-	if !regexp.MustCompile("run `rex-amq-adapter crew show design( --role architect)? --text` before you start").MatchString(n) {
+	if !regexp.MustCompile("run `corex crew show design( --role architect)? --text` before you start").MatchString(n) {
 		t.Errorf("a built-in prompt that did not fit is not named by its command:\n%s", n)
 	}
 

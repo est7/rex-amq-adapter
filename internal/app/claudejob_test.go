@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A Claude Code supervisor fixture: block:tui is the terminal that started
@@ -266,7 +266,7 @@ func TestCallerOfABackgroundJob(t *testing.T) {
 	// terminal session's under this test process.
 	shell := w.e
 	shell.Ancestors = func() ([]proc, error) {
-		return []proc{{os.Getpid(), "rex-amq-adapter"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
+		return []proc{{os.Getpid(), "corex"}, {999990, "zsh"}, {w.jobPID, "claude"}}, nil
 	}
 	if _, err := shell.Caller(ctx, here(jobSess)); err == nil {
 		t.Error("an unadopted job was given a location")

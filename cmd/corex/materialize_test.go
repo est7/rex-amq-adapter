@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/est7/rex-amq-adapter/internal/app"
+	"github.com/loaful/corex/internal/app"
 )
 
 // Writing into an existing directory is a non-atomic batch, file by file,

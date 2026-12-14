@@ -7,7 +7,7 @@ import (
 	"os"
 	"slices"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // sessionVars are the variables each harness sets afresh in its tool shells,

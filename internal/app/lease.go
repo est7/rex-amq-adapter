@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // maxAncestors bounds the walk up the process tree.

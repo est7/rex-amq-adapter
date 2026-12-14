@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/install"
 )
 
 // The black-box cases of an Epic's slot acquisition (OWL-38): every slot an

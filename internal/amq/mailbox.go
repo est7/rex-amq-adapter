@@ -73,7 +73,7 @@ func (h Header) ContextOf(key string, v any) bool {
 
 // SystemLabel marks mail the adapter sends in an agent's name (a report, a
 // notice): the agent did not write it, so it is never bounced to it.
-const SystemLabel = "rex-amq-adapter"
+const SystemLabel = "corex"
 
 // System reports whether the adapter sent the message.
 func (h Header) System() bool { return slices.Contains(h.Labels, SystemLabel) }

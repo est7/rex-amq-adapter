@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
 )
 
 // envOf reads the assignments of cmd's env prefix, as a launched agent's
@@ -161,7 +161,7 @@ func TestSummonReviewerFamilyFollowsTheModels(t *testing.T) {
 	// A user table that routes reviewers only to Antigravity on a Claude model.
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	writeFile(t, filepath.Join(xdg, "rex-amq-adapter", "crews", crew.RoutingFile), "[role.reviewer]\nharness = [\"agy\"]\nagy = { model = \"claude-opus-4\" }\n")
+	writeFile(t, filepath.Join(xdg, "corex", "crews", crew.RoutingFile), "[role.reviewer]\nharness = [\"agy\"]\nagy = { model = \"claude-opus-4\" }\n")
 	e3, term3, loc3 := summonWorld(t)
 	e3.Crews = crew.Load
 	if res := summon(t, e3, loc3, "reviewer", func(r *SummonRequest) { r.Asked = "review it" }); res.Action != "refused" || !strings.Contains(res.Reason, "family known to differ") || len(term3.launches) != 0 {
@@ -252,7 +252,7 @@ func writeFile(t *testing.T, p, text string) {
 func TestSummonResumeLaunchKeepsALaunchOnTheDefaults(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	user := filepath.Join(xdg, "rex-amq-adapter", "crews", crew.RoutingFile)
+	user := filepath.Join(xdg, "corex", "crews", crew.RoutingFile)
 	writeFile(t, user, "[role.implementer]\nharness = [\"claude\"]\n")
 	e, term, loc := summonWorld(t)
 	e.Crews = crew.Load
@@ -280,7 +280,7 @@ func TestSummonResumeLaunchKeepsALaunchOnTheDefaults(t *testing.T) {
 func TestSummonReviewerChecksASingleRoutedHarnessIsInstalled(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	writeFile(t, filepath.Join(xdg, "rex-amq-adapter", "crews", crew.RoutingFile), "[role.reviewer]\nharness = [\"codex\"]\ncodex = { model = \"gpt-6-astra\" }\n")
+	writeFile(t, filepath.Join(xdg, "corex", "crews", crew.RoutingFile), "[role.reviewer]\nharness = [\"codex\"]\ncodex = { model = \"gpt-6-astra\" }\n")
 	e, term, loc := summonWorld(t)
 	e.Crews = crew.Load
 	e.LookPath = installedOnly(core.Claude)

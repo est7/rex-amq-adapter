@@ -3,9 +3,9 @@ package main
 import (
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/cli"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/guide"
+	"github.com/loaful/corex/internal/cli"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/guide"
 )
 
 // skillTopic is one topic of the agent guide as `skill list` lists it.
@@ -22,7 +22,7 @@ func skillList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	for _, t := range guide.Topics() {
 		items = append(items, skillTopic{Topic: t.Name, Summary: t.Summary, Bytes: t.Size})
 	}
-	return cli.Result{Data: cli.List[skillTopic]{Items: items, Total: len(items)}, Human: line(guide.Index("rex-amq-adapter"))}, nil
+	return cli.Result{Data: cli.List[skillTopic]{Items: items, Total: len(items)}, Human: line(guide.Index("corex"))}, nil
 }
 
 // skillShow prints one topic, or without a topic the index. A topic the
@@ -31,14 +31,14 @@ func skillList(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 func skillShow(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	name := in.Arg("topic")
 	if name == "" {
-		md := guide.Index("rex-amq-adapter")
+		md := guide.Index("corex")
 		return cli.Result{Data: map[string]any{"topic": "", "topics": guide.Names(), "markdown": md}, Markdown: md}, nil
 	}
 	t, ok := guide.Find(name)
 	if !ok {
 		names := guide.Names()
 		return cli.Result{}, fault.New(fault.NotFound, "no skill topic %s; the topics are %s", name, strings.Join(names, ", ")).
-			With("kind", "topic").With("topics", names).WithNext("rex-amq-adapter skill list")
+			With("kind", "topic").With("topics", names).WithNext("corex skill list")
 	}
 	return cli.Result{Data: map[string]any{"topic": t.Name, "markdown": t.Markdown}, Markdown: t.Markdown}, nil
 }
@@ -57,7 +57,7 @@ func schemaCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {
 	if cmd := r.Find(words...); cmd != nil {
 		return cli.Result{Data: cmd.Info()}, nil
 	}
-	return cli.Result{}, cli.Usage(c.Cmd, "no command %q: `rex-amq-adapter schema` lists every command", strings.Join(words, " "))
+	return cli.Result{}, cli.Usage(c.Cmd, "no command %q: `corex schema` lists every command", strings.Join(words, " "))
 }
 
 func versionCmd(c *cli.Ctx, in cli.Input) (cli.Result, error) {

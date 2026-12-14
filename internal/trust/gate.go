@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fsutil"
-	"github.com/est7/rex-amq-adapter/internal/install"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fsutil"
+	"github.com/loaful/corex/internal/install"
 )
 
 // Stores locates each harness's own trust store. The caller resolves it
@@ -690,10 +690,10 @@ func (u Untrusted) Error() string {
 		who = append(who, fmt.Sprintf("%s (%s)", v.Harness, v.Why))
 	}
 	if u.Distrusted != "" {
-		return fmt.Sprintf("%s: %s would stop on a folder-trust dialog in %s, and %s records that you do not trust it, so no trust root grants it; if you trust it now, run `rex-amq-adapter trust grant %s`",
+		return fmt.Sprintf("%s: %s would stop on a folder-trust dialog in %s, and %s records that you do not trust it, so no trust root grants it; if you trust it now, run `corex trust grant %s`",
 			ReasonUntrusted, strings.Join(who, ", "), u.Dir, u.Distrusted, u.Root)
 	}
-	return fmt.Sprintf("%s: %s would stop on a folder-trust dialog in %s, and no trust root covers %s; give the trust with `rex-amq-adapter trust grant %s` (or declare a parent with `rex-amq-adapter trust root add <dir>`)",
+	return fmt.Sprintf("%s: %s would stop on a folder-trust dialog in %s, and no trust root covers %s; give the trust with `corex trust grant %s` (or declare a parent with `corex trust root add <dir>`)",
 		ReasonUntrusted, strings.Join(who, ", "), u.Dir, u.Root, u.Root)
 }
 

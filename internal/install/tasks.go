@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 	toml "github.com/pelletier/go-toml/v2"
 )
 

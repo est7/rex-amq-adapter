@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // A Hub's personal agents share its Epics (C26): a doorbell no Epic owns

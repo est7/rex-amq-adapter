@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/store"
 )
 
 // A Hub's inbox (store.AppendHubInbox) keeps what its Epics told the
@@ -205,7 +205,7 @@ func (e Env) latestHandBackSeq(session string) (int, error) {
 
 // deliveryContextKey names, in a message's context, the Hub inbox entry it
 // delivers (its Delivery token).
-const deliveryContextKey = "rex_amq_adapter_delivery"
+const deliveryContextKey = "corex_delivery"
 
 type deliveryContext struct {
 	Token string `json:"token"`

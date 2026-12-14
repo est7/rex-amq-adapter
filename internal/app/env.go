@@ -13,11 +13,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/amq"
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/crew"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/amq"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/crew"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Terminal is the part of Rex the adapter drives; rex.Client implements it.
@@ -213,7 +213,7 @@ type HookInput struct {
 	// Other harnesses' hooks cannot know it; the block's foreground process
 	// is used for them.
 	AgentPID int `json:"agent_pid"`
-	// SummonToken is REX_AMQ_SUMMON in the hook's environment: the token a
+	// SummonToken is COREX_SUMMON in the hook's environment: the token a
 	// summon launched this agent with (store.Summon), binding the launch to
 	// this adoption and no other.
 	SummonToken string `json:"-"`

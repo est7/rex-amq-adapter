@@ -42,8 +42,8 @@ func TestCanonicalHandle(t *testing.T) {
 }
 
 func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
-	const bare = "rex-amq-adapter"
-	const abs = "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
+	const bare = "corex"
+	const abs = "/opt/homebrew/opt/corex/bin/corex"
 
 	peer := ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01", To: []Handle{"claude-01"}})
 	codex := ClassifySender(SenderVerdict{Committed: true, Op: OpReply, HasToken: true, From: "codex-07", To: []Handle{"claude-01"}})
@@ -90,72 +90,72 @@ func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
 			count:   1,
 			senders: []Sender{peer},
 			wantFmt: "AMQ: 1 unread from pi-01. Run %s mail drain --include-body",
-			bareLen: 71,
-			absLen:  109,
+			bareLen: 61,
+			absLen:  89,
 		},
 		{
 			name:    "operator relay or amendment",
 			count:   1,
 			senders: []Sender{operator},
 			wantFmt: "AMQ: 1 unread from operator. Run %s mail drain --include-body",
-			bareLen: 74,
-			absLen:  112,
+			bareLen: 64,
+			absLen:  92,
 		},
 		{
 			name:    "hub notify",
 			count:   1,
 			senders: []Sender{hub},
 			wantFmt: "AMQ: 1 unread from hub. Run %s mail drain --include-body",
-			bareLen: 69,
-			absLen:  107,
+			bareLen: 59,
+			absLen:  87,
 		},
 		{
 			name:    "adapter report",
 			count:   1,
 			senders: []Sender{adapter},
 			wantFmt: "AMQ: 1 unread from adapter. Run %s mail drain --include-body",
-			bareLen: 73,
-			absLen:  111,
+			bareLen: 63,
+			absLen:  91,
 		},
 		{
 			name:    "follow-up or no-news reminder",
 			count:   1,
 			senders: []Sender{reminder},
 			wantFmt: "AMQ: 1 unread from reminder. Run %s mail drain --include-body",
-			bareLen: 74,
-			absLen:  112,
+			bareLen: 64,
+			absLen:  92,
 		},
 		{
 			name:    "non-canonical committed handle",
 			count:   1,
 			senders: []Sender{nonCanon},
 			wantFmt: "AMQ: 1 unread from peer. Run %s mail drain --include-body",
-			bareLen: 70,
-			absLen:  108,
+			bareLen: 60,
+			absLen:  88,
 		},
 		{
 			name:    "unverified sender",
 			count:   1,
 			senders: []Sender{unverified},
 			wantFmt: "AMQ: 1 unread from unverified. Run %s mail drain --include-body",
-			bareLen: 76,
-			absLen:  114,
+			bareLen: 66,
+			absLen:  94,
 		},
 		{
 			name:    "5 messages, 5 senders",
 			count:   5,
 			senders: []Sender{unverified, peer, nonCanon, codex, operator},
 			wantFmt: "AMQ: 5 unread from operator, codex-07, pi-01 +2. Run %s mail drain --include-body",
-			bareLen: 94,
-			absLen:  132,
+			bareLen: 84,
+			absLen:  112,
 		},
 		{
 			name:    "every named id vanished",
 			count:   1,
 			senders: nil,
 			wantFmt: "AMQ: 1 unread. Run %s mail drain --include-body",
-			bareLen: 60,
-			absLen:  98,
+			bareLen: 50,
+			absLen:  78,
 		},
 	}
 
@@ -189,12 +189,12 @@ func TestClassifySenderAndMailSentenceAllRowsBothCommandForms(t *testing.T) {
 }
 
 func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
-	if got := MailSentence(0, nil, "rex-amq-adapter"); got != "" {
+	if got := MailSentence(0, nil, "corex"); got != "" {
 		t.Fatalf("count 0 rendered %q, want empty", got)
 	}
 
 	// Zero-value Sender is ignored cleanly.
-	if got := MailSentence(2, []Sender{{}}, "rex-amq-adapter"); got != "AMQ: 2 unread. Run rex-amq-adapter mail drain --include-body" {
+	if got := MailSentence(2, []Sender{{}}, "corex"); got != "AMQ: 2 unread. Run corex mail drain --include-body" {
 		t.Fatalf("zero Sender: got %q", got)
 	}
 
@@ -213,8 +213,8 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	// Duplicate each entry to confirm deduplication and caller slice non-mutation.
 	orig := append([]Sender(nil), all...)
 	dup := append(append([]Sender(nil), all...), all...)
-	got := MailSentence(16, dup, "rex-amq-adapter")
-	want := "AMQ: 16 unread from operator, hub, adapter +5. Run rex-amq-adapter mail drain --include-body"
+	got := MailSentence(16, dup, "corex")
+	want := "AMQ: 16 unread from operator, hub, adapter +5. Run corex mail drain --include-body"
 	if got != want {
 		t.Fatalf("all classes:\ngot  %q\nwant %q", got, want)
 	}
@@ -233,21 +233,21 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "agy-02"}),
 		mk(SenderVerdict{Committed: true, Op: OpSend, System: false, HasToken: false, From: "agy-01", To: []Handle{"agy-01"}}),
 	}
-	got = MailSentence(6, handlesAndTail, "rex-amq-adapter")
-	want = "AMQ: 6 unread from reminder, agy-02, agy-10 +3. Run rex-amq-adapter mail drain --include-body"
+	got = MailSentence(6, handlesAndTail, "corex")
+	want = "AMQ: 6 unread from reminder, agy-02, agy-10 +3. Run corex mail drain --include-body"
 	if got != want {
 		t.Fatalf("reminder + ASCII handles:\ngot  %q\nwant %q", got, want)
 	}
 
 	// Verify peer precedes unverified.
-	got = MailSentence(2, []Sender{mk(SenderVerdict{}), mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "bob"})}, "rex-amq-adapter")
-	want = "AMQ: 2 unread from peer, unverified. Run rex-amq-adapter mail drain --include-body"
+	got = MailSentence(2, []Sender{mk(SenderVerdict{}), mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "bob"})}, "corex")
+	want = "AMQ: 2 unread from peer, unverified. Run corex mail drain --include-body"
 	if got != want {
 		t.Fatalf("peer before unverified:\ngot  %q\nwant %q", got, want)
 	}
 
 	// Verify PrintableASCII boundaries.
-	for _, ok := range []string{"", " ", "~", "AMQ: 1 unread from pi-01. Run rex-amq-adapter mail drain --include-body"} {
+	for _, ok := range []string{"", " ", "~", "AMQ: 1 unread from pi-01. Run corex mail drain --include-body"} {
 		if !PrintableASCII(ok) {
 			t.Errorf("PrintableASCII(%q) = false, want true", ok)
 		}
@@ -259,9 +259,9 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 	}
 
 	// SessionNotice appends MailSentence when non-empty and omits it when empty.
-	tail := MailSentence(1, []Sender{mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}, "rex-amq-adapter")
-	withMail := SessionNotice("codex-02", "reviewer", "/x/rex-amq-adapter", tail)
-	withoutMail := SessionNotice("codex-02", "reviewer", "/x/rex-amq-adapter", "")
+	tail := MailSentence(1, []Sender{mk(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "pi-01"})}, "corex")
+	withMail := SessionNotice("codex-02", "reviewer", "/x/corex", tail)
+	withoutMail := SessionNotice("codex-02", "reviewer", "/x/corex", "")
 	if !strings.HasSuffix(withMail, " "+tail) {
 		t.Errorf("SessionNotice did not append MailSentence tail:\n%s", withMail)
 	}
@@ -277,19 +277,19 @@ func TestMailSentenceOrderingDedupAndEdgeCases(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		{"rex-amq-adapter", "AMQ: 1 unread from pi-01. Run rex-amq-adapter mail drain --include-body"},
-		{"/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run /opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter mail drain --include-body"},
-		{"/Users/me/Library/Application Support/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/Users/me/Library/Application Support/rex-amq-adapter' mail drain --include-body"},
-		{"/tmp/it's here/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/it'\\''s here/rex-amq-adapter' mail drain --include-body"},
-		{"/tmp/a=b/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/a=b/rex-amq-adapter' mail drain --include-body"},
-		{"/tmp/a;echo hi/rex-amq-adapter", "AMQ: 1 unread from pi-01. Run '/tmp/a;echo hi/rex-amq-adapter' mail drain --include-body"},
+		{"corex", "AMQ: 1 unread from pi-01. Run corex mail drain --include-body"},
+		{"/opt/homebrew/opt/corex/bin/corex", "AMQ: 1 unread from pi-01. Run /opt/homebrew/opt/corex/bin/corex mail drain --include-body"},
+		{"/Users/me/Library/Application Support/corex", "AMQ: 1 unread from pi-01. Run '/Users/me/Library/Application Support/corex' mail drain --include-body"},
+		{"/tmp/it's here/corex", "AMQ: 1 unread from pi-01. Run '/tmp/it'\\''s here/corex' mail drain --include-body"},
+		{"/tmp/a=b/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a=b/corex' mail drain --include-body"},
+		{"/tmp/a;echo hi/corex", "AMQ: 1 unread from pi-01. Run '/tmp/a;echo hi/corex' mail drain --include-body"},
 	}
 	for _, qc := range quoteCases {
 		if got := MailSentence(1, sOne, qc.cmd); got != qc.want {
 			t.Errorf("MailSentence(cmd=%q):\ngot  %q\nwant %q", qc.cmd, got, qc.want)
 		}
 	}
-	if bad := MailSentence(1, sOne, "/tmp/bad\x07dir/rex-amq-adapter"); PrintableASCII(bad) {
+	if bad := MailSentence(1, sOne, "/tmp/bad\x07dir/corex"); PrintableASCII(bad) {
 		t.Errorf("control-byte path should still fail PrintableASCII after quoting: %q", bad)
 	}
 }

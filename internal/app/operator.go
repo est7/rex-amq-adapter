@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/fault"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/fault"
+	"github.com/loaful/corex/internal/store"
 )
 
 // The Operator is the one principal that runs an Epic's lifecycle (epic
@@ -219,7 +219,7 @@ func verifiedUnder(rec agent, session string, ancestors []proc) error {
 		f := operatorRefused(GuardOperatorOnly, "%v", stale).
 			WithCause(errors.Join(ErrRefused, stale)).
 			With("stale_lease", true).
-			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `rex-amq-adapter agent collect` in the lease's recorded Rex session or outside Rex")
+			WithHint("the previous agent process exited before its lease was released; let the next hook take it over, or run `corex agent collect` in the lease's recorded Rex session or outside Rex")
 		if stale.RexSession != "" {
 			f.With("lease_session", stale.RexSession)
 		}

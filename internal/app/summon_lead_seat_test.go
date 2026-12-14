@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // leadSeat is a single-seat brainstorm request from the design lead, in

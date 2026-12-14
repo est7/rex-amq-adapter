@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/fault"
+	"github.com/loaful/corex/internal/fault"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
-	"github.com/est7/rex-amq-adapter/internal/rex"
-	"github.com/est7/rex-amq-adapter/internal/store"
+	"github.com/loaful/corex/internal/core"
+	"github.com/loaful/corex/internal/rex"
+	"github.com/loaful/corex/internal/store"
 )
 
 // Retiring is how a session's agent closes a peer whose work is done. A raw
@@ -159,7 +159,7 @@ func (e Env) retireLocked(ctx context.Context, loc Location, r RetireRequest, re
 			return target, on, left, fault.New(fault.Busy, "%s: %s is not at rest (%s); wait for it to finish", ErrRefused, r.Handle, why).
 				WithCause(ErrRefused).With("reason", "not_at_rest").
 				WithHint("--force retires it anyway; use it only when the user says to retire it while it works").
-				WithNext("rex-amq-adapter agent retire " + string(r.Handle) + " --force")
+				WithNext("corex agent retire " + string(r.Handle) + " --force")
 		}
 	}
 	// The binding before anything changes (spec §4.6, R19): a pane that
@@ -243,7 +243,7 @@ func (e Env) retireTarget(caller agent, h core.Handle) (agent, error) {
 		return agent{}, err
 	}
 	if !ok || !placed(caller) || !together(target, caller) {
-		return agent{}, refusal(fault.NotFound, "not_in_session", "no agent %s in your Rex session (`rex-amq-adapter agent list --all` lists them)", h).With("kind", "agent")
+		return agent{}, refusal(fault.NotFound, "not_in_session", "no agent %s in your Rex session (`corex agent list --all` lists them)", h).With("kind", "agent")
 	}
 	if !core.RoleCaps(target.Role).Retirable {
 		return agent{}, fmt.Errorf("%w: %s is the session's %s agent, which retire does not close", ErrRefused, h, target.Role)

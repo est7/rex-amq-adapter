@@ -3,7 +3,7 @@ package app
 import (
 	"fmt"
 
-	"github.com/est7/rex-amq-adapter/internal/core"
+	"github.com/loaful/corex/internal/core"
 )
 
 // An Epic runs unattended (Claim C23): every agent its session launches or

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/est7/rex-amq-adapter/internal/detect"
+	"github.com/loaful/corex/internal/detect"
 )
 
 func set(hs ...Handle) map[Handle]bool {
@@ -146,8 +146,8 @@ func TestOutcomeExitCode(t *testing.T) {
 }
 
 func TestMailSentenceCarriesNoMessageContent(t *testing.T) {
-	d := MailSentence(2, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-02"})}, "/x/rex-amq-adapter")
-	want := `AMQ: 2 unread from claude-02. Run /x/rex-amq-adapter mail drain --include-body`
+	d := MailSentence(2, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-02"})}, "/x/corex")
+	want := `AMQ: 2 unread from claude-02. Run /x/corex mail drain --include-body`
 	if d != want {
 		t.Fatalf("got %q\nwant %q", d, want)
 	}
@@ -193,11 +193,11 @@ func TestMergeAnnouncedDropsDrainedIDs(t *testing.T) {
 }
 
 func TestMailSentenceTeachesAdapterDrainNotBareAmq(t *testing.T) {
-	n := MailSentence(3, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "codex-07"})}, "/x/rex-amq-adapter")
+	n := MailSentence(3, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "codex-07"})}, "/x/corex")
 	if bareAmq.MatchString(n) {
 		t.Errorf("notice teaches bare amq mail, which skips the gateway: %q", n)
 	}
-	want := "AMQ: 3 unread from codex-07. Run /x/rex-amq-adapter mail drain --include-body"
+	want := "AMQ: 3 unread from codex-07. Run /x/corex mail drain --include-body"
 	if n != want {
 		t.Errorf("got %q, want %q", n, want)
 	}
@@ -281,25 +281,25 @@ func TestSessionMatesAreTheOtherAgentsInTheSameSession(t *testing.T) {
 		t.Fatalf("an unknown session has no mates, got %+v", got)
 	}
 	got = []Peer{got[0], got[2]}
-	if s := MatesNotice(got); !strings.Contains(s, "codex-01 (codex), agy-01 (agy)") || !strings.Contains(s, "rex-amq-adapter mail send --to <handle>") {
+	if s := MatesNotice(got); !strings.Contains(s, "codex-01 (codex), agy-01 (agy)") || !strings.Contains(s, "corex mail send --to <handle>") {
 		t.Fatalf("mates notice %q", s)
 	}
 	if MatesNotice(nil) != "" {
 		t.Fatal("no mates must say nothing")
 	}
-	if s := JoinedNotice(got[0]); !strings.Contains(s, "codex-01 (codex) joined") || !strings.Contains(s, "rex-amq-adapter mail send --to codex-01") {
+	if s := JoinedNotice(got[0]); !strings.Contains(s, "codex-01 (codex) joined") || !strings.Contains(s, "corex mail send --to codex-01") {
 		t.Fatalf("joined notice %q", s)
 	}
 }
 
 func TestUndeliveredNoticeSaysOnlyWhatIsKnown(t *testing.T) {
 	alone := UndeliveredNotice("claude-26", nil, nil)
-	if !strings.Contains(alone, "mail to claude-26") || !strings.Contains(alone, "rex-amq-adapter agent list") || strings.Contains(alone, "pane") {
+	if !strings.Contains(alone, "mail to claude-26") || !strings.Contains(alone, "corex agent list") || strings.Contains(alone, "pane") {
 		t.Errorf("alone: %q", alone)
 	}
 	next := Peer{Handle: "claude-33", Kind: Claude}
 	full := UndeliveredNotice("claude-26", &next, []Peer{next})
-	if !strings.Contains(full, "claude-33 (claude) now runs in its pane") || !strings.Contains(full, "Agents beside you") || strings.Contains(full, "rex-amq-adapter agent list") {
+	if !strings.Contains(full, "claude-33 (claude) now runs in its pane") || !strings.Contains(full, "Agents beside you") || strings.Contains(full, "corex agent list") {
 		t.Errorf("replaced: %q", full)
 	}
 }
@@ -587,7 +587,7 @@ func TestLeadNoticeNamesTheLead(t *testing.T) {
 // and the lead's routing line.
 func startParts(role string) (head, tail string) {
 	mates := []Peer{{Handle: "claude-01", Kind: Claude, Role: "implementer", Lead: true}, {Handle: "codex-03", Kind: Codex, Role: "implementer"}, {Handle: "codex-04", Kind: Codex, Role: "qa"}, {Handle: "claude-05", Kind: Claude, Role: "writer"}, {Handle: "claude-06", Kind: Claude, Role: "architect"}}
-	bin := "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
+	bin := "/opt/homebrew/opt/corex/bin/corex"
 	mail := MailSentence(1, []Sender{ClassifySender(SenderVerdict{Committed: true, Op: OpSend, HasToken: true, From: "claude-01"})}, bin)
 	head = SessionNotice("codex-02", role, bin, mail) + " " + MatesNotice(mates) + "\n" + TaskNotice("codex-02", role, bin+" agent title", "review guidance")
 	return head, LeadNotice(mates)

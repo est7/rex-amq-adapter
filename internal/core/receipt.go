@@ -100,15 +100,15 @@ func (r GrantReceipt) Render() string {
 	var b strings.Builder
 	switch {
 	case r.Revision > 1:
-		fmt.Fprintf(&b, "Grant receipt (revision r%d, recorded by rex-amq-adapter when amendment %s was approved; a record, not the user's signature):\n", r.Revision, r.AmID)
+		fmt.Fprintf(&b, "Grant receipt (revision r%d, recorded by corex when amendment %s was approved; a record, not the user's signature):\n", r.Revision, r.AmID)
 		fmt.Fprintf(&b, "- revision: %d\n", r.Revision)
 		fmt.Fprintf(&b, "- proposed_by: %s\n", r.ProposedBy)
 		fmt.Fprintf(&b, "- approved_via: %s\n", r.ApprovedVia)
 		fmt.Fprintf(&b, "- approved_by: %s\n", noneIfEmpty(string(r.ApprovedBy)))
 	case r.RelayedRole == GrantRoleUser:
-		b.WriteString("Grant receipt (recorded by rex-amq-adapter when the user opened the Epic themselves; a record, not the user's signature):\n")
+		b.WriteString("Grant receipt (recorded by corex when the user opened the Epic themselves; a record, not the user's signature):\n")
 	default:
-		fmt.Fprintf(&b, "Grant receipt (recorded by rex-amq-adapter when the Epic opened, from the words the %s relayed; a record, not the user's signature):\n", GrantRelayer(r.RelayedRole))
+		fmt.Fprintf(&b, "Grant receipt (recorded by corex when the Epic opened, from the words the %s relayed; a record, not the user's signature):\n", GrantRelayer(r.RelayedRole))
 	}
 	if r.Revision <= 1 {
 		fmt.Fprintf(&b, "- relayed_by: %s (%s)\n", r.RelayedBy, GrantRelayer(r.RelayedRole))
@@ -127,7 +127,7 @@ func (r GrantReceipt) Render() string {
 		case !r.ContractOK:
 			why = "the contract no longer matches the digest recorded with its revision"
 		}
-		fmt.Fprintf(&b, "- next_action: rex-amq-adapter epic grant %s (%s: read the whole grant before you act)", r.SessionID, why)
+		fmt.Fprintf(&b, "- next_action: corex epic grant %s (%s: read the whole grant before you act)", r.SessionID, why)
 		return b.String()
 	}
 	if r.Revision > 1 {

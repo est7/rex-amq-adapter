@@ -48,10 +48,10 @@ func TestParseWakeCheck(t *testing.T) {
 }
 
 func TestDecideWake(t *testing.T) {
-	w := Waker{InjectVia: "/bin/cur/rex-amq-adapter", Handle: "claude-2", Root: "/root"}
+	w := Waker{InjectVia: "/bin/cur/corex", Handle: "claude-2", Root: "/root"}
 	want := w.Target()
 	old := w
-	old.InjectVia = "/bin/old/rex-amq-adapter"
+	old.InjectVia = "/bin/old/corex"
 	other := old.Target()
 	elsewhere := w
 	elsewhere.Root = "/other-root"
@@ -177,8 +177,8 @@ func TestAmqEnvStripsSessionPins(t *testing.T) {
 func TestAmqEnvAllowsRealCommandsUnderConflictingPins(t *testing.T) {
 	bin, err := ResolveBin()
 	if err != nil {
-		if os.Getenv("REX_AMQ_REAL") == "1" {
-			t.Fatalf("REX_AMQ_REAL=1 but %v", err)
+		if os.Getenv("COREX_REAL") == "1" {
+			t.Fatalf("COREX_REAL=1 but %v", err)
 		}
 		t.Skipf("amq not installed: %v", err)
 	}

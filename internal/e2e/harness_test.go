@@ -26,12 +26,12 @@ import (
 // draws. It adopts itself with a real hook, reports idle, draws an empty box, and for each line typed reports working, appends
 // the line to <name>.got, and reports idle again. Sending it `quit` runs
 // SessionEnd; `crash` exits without running any hook; a line that starts
-// with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs rex-amq-adapter
+// with a noun (`agent ARGS`, `epic ARGS`, `mail ARGS`) runs corex
 // with those words from its shell, its output and exit to <name>.join. With <name>.obey present, a typed AMQ doorbell is obeyed:
 // the command after its "Run " runs from the agent's shell, its output to
 // <name>.drained. Before it reports ready, its tool shell's ME_UNATTENDED
 // ("unset" when it has none) goes to <name>.unattended, the output of
-// rex-amq-adapter agent env --sh to <name>.env, and ME_UNATTENDED after evaluating that
+// corex agent env --sh to <name>.env, and ME_UNATTENDED after evaluating that
 // output to <name>.unattended-env.
 const agentScript = `name=$1
 harness=${2:-claude}
@@ -86,7 +86,7 @@ type world struct {
 	rexBin  string
 	amqBin  string
 	adapter string
-	home    string // REX_AMQ_ADAPTER_HOME
+	home    string // COREX_HOME
 	env     []string
 	// lastBlock is shown when a test fails.
 	lastBlock string
@@ -148,7 +148,7 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	buildOnce.Do(func() {
 		adapterBin = filepath.Join(os.TempDir(), fmt.Sprintf("rae-adapter-%d", os.Getpid()))
-		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/est7/rex-amq-adapter/cmd/rex-amq-adapter").CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", "build", "-o", adapterBin, "github.com/loaful/corex/cmd/corex").CombinedOutput(); err != nil {
 			adapterErr = fmt.Errorf("build adapter: %w\n%s", err, out)
 		}
 	})
@@ -164,27 +164,8 @@ func newWorldWith(t *testing.T, restore bool) *world {
 	config := filepath.Join(dir, "init.lua")
 	script := filepath.Join(dir, "agent.sh")
 	w.write(config, "")
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		// CLAUDE* and the other harnesses' session ids: the agent running the
-		// tests may be a harness session, whose pid and session id must not
-		// stand for the scripted agents'.
-		// ME_UNATTENDED and the other unattended markers: the agent running
-		// the tests may be an Epic's, and the marker an agent shell reads
-		// must come from its own launch.
-		switch name {
-		case "HOME", "SHELL", "XDG_CONFIG_HOME", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ME_UNATTENDED",
-			"AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID":
-			continue
-		}
-		if name == "PATH" {
-			// The adapter launches agents by their CLI's name (summon,
-			// epic): bin/claude is a scripted agent, never the real one.
-			kv = "PATH=" + filepath.Join(dir, "bin") + ":" + strings.TrimPrefix(kv, "PATH=")
-		}
-		if !strings.HasPrefix(name, "REX_") && !strings.HasPrefix(name, "AM_") && !strings.HasPrefix(name, "CLAUDE") {
-			w.env = append(w.env, kv)
-		}
+	for _, kv := range filterHostEnv(os.Environ(), filepath.Join(dir, "bin")) {
+		w.env = append(w.env, kv)
 	}
 	// A command the adapter launches (summon, epic) runs through the
 	// account's login shell, which rebuilds PATH from the system profile and
@@ -202,11 +183,11 @@ func newWorldWith(t *testing.T, restore bool) *world {
 		}
 		w.write(filepath.Join(dir, f.path), f.text)
 	}
-	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "REX_AMQ_ADAPTER_HOME="+w.home,
-		"REX_AMQ_AMQ="+amqBin, "REX_AMQ_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
+	w.env = append(w.env, "HOME="+dir, "XDG_CONFIG_HOME="+filepath.Join(dir, ".config"), "REX_CONFIG="+config, "COREX_HOME="+w.home,
+		"COREX_AMQ="+amqBin, "COREX_REX="+rexBin, "ADAPTER="+adapterBin, "DIR="+dir, "AMQ_NO_UPDATE_CHECK=1")
 	// A terminal starts from Rex's own environment, so the script carries its own.
 	preamble := "#!/bin/sh\n"
-	for _, kv := range []string{"HOME=" + dir, "REX_AMQ_ADAPTER_HOME=" + w.home, "REX_AMQ_AMQ=" + amqBin, "REX_AMQ_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
+	for _, kv := range []string{"HOME=" + dir, "COREX_HOME=" + w.home, "COREX_AMQ=" + amqBin, "COREX_REX=" + rexBin, "ADAPTER=" + adapterBin, "DIR=" + dir, "REX_SERVER=" + w.server} {
 		preamble += "export '" + kv + "'\n"
 	}
 	w.write(script, preamble+agentScript)
@@ -547,4 +528,57 @@ func (w *world) program(script string) string {
 func (w *world) typeInto(block, line string) {
 	w.t.Helper()
 	w.rex("block", "call", "-b", block, "write", fmt.Sprintf(`{"data":%q}`, line+"\r"))
+}
+
+// filterHostEnv strips host harness, Rex, AMQ, and corex variables before
+// entering an isolated e2e world, and prepends binDir to PATH.
+func filterHostEnv(environ []string, binDir string) []string {
+	var out []string
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		// CLAUDE* and the other harnesses' session ids: the agent running the
+		// tests may be a harness session, whose pid and session id must not
+		// stand for the scripted agents'.
+		// ME_UNATTENDED and the other unattended markers: the agent running
+		// the tests may be an Epic's, and the marker an agent shell reads
+		// must come from its own launch.
+		switch name {
+		case "HOME", "SHELL", "XDG_CONFIG_HOME", "CODEX_THREAD_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ME_UNATTENDED",
+			"AGY_UNATTENDED", "OWL_DISPATCH_RUN", "OWL_DISPATCH_RUN_ID":
+			continue
+		}
+		if name == "PATH" {
+			// The adapter launches agents by their CLI's name (summon,
+			// epic): bin/claude is a scripted agent, never the real one.
+			kv = "PATH=" + binDir + ":" + strings.TrimPrefix(kv, "PATH=")
+		}
+		if !strings.HasPrefix(name, "REX_") && !strings.HasPrefix(name, "AM_") && !strings.HasPrefix(name, "CLAUDE") && !strings.HasPrefix(name, "COREX_") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func TestFilterHostEnvDropsCorexVars(t *testing.T) {
+	in := []string{
+		"USER=est9",
+		"PATH=/usr/bin:/bin",
+		"COREX_HOME=/tmp/host-state",
+		"COREX_SUMMON=tok-1",
+		"COREX_RESERVATION=res-1",
+		"COREX_CONSULT=rcpt-1",
+		"COREX_TRACE_ID=trace-1",
+		"COREX_MODEL=opus",
+		"COREX_EFFORT=high",
+		"COREX_NO_DESKTOP=1",
+		"COREX_REAL=1",
+		"REX_BLOCK=block:1",
+		"AM_ME=claude-01",
+		"CLAUDE_CODE_SESSION_ID=s1",
+	}
+	got := filterHostEnv(in, "/world/bin")
+	want := []string{"USER=est9", "PATH=/world/bin:/usr/bin:/bin"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("filterHostEnv =\n%v\nwant:\n%v", got, want)
+	}
 }
