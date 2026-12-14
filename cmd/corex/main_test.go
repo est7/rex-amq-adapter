@@ -24,12 +24,12 @@ var hostVars = []string{
 	"COREX_SUMMON", "CLAUDE_PID", "COREX_REX", "COREX_AMQ",
 }
 
-// preserveGoCacheEnv pins Go's module and build cache paths before TestMain
-// replaces HOME with an empty temp directory. Without this, subprocess
+// preserveGoCacheEnv pins Go's module/build cache and GOENV paths before
+// TestMain replaces HOME with an empty temp directory. Without this, subprocess
 // `go build` calls in cmd/corex tests see an empty $HOME/go/pkg/mod and fetch
 // dependencies from proxy.golang.org on every run.
 func preserveGoCacheEnv() {
-	keys := []string{"GOPATH", "GOMODCACHE", "GOCACHE"}
+	keys := []string{"GOPATH", "GOMODCACHE", "GOCACHE", "GOENV"}
 	if !slices.ContainsFunc(keys, func(k string) bool { return os.Getenv(k) == "" }) {
 		return
 	}
@@ -55,8 +55,10 @@ func preserveGoCacheEnv() {
 }
 
 // TestMain runs the package with no access to the host's adapter state,
-// home, config, or Rex pane, whatever the shell running `go test` holds: a
-// test that forgets isolate still cannot act on the live system.
+// home (except Go's own module/build caches and GOENV pinned by
+// preserveGoCacheEnv for subprocess `go build` tests), config, or Rex pane,
+// whatever the shell running `go test` holds: a test that forgets isolate
+// still cannot act on the live system.
 func TestMain(m *testing.M) {
 	preserveGoCacheEnv()
 	root, err := os.MkdirTemp("", "rae-cmd-test")
