@@ -220,7 +220,7 @@ func codexTasksState(config string) (string, error) {
 	return "foreign", nil
 }
 
-const codexTasksComment = "# rex-amq-adapter: expose update_plan on models that leave it off"
+const codexTasksComment = "# corex: expose update_plan on models that leave it off"
 
 func enableCodexUpdatePlan(config string) error {
 	return writeCodexEdit(config, updatePlanEdits, checkUpdatePlanEdit, "add [tools.update_plan] enabled = true by hand")

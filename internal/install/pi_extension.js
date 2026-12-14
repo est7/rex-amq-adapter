@@ -1,5 +1,5 @@
-// rex-amq-adapter-extension: 1
-// Installed by "rex-amq-adapter setup". Remove it with "rex-amq-adapter remove".
+// corex-extension: 1
+// Installed by "corex install setup". Remove it with "corex install remove".
 //
 // Delivers AMQ mail to this Pi session inside Pi's process: nothing is typed
 // into the terminal. The adapter binary decides identity and what to
@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 
-const BIN = "__REX_AMQ_ADAPTER__";
+const BIN = "__COREX__";
 const DEBOUNCE_MS = 300;
 // fs.watch on macOS coalesces and can drop events; the rescan bounds the delay.
 const RESCAN_MS = 30000;

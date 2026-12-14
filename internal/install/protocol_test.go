@@ -14,7 +14,7 @@ import (
 // it. A changed string makes every Codex seat unapproved_hooks, so the
 // form is a golden, written here by hand, never derived from hookCommand.
 func TestHookCommandFormUnchanged(t *testing.T) {
-	const bin = "/opt/homebrew/opt/rex-amq-adapter/bin/rex-amq-adapter"
+	const bin = "/opt/homebrew/opt/corex/bin/corex"
 	for _, kind := range []core.Kind{core.Claude, core.Codex, core.Agy, core.Pi} {
 		for _, ev := range hookEventsFor(kind) {
 			want := "'" + bin + "' hook " + ev.Event + " --agent " + string(kind) + " 2>/dev/null || true"
