@@ -70,7 +70,7 @@ func installedEvents(t *testing.T, body string, path []string, bin string, event
 // in an empty home writes its skill and its own hook vocabulary
 // (installedHooks); a kind outside the inventory installs nothing.
 func TestKindInventoryInstalls(t *testing.T) {
-	const bin = "/opt/test/rex-amq-adapter"
+	const bin = "/opt/test/corex"
 	for _, k := range core.Kinds() {
 		check, ok := installedHooks[k]
 		if !ok {

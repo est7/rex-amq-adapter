@@ -76,6 +76,9 @@ func runInstall(c *cli.Ctx, in cli.Input, verb string) (cli.Result, error) {
 		for _, a := range res.CodexHooks {
 			res.Notes = append(res.Notes, strings.TrimSpace(a.note()))
 		}
+		if hasLegacyStatusItem(items) {
+			res.Notes = append(res.Notes, "Legacy rex-amq-adapter artifacts remain (marked above); run `corex install setup` to remove them so old and new hooks do not both fire.")
+		}
 	}
 	switch verb {
 	case "setup":
@@ -106,7 +109,12 @@ func (r installResult) text(w io.Writer) error {
 		if r.verb != "status" {
 			col = it.Change
 		}
-		fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, strings.Replace(it.Path, home, "~", 1))
+		linePath := strings.Replace(it.Path, home, "~", 1)
+		if it.Note != "" && (it.State == "legacy" || strings.Contains(it.Note, "legacy")) {
+			fmt.Fprintf(w, "  %-10s %-10s %s (%s)\n", it.Kind, col, linePath, it.Note)
+		} else {
+			fmt.Fprintf(w, "  %-10s %-10s %s\n", it.Kind, col, linePath)
+		}
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(w, "\n%s\n", n)
@@ -168,9 +176,18 @@ func selfPath() (string, error) {
 		return "", err
 	}
 	if strings.Contains(self, string(filepath.Separator)+"go-build") {
-		return "", errors.New("this is a temporary `go run` build; install the binary (go install ./cmd/rex-amq-adapter) and run setup from it")
+		return "", errors.New("this is a temporary `go run` build; install the binary (go install ./cmd/corex) and run setup from it")
 	}
 	return self, nil
+}
+
+func hasLegacyStatusItem(items []install.Item) bool {
+	for _, it := range items {
+		if it.State == "legacy" || strings.Contains(it.Note, "legacy") {
+			return true
+		}
+	}
+	return false
 }
 
 // conflictWhat names what a conflicting item holds.
@@ -179,9 +196,9 @@ func conflictWhat(kind string) string {
 	case "title":
 		return "a window title command"
 	case "hook":
-		return "a rex-amq-adapter extension"
+		return "a corex extension"
 	}
-	return "a rex-amq-adapter skill"
+	return "a corex skill"
 }
 
 func setupNotes(agents []install.Agent, items []install.Item) []string {

@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/loaful/corex/internal/core"
@@ -52,7 +54,10 @@ func (a Agent) CodexHookReview() ([]CodexHookReview, error) {
 	return CodexHooksNeedingReview(a.HookFile, a.HookKey, filepath.Join(filepath.Dir(a.HookFile), "config.toml"))
 }
 
-const skillName = "rex-amq-adapter"
+const (
+	skillName       = "corex"
+	legacySkillName = "rex-amq-adapter"
+)
 
 // Agents resolves each harness's paths, honouring CLAUDE_CONFIG_DIR,
 // CODEX_HOME and PI_CODING_AGENT_DIR (core.HarnessDirs). only limits the
@@ -100,7 +105,7 @@ type Item struct {
 	Agent  string `json:"agent"`
 	Kind   string `json:"kind"` // skill | hook | title | supervisor | tasks
 	Path   string `json:"path"`
-	State  string `json:"state"`            // current | outdated | missing | foreign
+	State  string `json:"state"`            // current | outdated | missing | foreign | legacy
 	Change string `json:"change,omitempty"` // created | updated | unchanged | removed | kept | conflict
 	Note   string `json:"note,omitempty"`   // why a conflict was left alone, when setup knows
 }
@@ -178,12 +183,25 @@ func hookCommand(self string, event string, kind core.Kind) string {
 	return "'" + self + "' hook " + event + " --agent " + string(kind) + " 2>/dev/null || true"
 }
 
-var ourCommand = regexp.MustCompile(`^'([^']*/rex-amq-adapter)' hook ([a-z-]+) --agent ([a-z]+)\b`)
+var (
+	ourCommand    = regexp.MustCompile(`^'([^']*/corex)' hook ([a-z-]+) --agent ([a-z]+)\b`)
+	legacyCommand = regexp.MustCompile(`^'([^']*/rex-amq-adapter)' hook ([a-z-]+) --agent ([a-z]+)\b`)
+)
 
 // isOurs reports whether command is this adapter's hook for event and kind,
 // from any install location.
 func isOurs(command, event string, kind core.Kind) bool {
 	m := ourCommand.FindStringSubmatch(command)
+	return m != nil && m[2] == event && m[3] == string(kind)
+}
+
+func isLegacyFor(command string, kind core.Kind) bool {
+	m := legacyCommand.FindStringSubmatch(command)
+	return m != nil && m[3] == string(kind)
+}
+
+func isLegacyEvent(command, event string, kind core.Kind) bool {
+	m := legacyCommand.FindStringSubmatch(command)
 	return m != nil && m[2] == event && m[3] == string(kind)
 }
 
@@ -195,9 +213,11 @@ func checkSelf(self string) error {
 }
 
 // Status reports each agent's skill and hooks without changing anything.
+// It also reports any remaining legacy rex-amq-adapter artifacts.
 func Status(agents []Agent, self string) ([]Item, error) {
 	var items []Item
 	seen := map[string]bool{}
+	seenLegacySkill := map[string]bool{}
 	for _, a := range agents {
 		if !seen[a.SkillDir] {
 			seen[a.SkillDir] = true
@@ -207,17 +227,49 @@ func Status(agents []Agent, self string) ([]Item, error) {
 			}
 			items = append(items, Item{Agent: a.Name, Kind: "skill", Path: a.SkillDir, State: st})
 		}
-		hs, err := hookState(a, self)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, Item{Agent: a.Name, Kind: "hook", Path: a.HookFile, State: hs})
-		if a.TitleFile != "" {
-			ts, err := titleState(a, self)
+		if legDir := legacySkillDir(a); !seenLegacySkill[legDir] {
+			seenLegacySkill[legDir] = true
+			present, err := legacySkillPresent(legDir)
 			if err != nil {
 				return nil, err
 			}
-			items = append(items, Item{Agent: a.Name, Kind: "title", Path: a.TitleFile, State: ts})
+			if present {
+				items = append(items, Item{
+					Agent: a.Name,
+					Kind:  "skill",
+					Path:  legDir,
+					State: "legacy",
+					Note:  "legacy rex-amq-adapter skill stub; run `corex install setup` to remove",
+				})
+			}
+		}
+		hs, hnote, err := hookState(a, self)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, Item{Agent: a.Name, Kind: "hook", Path: a.HookFile, State: hs, Note: hnote})
+		if a.Kind == core.Pi {
+			legExt := legacyPiExtensionPath(a)
+			present, err := legacyPiExtensionPresent(legExt)
+			if err != nil {
+				return nil, err
+			}
+			if present {
+				items = append(items, Item{
+					Agent: a.Name,
+					Kind:  "hook",
+					Path:  legExt,
+					State: "legacy",
+					Note:  "legacy rex-amq-adapter Pi extension; run `corex install setup` to remove",
+				})
+			}
+		}
+		if a.TitleFile != "" {
+			ts, tnote, err := titleState(a, self)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, Item{Agent: a.Name, Kind: "title", Path: a.TitleFile, State: ts, Note: tnote})
 		}
 		if a.SupervisorFile != "" {
 			ss, err := supervisorState(a)
@@ -237,13 +289,15 @@ func Status(agents []Agent, self string) ([]Item, error) {
 	return items, nil
 }
 
-// Setup installs or updates the skill stub and hooks of each agent.
+// Setup installs or updates the skill stub and hooks of each agent, and
+// removes legacy rex-amq-adapter artifacts so upgrading leaves zero dual hooks.
 func Setup(agents []Agent, o Options) ([]Item, error) {
 	if err := checkSelf(o.SelfBin); err != nil {
 		return nil, err
 	}
 	var items []Item
-	seen := map[string]bool{} // agents sharing a skill directory get it once
+	seen := map[string]bool{}            // agents sharing a skill directory get it once
+	seenLegacySkill := map[string]bool{} // agents sharing a legacy skill directory clean it once
 	for _, a := range agents {
 		if !seen[a.SkillDir] {
 			seen[a.SkillDir] = true
@@ -253,11 +307,26 @@ func Setup(agents []Agent, o Options) ([]Item, error) {
 			}
 			items = append(items, it)
 		}
+		if legDir := legacySkillDir(a); !seenLegacySkill[legDir] {
+			seenLegacySkill[legDir] = true
+			if it, ok, err := cleanupLegacySkill(a, legDir, o); err != nil {
+				return nil, err
+			} else if ok {
+				items = append(items, it)
+			}
+		}
 		it, err := setupHooks(a, o)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, it)
+		if a.Kind == core.Pi {
+			if it, ok, err := cleanupLegacyPiExtension(a, o); err != nil {
+				return nil, err
+			} else if ok {
+				items = append(items, it)
+			}
+		}
 		if a.TitleFile != "" {
 			it, err := setupTitle(a, o)
 			if err != nil {
@@ -328,7 +397,10 @@ func Remove(agents []Agent, o Options) ([]Item, error) {
 
 // --- skill stub ---
 
-const stubMarker = "rex-amq-adapter-stub"
+const (
+	stubMarker       = "corex-stub"
+	legacyStubMarker = "rex-amq-adapter-stub"
+)
 
 // Description stays under 400 characters and keeps the trigger phrases.
 const skillDescription = `Talk to other coding agents in Rex terminals over AMQ. Use when an AMQ notice or doorbell arrives ("AMQ: … unread from …", "AMQ: you are <handle>."); when the user asks to send, ask, or reply to another agent in Rex, or to start a peer agent and hand it work ("开个 codex 审一下", "spin up a reviewer"); or for your AMQ identity. Outside Rex it does not apply.`
@@ -339,12 +411,12 @@ const skillDescription = `Talk to other coding agents in Rex terminals over AMQ.
 // with this one, so a binary upgraded without a new setup reads outdated.
 func stub(self string) string {
 	return "---\nname: " + skillName + "\ndescription: " + yamlQuote(skillDescription) + "\nmetadata:\n  " + stubMarker + ": \"1\"\n---\n" +
-		"<!-- Installed by \"rex-amq-adapter install setup\". Remove it with \"rex-amq-adapter install remove\". -->\n\n" +
-		"# rex-amq-adapter\n\n" +
+		"<!-- Installed by \"corex install setup\". Remove it with \"corex install remove\". -->\n\n" +
+		"# corex\n\n" +
 		"The guide ships inside the installed adapter, so it matches the version that delivers your mail. " +
 		guide.Index(self) +
 		"\nIf the command fails, the adapter is not installed at that path: tell the user to\n" +
-		"run `rex-amq-adapter install setup` again, and stop.\n"
+		"run `corex install setup` again, and stop.\n"
 }
 
 func yamlQuote(s string) string {
@@ -421,8 +493,97 @@ func removeSkill(a Agent, o Options) (Item, error) {
 }
 
 func isNotEmpty(err error) bool {
+	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return true
+	}
 	var pe *fs.PathError
 	return errors.As(err, &pe) && strings.Contains(pe.Err.Error(), "not empty")
+}
+
+func legacySkillDir(a Agent) string {
+	return filepath.Join(filepath.Dir(a.SkillDir), legacySkillName)
+}
+
+// legacySkillPresent reports whether dir is a real directory holding a regular
+// SKILL.md written by legacy rex-amq-adapter install setup (marked with
+// rex-amq-adapter-stub). Foreign user files and symlinks return false.
+func legacySkillPresent(dir string) (bool, error) {
+	di, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if di.Mode()&os.ModeSymlink != 0 || !di.IsDir() {
+		return false, nil
+	}
+	path := filepath.Join(dir, "SKILL.md")
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	return hasLegacyStubFrontmatter(string(b)), nil
+}
+
+// hasLegacyStubFrontmatter reports whether content begins with YAML
+// frontmatter declaring the legacy rex-amq-adapter-stub metadata key. A user
+// file that merely mentions the marker in prose returns false.
+func hasLegacyStubFrontmatter(content string) bool {
+	s := strings.ReplaceAll(content, "\r\n", "\n")
+	rest, ok := strings.CutPrefix(s, "---\n")
+	if !ok {
+		return false
+	}
+	head, _, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		return false
+	}
+	for _, line := range strings.Split(head, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), legacyStubMarker+":") {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanupLegacySkill(a Agent, dir string, o Options) (Item, bool, error) {
+	present, err := legacySkillPresent(dir)
+	if err != nil || !present {
+		return Item{}, false, err
+	}
+	it := Item{
+		Agent:  a.Name,
+		Kind:   "skill",
+		Path:   dir,
+		State:  "legacy",
+		Change: "removed",
+		Note:   "removed legacy rex-amq-adapter skill stub",
+	}
+	if o.DryRun {
+		return it, true, nil
+	}
+	if err := os.Remove(filepath.Join(dir, "SKILL.md")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return it, true, err
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if isNotEmpty(err) {
+			it.Note = "removed legacy rex-amq-adapter SKILL.md; kept non-empty directory"
+			return it, true, nil
+		}
+		return it, true, err
+	}
+	return it, true, nil
 }
 
 // --- hooks ---
@@ -481,7 +642,7 @@ type ourHook struct {
 	entry       *object
 }
 
-func findOurs(groups []any, event string, kind core.Kind) []ourHook {
+func findMatching(groups []any, match func(string) bool) []ourHook {
 	var out []ourHook
 	for gi, g := range groups {
 		gobj, ok := g.(*object)
@@ -496,7 +657,7 @@ func findOurs(groups []any, event string, kind core.Kind) []ourHook {
 				continue
 			}
 			cmd, _ := hobj.get("command")
-			if s, ok := cmd.(string); ok && isOurs(s, event, kind) {
+			if s, ok := cmd.(string); ok && match(s) {
 				out = append(out, ourHook{group: gi, hook: hi, entry: hobj})
 			}
 		}
@@ -504,16 +665,43 @@ func findOurs(groups []any, event string, kind core.Kind) []ourHook {
 	return out
 }
 
-func hookState(a Agent, self string) (string, error) {
+func findOurs(groups []any, event string, kind core.Kind) []ourHook {
+	return findMatching(groups, func(s string) bool { return isOurs(s, event, kind) })
+}
+
+func findLegacyEvent(groups []any, event string, kind core.Kind) []ourHook {
+	return findMatching(groups, func(s string) bool { return isLegacyEvent(s, event, kind) })
+}
+
+func findAnyLegacy(groups []any, kind core.Kind) []ourHook {
+	return findMatching(groups, func(s string) bool { return isLegacyFor(s, kind) })
+}
+
+func hasLegacyHooks(events *object, kind core.Kind) bool {
+	if events == nil {
+		return false
+	}
+	for _, evName := range events.keys {
+		v, _ := events.get(evName)
+		groups, _ := v.([]any)
+		if len(findAnyLegacy(groups, kind)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hookState(a Agent, self string) (string, string, error) {
 	switch a.Kind {
 	case core.Agy:
 		return agyHookState(a, self)
 	case core.Pi:
-		return piExtensionState(a, self)
+		st, err := piExtensionState(a, self)
+		return st, "", err
 	}
 	hf, err := loadHooks(a.HookFile)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	events := hf.events()
 	wantEvents := hookEventsFor(a.Kind)
@@ -533,13 +721,18 @@ func hookState(a Agent, self string) (string, error) {
 			exact++
 		}
 	}
+	legacy := hasLegacyHooks(events, a.Kind)
 	switch {
-	case present == 0:
-		return "missing", nil
+	case present == 0 && !legacy:
+		return "missing", "", nil
+	case present == 0 && legacy:
+		return "legacy", "legacy rex-amq-adapter hook(s); run `corex install setup` to upgrade", nil
+	case legacy:
+		return "outdated", "legacy rex-amq-adapter hook(s) still present alongside corex; run `corex install setup` to remove", nil
 	case exact == len(wantEvents):
-		return "current", nil
+		return "current", "", nil
 	}
-	return "outdated", nil
+	return "outdated", "", nil
 }
 
 func entryMatches(e *object, self, event string, kind core.Kind, timeout int) bool {
@@ -563,7 +756,7 @@ func newEntry(self, event string, kind core.Kind, timeout int) *object {
 // would invalidate the trust of every hook after the insertion point.
 func setupHooks(a Agent, o Options) (Item, error) {
 	it := Item{Agent: a.Name, Kind: "hook", Path: a.HookFile}
-	st, err := hookState(a, o.SelfBin)
+	st, _, err := hookState(a, o.SelfBin)
 	if err != nil {
 		return it, err
 	}
@@ -590,6 +783,7 @@ func setupHooks(a Agent, o Options) (Item, error) {
 		events = newObject()
 		hf.root.set("hooks", events)
 	}
+	removedLegacy := false
 	for _, ev := range hookEventsFor(a.Kind) {
 		v, _ := events.get(ev.Name)
 		groups, ok := v.([]any)
@@ -597,21 +791,59 @@ func setupHooks(a Agent, o Options) (Item, error) {
 			return it, fmt.Errorf("%s: hooks.%s is not an array", a.HookFile, ev.Name)
 		}
 		ours := findOurs(groups, ev.Event, a.Kind)
-		if len(ours) == 0 {
+		legacy := findLegacyEvent(groups, ev.Event, a.Kind)
+		switch {
+		case len(ours) > 0:
+			first := ours[0].entry
+			first.set("type", "command")
+			first.set("command", hookCommand(o.SelfBin, ev.Event, a.Kind))
+			first.set("timeout", ev.Timeout)
+			drop := append(append([]ourHook{}, ours[1:]...), legacy...)
+			if len(legacy) > 0 {
+				removedLegacy = true
+			}
+			events.set(ev.Name, dropHooks(groups, drop))
+		case len(legacy) > 0:
+			// Upgrade the first legacy entry in place so surrounding Codex
+			// hooks keep their array positions.
+			removedLegacy = true
+			first := legacy[0].entry
+			first.set("type", "command")
+			first.set("command", hookCommand(o.SelfBin, ev.Event, a.Kind))
+			first.set("timeout", ev.Timeout)
+			events.set(ev.Name, dropHooks(groups, legacy[1:]))
+		default:
 			group := newObject()
 			group.set("hooks", []any{newEntry(o.SelfBin, ev.Event, a.Kind, ev.Timeout)})
 			events.set(ev.Name, append(groups, group))
+		}
+	}
+	// Sweep every event key so legacy hooks on retired or extra events (such
+	// as a legacy StopFailure in Codex's hooks.json) never survive setup.
+	for _, evName := range slices.Clone(events.keys) {
+		v, _ := events.get(evName)
+		groups, ok := v.([]any)
+		if !ok {
 			continue
 		}
-		first := ours[0].entry
-		first.set("type", "command")
-		first.set("command", hookCommand(o.SelfBin, ev.Event, a.Kind))
-		first.set("timeout", ev.Timeout)
-		events.set(ev.Name, dropHooks(groups, ours[1:]))
+		rem := findAnyLegacy(groups, a.Kind)
+		if len(rem) == 0 {
+			continue
+		}
+		removedLegacy = true
+		left := dropHooks(groups, rem)
+		if len(left) == 0 {
+			events.del(evName)
+		} else {
+			events.set(evName, left)
+		}
 	}
 	it.Change = "created"
-	if st == "outdated" {
+	if st == "outdated" || st == "legacy" {
 		it.Change = "updated"
+	}
+	if removedLegacy {
+		it.Note = "removed legacy rex-amq-adapter hook(s)"
 	}
 	if o.DryRun {
 		return it, nil
@@ -621,13 +853,17 @@ func setupHooks(a Agent, o Options) (Item, error) {
 
 func removeHooks(a Agent, o Options) (Item, error) {
 	it := Item{Agent: a.Name, Kind: "hook", Path: a.HookFile}
-	st, err := hookState(a, o.SelfBin)
+	st, _, err := hookState(a, o.SelfBin)
 	if err != nil {
 		return it, err
 	}
 	it.State = st
 	if st == "missing" {
 		it.Change = "unchanged"
+		return it, nil
+	}
+	if st == "legacy" {
+		it.Change = "kept"
 		return it, nil
 	}
 	switch a.Kind {
@@ -714,27 +950,56 @@ func agyGroup(self string) *object {
 	return g
 }
 
-func agyHookState(a Agent, self string) (string, error) {
+func agyGroupHasLegacy(v any) bool {
+	gobj, ok := v.(*object)
+	if !ok {
+		return false
+	}
+	for _, evName := range gobj.keys {
+		raw, _ := gobj.get(evName)
+		handlers, _ := raw.([]any)
+		for _, hk := range handlers {
+			hobj, ok := hk.(*object)
+			if !ok {
+				continue
+			}
+			cmd, _ := hobj.get("command")
+			if s, ok := cmd.(string); ok && isLegacyFor(s, core.Agy) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func agyHookState(a Agent, self string) (string, string, error) {
 	hf, err := loadHooks(a.HookFile)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	v, ok := hf.root.get(skillName)
-	if !ok {
-		return "missing", nil
+	v, hasCorex := hf.root.get(skillName)
+	legVal, hasLegacyKey := hf.root.get(legacySkillName)
+	hasLegacy := hasLegacyKey && agyGroupHasLegacy(legVal)
+	switch {
+	case !hasCorex && !hasLegacy:
+		return "missing", "", nil
+	case !hasCorex && hasLegacy:
+		return "legacy", "legacy rex-amq-adapter hook group; run `corex install setup` to upgrade", nil
+	case hasCorex && hasLegacy:
+		return "outdated", "legacy rex-amq-adapter hook group still present alongside corex; run `corex install setup` to remove", nil
 	}
 	got, err := marshal(v)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	want, err := marshal(agyGroup(self))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if string(got) == string(want) {
-		return "current", nil
+		return "current", "", nil
 	}
-	return "outdated", nil
+	return "outdated", "", nil
 }
 
 func setupAgyHooks(a Agent, o Options, it Item) (Item, error) {
@@ -742,9 +1007,13 @@ func setupAgyHooks(a Agent, o Options, it Item) (Item, error) {
 	if err != nil {
 		return it, err
 	}
+	if legVal, ok := hf.root.get(legacySkillName); ok && agyGroupHasLegacy(legVal) {
+		hf.root.del(legacySkillName)
+		it.Note = "removed legacy rex-amq-adapter hook group"
+	}
 	hf.root.set(skillName, agyGroup(o.SelfBin)) // in place when present, else appended
 	it.Change = "created"
-	if it.State == "outdated" {
+	if it.State == "outdated" || it.State == "legacy" {
 		it.Change = "updated"
 	}
 	if o.DryRun {
@@ -778,7 +1047,10 @@ func titleCommand(self string) string {
 	return "'" + self + "' __internal pane-title --agent agy"
 }
 
-var ourTitle = regexp.MustCompile(`^'[^']*/rex-amq-adapter' __internal pane-title --agent agy$`)
+var (
+	ourTitle    = regexp.MustCompile(`^'[^']*/corex' __internal pane-title --agent agy$`)
+	legacyTitle = regexp.MustCompile(`^'[^']*/rex-amq-adapter' __internal pane-title --agent agy$`)
+)
 
 // titleBlock is the settings file's "title" object and its command; ok is
 // false when there is no "title" key.
@@ -795,26 +1067,28 @@ func titleBlock(hf hookFile) (block *object, command string, ok bool) {
 	return block, command, true
 }
 
-func titleState(a Agent, self string) (string, error) {
+func titleState(a Agent, self string) (string, string, error) {
 	hf, err := loadHooks(a.TitleFile)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	block, command, ok := titleBlock(hf)
 	switch {
 	case !ok:
-		return "missing", nil
+		return "missing", "", nil
+	case block != nil && legacyTitle.MatchString(command):
+		return "legacy", "legacy rex-amq-adapter pane-title command; run `corex install setup` to upgrade", nil
 	case block == nil || !ourTitle.MatchString(command):
-		return "foreign", nil
+		return "foreign", "", nil
 	case command == titleCommand(self):
-		return "current", nil
+		return "current", "", nil
 	}
-	return "outdated", nil
+	return "outdated", "", nil
 }
 
 func setupTitle(a Agent, o Options) (Item, error) {
 	it := Item{Agent: a.Name, Kind: "title", Path: a.TitleFile}
-	st, err := titleState(a, o.SelfBin)
+	st, _, err := titleState(a, o.SelfBin)
 	if err != nil {
 		return it, err
 	}
@@ -831,6 +1105,9 @@ func setupTitle(a Agent, o Options) (Item, error) {
 		it.Change = "updated"
 	case "missing":
 		it.Change = "created"
+	case "legacy":
+		it.Change = "updated"
+		it.Note = "replaced legacy rex-amq-adapter pane-title command"
 	default:
 		it.Change = "updated"
 	}
@@ -856,7 +1133,7 @@ func setupTitle(a Agent, o Options) (Item, error) {
 
 func removeTitle(a Agent, o Options) (Item, error) {
 	it := Item{Agent: a.Name, Kind: "title", Path: a.TitleFile}
-	st, err := titleState(a, o.SelfBin)
+	st, _, err := titleState(a, o.SelfBin)
 	if err != nil {
 		return it, err
 	}
@@ -865,7 +1142,7 @@ func removeTitle(a Agent, o Options) (Item, error) {
 	case "missing":
 		it.Change = "unchanged"
 		return it, nil
-	case "foreign":
+	case "foreign", "legacy":
 		it.Change = "kept"
 		return it, nil
 	}
@@ -891,10 +1168,62 @@ func removeTitle(a Agent, o Options) (Item, error) {
 //go:embed pi_extension.js
 var piExtensionTemplate string
 
-const extensionMarker = "rex-amq-adapter-extension"
+const (
+	extensionMarker       = "corex-extension"
+	legacyExtensionMarker = "rex-amq-adapter-extension"
+)
 
 func piExtension(self string) string {
-	return strings.Replace(piExtensionTemplate, "__REX_AMQ_ADAPTER__", strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(self), 1)
+	return strings.Replace(piExtensionTemplate, "__COREX__", strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(self), 1)
+}
+
+func legacyPiExtensionPath(a Agent) string {
+	return filepath.Join(filepath.Dir(a.HookFile), legacySkillName+".js")
+}
+
+// legacyPiExtensionPresent reports whether path is a regular file written by
+// legacy rex-amq-adapter install setup (marked with rex-amq-adapter-extension).
+// Foreign user files and symlinks return false.
+func legacyPiExtensionPresent(path string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	firstLine, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	return strings.HasPrefix(strings.TrimSpace(firstLine), "// "+legacyExtensionMarker+":"), nil
+}
+
+func cleanupLegacyPiExtension(a Agent, o Options) (Item, bool, error) {
+	path := legacyPiExtensionPath(a)
+	present, err := legacyPiExtensionPresent(path)
+	if err != nil || !present {
+		return Item{}, false, err
+	}
+	it := Item{
+		Agent:  a.Name,
+		Kind:   "hook",
+		Path:   path,
+		State:  "legacy",
+		Change: "removed",
+		Note:   "removed legacy rex-amq-adapter Pi extension",
+	}
+	if o.DryRun {
+		return it, true, nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return it, true, err
+	}
+	return it, true, nil
 }
 
 func piExtensionState(a Agent, self string) (string, error) {

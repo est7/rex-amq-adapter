@@ -217,7 +217,7 @@ func codexDaemonState(config string) (string, error) {
 	return "foreign", nil
 }
 
-const codexDaemonComment = "# rex-amq-adapter: a shared daemon gives every thread the first terminal's Rex environment"
+const codexDaemonComment = "# corex: a shared daemon gives every thread the first terminal's Rex environment"
 
 func disableCodexDaemon(config string) error {
 	return writeCodexEdit(config, daemonEdits, checkDaemonEdit, "add daemon_auto_start = false to features by hand")

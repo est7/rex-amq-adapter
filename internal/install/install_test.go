@@ -68,7 +68,7 @@ func read(t *testing.T, p string) string {
 
 func TestSetupIsIdempotentAndAppendOnly(t *testing.T) {
 	dir, agents := setup(t)
-	self := "/opt/x/rex-amq-adapter"
+	self := "/opt/x/corex"
 	items, err := Setup(agents, Options{SelfBin: self})
 	if err != nil {
 		t.Fatal(err)
@@ -126,14 +126,14 @@ func TestSetupIsIdempotentAndAppendOnly(t *testing.T) {
 
 func TestMovedBinaryUpdatesInPlace(t *testing.T) {
 	dir, agents := setup(t)
-	if _, err := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"}); err != nil {
+	if _, err := Setup(agents, Options{SelfBin: "/old/corex"}); err != nil {
 		t.Fatal(err)
 	}
-	st, _ := Status(agents, "/new/rex-amq-adapter")
+	st, _ := Status(agents, "/new/corex")
 	if st[0].State != "outdated" || st[1].State != "outdated" {
 		t.Fatalf("moved binary: %+v", st)
 	}
-	items, err := Setup(agents, Options{SelfBin: "/new/rex-amq-adapter"})
+	items, err := Setup(agents, Options{SelfBin: "/new/corex"})
 	if err != nil || changes(items) != "skill=updated,hook=updated,supervisor=unchanged,tasks=unchanged,skill=updated,hook=updated,supervisor=unchanged,tasks=unchanged" {
 		t.Fatalf("update: %s %v", changes(items), err)
 	}
@@ -153,10 +153,10 @@ func TestRemoveRestoresOnlyWhatSetupAdded(t *testing.T) {
 	codexPath := filepath.Join(dir, ".codex", "hooks.json")
 	before, _ := parseObject([]byte(userSettings))
 	want, _ := marshal(before)
-	if _, err := Setup(agents, Options{SelfBin: "/opt/x/rex-amq-adapter"}); err != nil {
+	if _, err := Setup(agents, Options{SelfBin: "/opt/x/corex"}); err != nil {
 		t.Fatal(err)
 	}
-	items, err := Remove(agents, Options{SelfBin: "/opt/x/rex-amq-adapter"})
+	items, err := Remove(agents, Options{SelfBin: "/opt/x/corex"})
 	if err != nil || changes(items) != "skill=removed,hook=removed,supervisor=kept,tasks=kept,skill=removed,hook=removed,supervisor=kept,tasks=kept" {
 		t.Fatalf("remove: %s %v", changes(items), err)
 	}
@@ -166,7 +166,7 @@ func TestRemoveRestoresOnlyWhatSetupAdded(t *testing.T) {
 	if exists(filepath.Join(dir, ".claude", "skills", skillName)) {
 		t.Fatal("skill directory left behind")
 	}
-	items, _ = Remove(agents, Options{SelfBin: "/opt/x/rex-amq-adapter"})
+	items, _ = Remove(agents, Options{SelfBin: "/opt/x/corex"})
 	if changes(items) != "skill=unchanged,hook=unchanged,supervisor=kept,tasks=kept,skill=unchanged,hook=unchanged,supervisor=kept,tasks=kept" {
 		t.Fatalf("second remove: %s", changes(items))
 	}
@@ -178,19 +178,19 @@ func TestForeignSkillIsKept(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(foreign), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(foreign, []byte("---\nname: rex-amq-adapter\n---\nmine\n"), 0o600); err != nil {
+	if err := os.WriteFile(foreign, []byte("---\nname: corex\n---\nmine\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	claude := agents[:1]
-	items, err := Setup(claude, Options{SelfBin: "/opt/x/rex-amq-adapter"})
-	if err != nil || items[0].Change != "conflict" || read(t, foreign) != "---\nname: rex-amq-adapter\n---\nmine\n" {
+	items, err := Setup(claude, Options{SelfBin: "/opt/x/corex"})
+	if err != nil || items[0].Change != "conflict" || read(t, foreign) != "---\nname: corex\n---\nmine\n" {
 		t.Fatalf("setup over foreign: %+v %v", items, err)
 	}
-	items, _ = Remove(claude, Options{SelfBin: "/opt/x/rex-amq-adapter"})
+	items, _ = Remove(claude, Options{SelfBin: "/opt/x/corex"})
 	if items[0].Change != "kept" || !exists(foreign) {
 		t.Fatalf("remove must keep a foreign skill: %+v", items)
 	}
-	items, err = Setup(claude, Options{SelfBin: "/opt/x/rex-amq-adapter", Force: true})
+	items, err = Setup(claude, Options{SelfBin: "/opt/x/corex", Force: true})
 	if err != nil || items[0].Change != "updated" || !strings.Contains(read(t, foreign), stubMarker) {
 		t.Fatalf("forced setup: %+v %v", items, err)
 	}
@@ -198,7 +198,7 @@ func TestForeignSkillIsKept(t *testing.T) {
 
 func TestDryRunWritesNothing(t *testing.T) {
 	dir, agents := setup(t)
-	items, err := Setup(agents, Options{SelfBin: "/opt/x/rex-amq-adapter", DryRun: true})
+	items, err := Setup(agents, Options{SelfBin: "/opt/x/corex", DryRun: true})
 	if err != nil || changes(items) != "skill=created,hook=created,supervisor=created,tasks=created,skill=created,hook=created,supervisor=created,tasks=created" {
 		t.Fatalf("dry run: %s %v", changes(items), err)
 	}
@@ -220,7 +220,7 @@ func TestSymlinkedSettingsStayLinked(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Setup(agents[:1], Options{SelfBin: "/opt/x/rex-amq-adapter"}); err != nil {
+	if _, err := Setup(agents[:1], Options{SelfBin: "/opt/x/corex"}); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
@@ -233,7 +233,7 @@ func TestSymlinkedSettingsStayLinked(t *testing.T) {
 
 func TestSelfPathIsValidated(t *testing.T) {
 	_, agents := setup(t)
-	for _, bad := range []string{"rex-amq-adapter", "/opt/it's/rex-amq-adapter", "/opt/x/other"} {
+	for _, bad := range []string{"corex", "/opt/it's/corex", "/opt/x/other"} {
 		if _, err := Setup(agents, Options{SelfBin: bad}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -279,12 +279,12 @@ func TestAgyHookGroup(t *testing.T) {
 	if err != nil || len(agents) != 1 || agents[0].HookFile != path || agents[0].SkillDir != filepath.Join(cfg, "skills", skillName) {
 		t.Fatalf("agy paths: %+v %v", agents, err)
 	}
-	items, err := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"})
+	items, err := Setup(agents, Options{SelfBin: "/old/corex"})
 	if err != nil || changes(items) != "skill=created,hook=created,title=created" {
 		t.Fatalf("setup: %s %v", changes(items), err)
 	}
 	root, _ := parseObject([]byte(read(t, path)))
-	if strings.Join(root.keys, ",") != "orca-status,rex-amq-adapter" {
+	if strings.Join(root.keys, ",") != "orca-status,corex" {
 		t.Fatalf("groups: %v", root.keys)
 	}
 	ours := root.vals[skillName].(*object)
@@ -292,23 +292,23 @@ func TestAgyHookGroup(t *testing.T) {
 		t.Fatalf("events: %v", ours.keys)
 	}
 	cmd := ours.vals["PreInvocation"].([]any)[0].(*object).vals["command"]
-	if cmd != hookCommand("/old/rex-amq-adapter", "pre-invocation", core.Agy) {
+	if cmd != hookCommand("/old/corex", "pre-invocation", core.Agy) {
 		t.Fatalf("command: %v", cmd)
 	}
-	if items, _ := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"}); changes(items) != "skill=unchanged,hook=unchanged,title=unchanged" {
+	if items, _ := Setup(agents, Options{SelfBin: "/old/corex"}); changes(items) != "skill=unchanged,hook=unchanged,title=unchanged" {
 		t.Fatalf("second setup: %s", changes(items))
 	}
-	if st, _ := Status(agents, "/new/rex-amq-adapter"); st[1].State != "outdated" {
+	if st, _ := Status(agents, "/new/corex"); st[1].State != "outdated" {
 		t.Fatalf("moved binary: %+v", st)
 	}
-	if items, err := Setup(agents, Options{SelfBin: "/new/rex-amq-adapter"}); err != nil || changes(items) != "skill=updated,hook=updated,title=updated" {
+	if items, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil || changes(items) != "skill=updated,hook=updated,title=updated" {
 		t.Fatalf("update: %s %v", changes(items), err)
 	}
 	root, _ = parseObject([]byte(read(t, path)))
-	if strings.Join(root.keys, ",") != "orca-status,rex-amq-adapter" || strings.Contains(read(t, path), "/old/") {
+	if strings.Join(root.keys, ",") != "orca-status,corex" || strings.Contains(read(t, path), "/old/") {
 		t.Fatalf("update must replace the group in place: %v", root.keys)
 	}
-	if items, err := Remove(agents, Options{SelfBin: "/new/rex-amq-adapter"}); err != nil || changes(items) != "skill=removed,hook=removed,title=removed" {
+	if items, err := Remove(agents, Options{SelfBin: "/new/corex"}); err != nil || changes(items) != "skill=removed,hook=removed,title=removed" {
 		t.Fatalf("remove: %s %v", changes(items), err)
 	}
 	before, _ := parseObject([]byte(agyHooks))
@@ -326,26 +326,26 @@ func TestPiExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ext := filepath.Join(dir, "piagent", "extensions", "rex-amq-adapter.js")
+	ext := filepath.Join(dir, "piagent", "extensions", "corex.js")
 	if agents[1].HookFile != ext || agents[1].SkillDir != agents[0].SkillDir {
 		t.Fatalf("pi paths: %+v", agents[1])
 	}
-	items, err := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"})
+	items, err := Setup(agents, Options{SelfBin: "/old/corex"})
 	// The skill Codex and Pi share is installed once.
 	if err != nil || changes(items) != "skill=created,hook=created,supervisor=created,tasks=created,hook=created" {
 		t.Fatalf("setup: %s %v", changes(items), err)
 	}
 	body := read(t, ext)
-	if !strings.Contains(body, `const BIN = "/old/rex-amq-adapter";`) || strings.Contains(body, "__REX_AMQ_ADAPTER__") {
+	if !strings.Contains(body, `const BIN = "/old/corex";`) || strings.Contains(body, "__COREX__") {
 		t.Fatalf("binary path not substituted:\n%s", body[:400])
 	}
-	if items, _ := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"}); changes(items) != "skill=unchanged,hook=unchanged,supervisor=unchanged,tasks=unchanged,hook=unchanged" {
+	if items, _ := Setup(agents, Options{SelfBin: "/old/corex"}); changes(items) != "skill=unchanged,hook=unchanged,supervisor=unchanged,tasks=unchanged,hook=unchanged" {
 		t.Fatalf("second setup: %s", changes(items))
 	}
-	if st, _ := Status(agents[1:], "/new/rex-amq-adapter"); st[1].State != "outdated" {
+	if st, _ := Status(agents[1:], "/new/corex"); st[1].State != "outdated" {
 		t.Fatalf("moved binary: %+v", st)
 	}
-	if items, _ := Remove(agents, Options{SelfBin: "/new/rex-amq-adapter"}); changes(items) != "skill=removed,hook=removed,supervisor=kept,tasks=kept,hook=removed" || exists(ext) {
+	if items, _ := Remove(agents, Options{SelfBin: "/new/corex"}); changes(items) != "skill=removed,hook=removed,supervisor=kept,tasks=kept,hook=removed" || exists(ext) {
 		t.Fatalf("remove: %s", changes(items))
 	}
 
@@ -353,10 +353,10 @@ func TestPiExtension(t *testing.T) {
 	if err := os.WriteFile(ext, []byte("export default function () {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if items, _ := Setup(agents[1:], Options{SelfBin: "/x/rex-amq-adapter"}); items[1].Change != "conflict" {
+	if items, _ := Setup(agents[1:], Options{SelfBin: "/x/corex"}); items[1].Change != "conflict" {
 		t.Fatalf("setup over a foreign extension: %+v", items)
 	}
-	if items, _ := Remove(agents[1:], Options{SelfBin: "/x/rex-amq-adapter"}); items[1].Change != "kept" || !exists(ext) {
+	if items, _ := Remove(agents[1:], Options{SelfBin: "/x/corex"}); items[1].Change != "kept" || !exists(ext) {
 		t.Fatalf("remove of a foreign extension: %+v", items)
 	}
 }
@@ -387,7 +387,7 @@ func TestEveryHookHasOneTimeoutAndABudgetInsideIt(t *testing.T) {
 // forwarding in agent_before_settle.
 func TestClaudeGetsStopFailureWhileCodexDoesNotAndPiForwardsOutcome(t *testing.T) {
 	dir, agents := setup(t)
-	self := "/opt/x/rex-amq-adapter"
+	self := "/opt/x/corex"
 	if _, err := Setup(agents, Options{SelfBin: self}); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestAgyTitleCommand(t *testing.T) {
 	if err != nil || agents[0].TitleFile != settings {
 		t.Fatalf("agy title file: %+v %v", agents, err)
 	}
-	if _, err := Setup(agents, Options{SelfBin: "/old/rex-amq-adapter"}); err != nil {
+	if _, err := Setup(agents, Options{SelfBin: "/old/corex"}); err != nil {
 		t.Fatal(err)
 	}
 	root, _ := parseObject([]byte(read(t, settings)))
@@ -462,7 +462,7 @@ func TestAgyTitleCommand(t *testing.T) {
 		t.Fatalf("keys: %v", root.keys)
 	}
 	block := root.vals["title"].(*object)
-	if block.vals["type"] != "command" || block.vals["command"] != "'/old/rex-amq-adapter' __internal pane-title --agent agy" {
+	if block.vals["type"] != "command" || block.vals["command"] != "'/old/corex' __internal pane-title --agent agy" {
 		t.Fatalf("title block: %v", block.vals)
 	}
 	// /title off, then the binary moves.
@@ -471,15 +471,15 @@ func TestAgyTitleCommand(t *testing.T) {
 	if err := os.WriteFile(settings, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if items, err := Setup(agents, Options{SelfBin: "/new/rex-amq-adapter"}); err != nil || items[2].Change != "updated" {
+	if items, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil || items[2].Change != "updated" {
 		t.Fatalf("update: %+v %v", items, err)
 	}
 	root, _ = parseObject([]byte(read(t, settings)))
 	block = root.vals["title"].(*object)
-	if block.vals["enabled"] != false || block.vals["command"] != "'/new/rex-amq-adapter' __internal pane-title --agent agy" {
+	if block.vals["enabled"] != false || block.vals["command"] != "'/new/corex' __internal pane-title --agent agy" {
 		t.Fatalf("update must keep enabled and move the command: %v", block.vals)
 	}
-	if _, err := Remove(agents, Options{SelfBin: "/new/rex-amq-adapter"}); err != nil {
+	if _, err := Remove(agents, Options{SelfBin: "/new/corex"}); err != nil {
 		t.Fatal(err)
 	}
 	if root, _ = parseObject([]byte(read(t, settings))); strings.Join(root.keys, ",") != "model,statusLine" {
@@ -490,13 +490,13 @@ func TestAgyTitleCommand(t *testing.T) {
 	if err := os.WriteFile(settings, []byte(mine), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := Status(agents, "/new/rex-amq-adapter"); st[2].State != "foreign" {
+	if st, _ := Status(agents, "/new/corex"); st[2].State != "foreign" {
 		t.Fatalf("someone else's title: %+v", st)
 	}
-	if items, _ := Setup(agents, Options{SelfBin: "/new/rex-amq-adapter"}); items[2].Change != "conflict" || !strings.Contains(read(t, settings), "my-title.sh") {
+	if items, _ := Setup(agents, Options{SelfBin: "/new/corex"}); items[2].Change != "conflict" || !strings.Contains(read(t, settings), "my-title.sh") {
 		t.Fatalf("setup replaced someone else's title: %+v", items)
 	}
-	if items, _ := Remove(agents, Options{SelfBin: "/new/rex-amq-adapter"}); items[2].Change != "kept" || !strings.Contains(read(t, settings), "my-title.sh") {
+	if items, _ := Remove(agents, Options{SelfBin: "/new/corex"}); items[2].Change != "kept" || !strings.Contains(read(t, settings), "my-title.sh") {
 		t.Fatalf("remove dropped someone else's title: %+v", items)
 	}
 }
@@ -506,7 +506,7 @@ func TestAgyTitleCommand(t *testing.T) {
 // harness, so one left in Codex's file by another version goes too.
 func TestStopFailureUpgradeAndRemoval(t *testing.T) {
 	dir, agents := setup(t)
-	self := "/opt/x/rex-amq-adapter"
+	self := "/opt/x/corex"
 	if _, err := Setup(agents, Options{SelfBin: self}); err != nil {
 		t.Fatal(err)
 	}
@@ -534,13 +534,13 @@ func TestStopFailureUpgradeAndRemoval(t *testing.T) {
 		}
 	}
 	edit(claudeFile, func(h map[string]any) { delete(h, "StopFailure") })
-	if st, err := hookState(claude, self); err != nil || st != "outdated" {
+	if st, _, err := hookState(claude, self); err != nil || st != "outdated" {
 		t.Fatalf("Claude without StopFailure: %q %v", st, err)
 	}
 	if _, err := Setup(agents, Options{SelfBin: self}); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := hookState(claude, self); err != nil || st != "current" || !strings.Contains(read(t, claudeFile), `"StopFailure"`) {
+	if st, _, err := hookState(claude, self); err != nil || st != "current" || !strings.Contains(read(t, claudeFile), `"StopFailure"`) {
 		t.Fatalf("setup did not add StopFailure back: %q %v", st, err)
 	}
 	edit(codexFile, func(h map[string]any) {
@@ -559,7 +559,7 @@ func TestStopFailureUpgradeAndRemoval(t *testing.T) {
 // outdated until setup rewrites it, and remove still removes it.
 func TestSkillStubCarriesTheGeneratedIndex(t *testing.T) {
 	dir, agents := setup(t)
-	self := "/opt/rex/rex-amq-adapter"
+	self := "/opt/rex/corex"
 	s := stub(self)
 	if !strings.Contains(s, guide.Index(self)) || !strings.Contains(s, "`"+self+" skill show <topic> --text`") {
 		t.Fatalf("stub lacks the generated index:\n%s", s)
@@ -567,7 +567,7 @@ func TestSkillStubCarriesTheGeneratedIndex(t *testing.T) {
 	if n := len(guide.Index(self)); n > guide.MaxIndex {
 		t.Errorf("index in the stub is %d bytes", n)
 	}
-	old := "---\nname: rex-amq-adapter\nmetadata:\n  " + stubMarker + ": \"1\"\n---\nRun `" + self + " skill show --text` and follow the guide it prints.\n"
+	old := "---\nname: corex\nmetadata:\n  " + stubMarker + ": \"1\"\n---\nRun `" + self + " skill show --text` and follow the guide it prints.\n"
 	path := filepath.Join(dir, ".claude", "skills", skillName, "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)

@@ -162,7 +162,7 @@ func TestCodexHooksKeyResolvesAnOverrideOnly(t *testing.T) {
 // such review.
 func TestCodexHookReviewAfterSetup(t *testing.T) {
 	dir, agents := setup(t)
-	if _, err := Setup(agents, Options{SelfBin: "/new/rex-amq-adapter"}); err != nil {
+	if _, err := Setup(agents, Options{SelfBin: "/new/corex"}); err != nil {
 		t.Fatal(err)
 	}
 	real, err := filepath.EvalSymlinks(filepath.Join(dir, ".codex"))
