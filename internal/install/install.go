@@ -105,7 +105,7 @@ type Item struct {
 	Agent  string `json:"agent"`
 	Kind   string `json:"kind"` // skill | hook | title | supervisor | tasks
 	Path   string `json:"path"`
-	State  string `json:"state"`            // current | outdated | missing | foreign
+	State  string `json:"state"`            // current | outdated | missing | foreign | legacy
 	Change string `json:"change,omitempty"` // created | updated | unchanged | removed | kept | conflict
 	Note   string `json:"note,omitempty"`   // why a conflict was left alone, when setup knows
 }
@@ -533,7 +533,28 @@ func legacySkillPresent(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return strings.Contains(string(b), legacyStubMarker), nil
+	return hasLegacyStubFrontmatter(string(b)), nil
+}
+
+// hasLegacyStubFrontmatter reports whether content begins with YAML
+// frontmatter declaring the legacy rex-amq-adapter-stub metadata key. A user
+// file that merely mentions the marker in prose returns false.
+func hasLegacyStubFrontmatter(content string) bool {
+	s := strings.ReplaceAll(content, "\r\n", "\n")
+	rest, ok := strings.CutPrefix(s, "---\n")
+	if !ok {
+		return false
+	}
+	head, _, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		return false
+	}
+	for _, line := range strings.Split(head, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), legacyStubMarker+":") {
+			return true
+		}
+	}
+	return false
 }
 
 func cleanupLegacySkill(a Agent, dir string, o Options) (Item, bool, error) {
@@ -1178,7 +1199,8 @@ func legacyPiExtensionPresent(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return strings.Contains(string(b), legacyExtensionMarker), nil
+	firstLine, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	return strings.HasPrefix(strings.TrimSpace(firstLine), "// "+legacyExtensionMarker+":"), nil
 }
 
 func cleanupLegacyPiExtension(a Agent, o Options) (Item, bool, error) {

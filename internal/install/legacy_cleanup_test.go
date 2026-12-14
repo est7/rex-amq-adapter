@@ -362,9 +362,10 @@ func TestLegacyCleanupNeverTouchesForeignFilesNonEmptyDirsOrSymlinks(t *testing.
 	dir, agents := setupAllHarnesses(t)
 	newBin := "/opt/homebrew/opt/corex/bin/corex"
 
-	// 1. Foreign non-stub SKILL.md under ~/.claude/skills/rex-amq-adapter: must stay untouched even with Force: true.
+	// 1. Foreign non-stub SKILL.md under ~/.claude/skills/rex-amq-adapter that
+	//    even mentions rex-amq-adapter-stub in body prose: must stay untouched even with Force: true.
 	foreignSkillFile := filepath.Join(dir, ".claude", "skills", "rex-amq-adapter", "SKILL.md")
-	const foreignSkillBody = "---\nname: rex-amq-adapter\n---\nuser custom skill\n"
+	const foreignSkillBody = "---\nname: rex-amq-adapter\n---\nuser custom skill mentioning rex-amq-adapter-stub in prose\n"
 	writeTestFile(t, foreignSkillFile, foreignSkillBody)
 
 	// 2. Legacy stub SKILL.md in ~/.agents/skills/rex-amq-adapter alongside a user file keep.txt:
@@ -385,9 +386,10 @@ func TestLegacyCleanupNeverTouchesForeignFilesNonEmptyDirsOrSymlinks(t *testing.
 		t.Fatal(err)
 	}
 
-	// 4. Foreign Pi extension named rex-amq-adapter.js (without marker): must stay untouched.
+	// 4. Foreign Pi extension named rex-amq-adapter.js mentioning the marker
+	//    only outside line 1: must stay untouched.
 	foreignPiExt := filepath.Join(dir, ".pi", "agent", "extensions", "rex-amq-adapter.js")
-	const foreignPiBody = "// user custom extension\nexport default function () {}\n"
+	const foreignPiBody = "// user custom extension\n// note: not rex-amq-adapter-extension: 1\nexport default function () {}\n"
 	writeTestFile(t, foreignPiExt, foreignPiBody)
 
 	// 5. Foreign Antigravity group named "rex-amq-adapter" (without legacy command): must stay untouched.
