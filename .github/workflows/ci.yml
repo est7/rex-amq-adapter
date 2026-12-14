@@ -2,7 +2,7 @@
 # short test suite with and without the race detector, and a scan for known
 # vulnerabilities. The app tests drive amq.Fake here; the few that need amq
 # itself, and the Rex end-to-end tests, skip on this runner. Run
-# `REX_AMQ_REAL=1 go test ./...` locally before tagging a release.
+# `COREX_REAL=1 go test ./...` locally before tagging a release.
 name: ci
 
 on:
@@ -26,8 +26,8 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: test
-        run: REX_AMQ_ADAPTER_HOME="$(mktemp -d)" go test -short ./...
+        run: COREX_HOME="$(mktemp -d)" go test -short ./...
       - name: race
-        run: REX_AMQ_ADAPTER_HOME="$(mktemp -d)" go test -short -race ./...
+        run: COREX_HOME="$(mktemp -d)" go test -short -race ./...
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

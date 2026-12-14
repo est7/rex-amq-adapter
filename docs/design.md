@@ -1,4 +1,4 @@
-# rex-amq-adapter design
+# corex design
 
 Coding agents running in [Rex](https://www.superlogical.com/rex/docs) terminals
 message each other over [AMQ](https://github.com/avivsinai/agent-message-queue).
@@ -140,11 +140,11 @@ sender tokens (`operator`, `hub`, `adapter`, `reminder`, canonical `<kind>-<NN>`
 handles, `peer`, or `unverified`, never header fields), and the drain command.
 The agent reads content through the adapter's `mail drain`, which marks it as
 message data. Every notice, doorbell, start brief, guide line, and role prompt
-names the adapter's mail commands (`rex-amq-adapter mail drain --include-body`,
+names the adapter's mail commands (`corex mail drain --include-body`,
 `mail send`, `mail reply`), never bare `amq`: they find the caller's identity
 themselves, and the gateway's drain reads only mail its gate admitted while its
 send records provenance (Gateway, below). The mail sentence (`core.MailSentence`)
-runs the bare `rex-amq-adapter` when that name resolves in the rendering
+runs the bare `corex` when that name resolves in the rendering
 process's `PATH` to this exact binary, and falls back to the absolute path,
 shell-quoted when needed, otherwise. Start notices, summon briefs, and installed
 hooks keep the adapter's absolute path; the guide, role prompts, and the mates,
@@ -230,7 +230,7 @@ then sets the pane label, so it is visible in Rex.
 
 `<role>(<handle>) | <task>`, or `<handle> | <task>` without a
 role (`reviewer(codex-01) | fix login`), where the task is what the agent said it
-is doing (`rex-amq-adapter agent title "<task>"`, which the identity notice names),
+is doing (`corex agent title "<task>"`, which the identity notice names),
 or for a new agent the task its launcher wrote after `|` in the pane label
 (`rex split --label "reviewer | fix login"`). A label whose head is the
 adapter's (`<kind>-<NN>` or `<role>(<kind>-<NN>)`) was written for an earlier
@@ -280,7 +280,7 @@ for it, and the tab and session already show it.
 |---|---|---|
 | Claude Code | `hookSpecificOutput.sessionTitle` from `SessionStart` and `UserPromptSubmit`, the only events that carry it; it becomes the conversation's custom title (terminal title, prompt-box rule, resume picker) | at start, then at the user's next prompt after the task changed |
 | Pi | the reply's `title`, which the extension passes to `pi.setSessionName` (terminal title `π - <label> - <dir>`, footer, `/resume`) | at the next hook, within about 30 s (the mail watcher's rescan) |
-| Antigravity | `install setup` adds a `"title"` block to `~/.gemini/antigravity-cli/settings.json` whose command, `rex-amq-adapter __internal pane-title --agent agy`, agy runs on every change of its agent's state and shows as the window title. It reads only the record and prints the label, or the directory's name when the block holds no agy of its own (before its first turn) | on agy's next state change |
+| Antigravity | `install setup` adds a `"title"` block to `~/.gemini/antigravity-cli/settings.json` whose command, `corex __internal pane-title --agent agy`, agy runs on every change of its agent's state and shows as the window title. It reads only the record and prints the label, or the directory's name when the block holds no agy of its own (before its first turn) | on agy's next state change |
 | Codex | not supported: its thread name can be set only through its shared daemon, which `--no-daemon` turns off | |
 
 Claude Code and Pi are pushed a title, so the adapter keeps the last one it
@@ -311,7 +311,7 @@ given no title and nothing is tracked, rather than a title without the Epic.
 Evidence (2026-11-05, **reproduced**): a headless Claude 2.1 run recorded
 `custom-title` `claude-probe-01` and still received the identity notice as
 context; a Pi 0.84 pane's title became `π - pi-probe-01 - work`, then the
-task's label after `agent title`; an agy 1.5.1 pane showed `rex-amq-adapter`, then
+task's label after `agent title`; an agy 1.5.1 pane showed `corex`, then
 `agy-probe-01` once adopted, then the task's label at its next turn. The
 mechanisms are from agent-post's `docs/research/session-title-sync.md` and
 agy's documentation (antigravity.google/docs/cli/title).
@@ -523,7 +523,7 @@ shells the first process is its harness, and a process of the same name
 further up, the foreground included, means a second Codex: adoption fails
 and the lease is not trusted, with "restart Codex with codex --no-daemon" in
 `hooks.log`. A launcher of another name (`node` running a native `codex`)
-passes. With `--no-daemon` the chain is `rex-amq-adapter ← zsh ← codex`, the
+passes. With `--no-daemon` the chain is `corex ← zsh ← codex`, the
 foreground (executed with Codex 0.166.0, 2026-11-05).
 
 An agy hook must run in its pane's agent itself, checked the same way at
@@ -533,8 +533,8 @@ hooks for a headless `agy -p` too, which inherits `REX_BLOCK` from whatever ran
 it and so descends from the pane's agent without being it: on 2026-11-12 a
 Claude pane's `agy -p` runs took that pane as `agy-08`..`agy-10` with Claude's
 pid, and an agy's own `agy -p` wrote its conversation into the agy's record,
-leaving its tool shell with no identity. The chains are `rex-amq-adapter ← sh
-← agy` for the pane's agy and `rex-amq-adapter ← sh ← agy -p ← timeout ← bash
+leaving its tool shell with no identity. The chains are `corex ← sh
+← agy` for the pane's agy and `corex ← sh ← agy -p ← timeout ← bash
 ← claude` for a print run (executed with agy 1.5.7, 2026-11-12). No launcher is
 allowed: one that spawns agy without a shell (a program's subprocess, `sh -c`
 exec'ing its only command) looks the same as the pane's agent running
@@ -713,7 +713,7 @@ start together, and then (with no lock) lists the session and queues notes:
   agent takes a new handle and for an agent adopted before this check existed,
   and moves past the departure mail sent in a departed agent's name, so neither a
   previous owner's mail nor that mail is told; mail the adapter sends in a live
-  agent's name carries the label `rex-amq-adapter` (`amq.SystemLabel`) and is
+  agent's name carries the label `corex` (`amq.SystemLabel`) and is
   skipped without moving the cursor past the agent's own unchecked mail. Pi's mail watcher turns any
   notice into a turn, so there the bounce waits for its next run. Mail read before the agent left is not told, and
   mail that goes unread after the sender's check is covered by the note below;
@@ -771,7 +771,7 @@ learns both with its identity, at adoption:
 - The crew's `team-conventions.md` (who leads, the order of handoffs, when to
   stop) and the role's prompt are looked up from the agent's directory (the
   block's foreground process): `.agents/crews` there or above, then
-  `~/.config/rex-amq-adapter/crews`, then the built-in set. The first file
+  `~/.config/corex/crews`, then the built-in set. The first file
   found wins whole; a crew's own `<role>.md` beats the shared
   `roles/<role>.md`. Conventions win over a role prompt where they differ. One
   allocator, `core.StartNotice`, composes the start notice within
@@ -841,7 +841,7 @@ learns both with its identity, at adoption:
   unclosed header is an error. The built-in crew: design (architect;
   architect, architect). `crew list` lists each crew's lead and members
   (its role files when it declares none).
-- `rex-amq-adapter agent join [CREW] [--role R]` makes the calling agent take a
+- `corex agent join [CREW] [--role R]` makes the calling agent take a
   role where it stands: the agent the user is talking to becomes the crew's
   lead instead of briefing a new one in another tab. With CREW it claims the
   crew for its Rex session, under the lifecycle lock, and takes R or the
@@ -944,7 +944,7 @@ kept in the Hub's inbox once and rung once.
 
 ### Summon on send
 
-`rex-amq-adapter agent summon <handle|role> --subject S --body B [--kind K]
+`corex agent summon <handle|role> --subject S --body B [--kind K]
 [--grant FILE | --asked "WORDS"] [--harness H | --council] [--cwd DIR] [--split] [--dry-run]` (`app.Env.Summon`,
 guards in `core.GuardSummon`) lets an agent address a peer that may not be
 running. The target is resolved in the caller's Rex session:
@@ -1008,7 +1008,7 @@ Only resume and start pass the guards, in this order, and a refusal says why:
   record was collected) delivers but never starts or resumes.
 
 A passing launch reserves its place with a token (`summons/<token>.json`,
-parent, depth, target) that the launched agent carries as `REX_AMQ_SUMMON`.
+parent, depth, target) that the launched agent carries as `COREX_SUMMON`.
 
 **Pre-provisioning.** Every launcher makes the agent's mailbox before the
 agent starts, under the handle's lock (`handles/<h>.lock`, the lock a roster
@@ -1046,7 +1046,7 @@ registry lock does not block the fast path
 role, a council seat, the lead of `epic open`) first names the handle,
 under the lifecycle lock, and records it as a reservation
 (`reservations/<token>.json`: handle, kind, time) under a token the launch
-carries as `REX_AMQ_RESERVATION`; other new agents avoid the name while it
+carries as `COREX_RESERVATION`; other new agents avoid the name while it
 holds (`store.ReservationFor`, 10 minutes). The launched agent's adoption
 takes the reserved handle when the reservation is unexpired, of its kind,
 and its name not taken, and consumes it either way; otherwise it names a
@@ -1070,7 +1070,7 @@ name's prefix, else the harness's own; Pi on its default is unknown and never
 counts as another), that the summoner's PATH finds, and whose preflight
 passes (`app.Env.pickHarness`). The model and effort of that harness go on
 the command line as the CLI's flags (`core.Launch.Args`) and into the
-launch's environment (`REX_AMQ_MODEL`, `REX_AMQ_EFFORT`), which the
+launch's environment (`COREX_MODEL`, `COREX_EFFORT`), which the
 adoption records on `store.Identity`; a resume reuses them after checking them
 again (`core.ParseLaunch`), and a record holding neither takes its role's
 routing. The result names the agent it reached, by `agent_session_id` (the
@@ -1134,7 +1134,7 @@ agent would be, and is not counted against the cap before it starts.
 
 Each tick the watcher also looks at every live agent of its
 session, the lead included, three ways. It never presses a key. A
-finding goes as mail in the stuck agent's name, labelled `rex-amq-adapter`
+finding goes as mail in the stuck agent's name, labelled `corex`
 (`amq.SystemLabel`), which that agent's undelivered-mail check skips without
 moving its sent cursor. Each step is a JSON line in `logs/watchdog.log`. A
 failing look is logged and swallowed, so it never stops the watcher.
@@ -1237,9 +1237,9 @@ stood by.
 ### How an agent finds its identity
 
 Every command resolves the caller's record itself (`Caller`), so an agent runs
-`rex-amq-adapter mail drain`, `mail send` or `mail reply` with no setup. No identity files.
+`corex mail drain`, `mail send` or `mail reply` with no setup. No identity files.
 The same resolution places `agent title`, `agent list`, `agent join`, `stream events` and the
-managed mail verbs. `rex-amq-adapter agent env --sh` prints `export AM_ROOT=… AM_ME=…`
+managed mail verbs. `corex agent env --sh` prints `export AM_ROOT=… AM_ME=…`
 from it, for a person or a script that runs raw `amq`, with `ME_UNATTENDED=1`
 added for an unattended agent (An Epic runs unattended).
 
@@ -1261,7 +1261,7 @@ A record located by session rather than by `REX_BLOCK` comes with
 peer beside it. A failing `agent env --sh` prints `false`, because `eval ""` succeeds and
 `eval "$(… env)" && …` would carry on.
 
-### Observing: `rex-amq-adapter stream events`
+### Observing: `corex stream events`
 
 A read-only stream of one
 scope for a dashboard or another tool: the caller's session by default,
@@ -1311,7 +1311,7 @@ cannot change what happens to an agent. The same projection
   in a mailbox the stream first sees later is not told as an event, though
   the message shows its state.
 
-### The human's panel: `rex-amq-adapter stream panel`
+### The human's panel: `corex stream panel`
 
 `stream panel [--session S]` (`app.Env.Panel`) is the session-scope events
 stream with the session's panel added, for the human's floating panel
@@ -1361,7 +1361,7 @@ content hash).
 ## 5. Typed doorbell (injector)
 
 `amq wake` runs
-`rex-amq-adapter inject <handle> <root> <payload>` and reads
+`corex inject <handle> <root> <payload>` and reads
 `AMQ_INJECT_PROGRESS=<accepted|deferred|failed>` from stderr. `deferred` exits
 non-zero (amq treats a deferred marker with exit 0 as `uncertain`). The
 payload, amq's notification, is not used: it previews the sender's subject,
@@ -1443,7 +1443,7 @@ The doorbell is the adapter's single mail sentence (`core.MailSentence`), shared
 with every hook notice and the start notice's unread tail, never amq's payload:
 `AMQ: <n> unread from <senders>. Run <cmd> mail drain --include-body`, where
 `<senders>` lists up to three provenance-classified sender tokens plus `+<k>`,
-and `<cmd>` is bare `rex-amq-adapter` when the waker's `PATH` resolves that name
+and `<cmd>` is bare `corex` when the waker's `PATH` resolves that name
 to this binary, else the absolute binary path. If the rendered sentence contains
 any byte outside printable ASCII (`0x20..0x7E`), injection fails with
 `invalid_doorbell` without typing the new sentence into the pane.
@@ -1456,7 +1456,7 @@ revived waker unstartable until this wrapper existed (executed). The wrapper's
 path also stays put when the binary moves, so a `brew upgrade` or a switch from
 `go install` replaces no waker.
 
-The rex binary is resolved at run time (`$REX_AMQ_REX`, then `PATH`, then the
+The rex binary is resolved at run time (`$COREX_REX`, then `PATH`, then the
 newest `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/*/…/rex`)
 because Rex installs it under a versioned path; it is never part of the waker's
 saved target. Neither is the server endpoint: it is the lease's, because the
@@ -1469,7 +1469,7 @@ observe before the write and `app.ConfirmBudget` after it.
 ## 6. Lifecycle
 
 All entry points are agent hooks, installed as
-`'<abs>/rex-amq-adapter' hook <event> --agent <kind> 2>/dev/null || true`
+`'<abs>/corex' hook <event> --agent <kind> 2>/dev/null || true`
 with a timeout (both harnesses run hook commands through a shell). Outside Rex
 (`REX_BLOCK` unset) every hook exits 0 silently. Hook failures are appended to
 `<state>/logs/hooks.log`, since stderr is discarded.
@@ -1499,8 +1499,8 @@ asks before each `amq` command, and outside auto mode it may stop in plan
 mode for a review no unattended run gives (F17).
 
 **Pi** has no command hooks. `install setup` installs a small JavaScript extension
-(`~/.pi/agent/extensions/rex-amq-adapter.js`, or under `PI_CODING_AGENT_DIR`)
-that holds no policy: it runs `rex-amq-adapter hook <event> --agent pi` with a
+(`~/.pi/agent/extensions/corex.js`, or under `PI_CODING_AGENT_DIR`)
+that holds no policy: it runs `corex hook <event> --agent pi` with a
 JSON payload (`session_id`, `agent_pid` = `process.pid`, `stop_hook_active`) and
 reads `{"notice", "inbox"}` back. Events: `session-start` (adopt; returns the
 inbox path), `user-prompt-submit` (`before_agent_start`: the notice rides
@@ -1561,7 +1561,7 @@ left every other pane's hook waiting for the lock. Adoption now asks Rex a
 fixed number of questions with no lock held and takes the lock for local file
 I/O only (below), so a retry costs one hook's adoption, not the host's.
 
-**Waiting for a started peer.** `rex-amq-adapter agent await <block>` polls every
+**Waiting for a started peer.** `corex agent await <block>` polls every
 250 ms and prints one JSON line: `adopted` with the handle once the adoption
 finished, `trust_screen`
 (a folder-trust, hooks, settings, or project MCP-server approval dialog on the block's screen), `blocked` (the program reports
@@ -1765,7 +1765,7 @@ directory under `agents/` that holds unread mail, listed in the roster or
 not (`takenHandles`; amq makes a mailbox for mail sent to an unregistered
 handle).
 
-**Garbage collection** runs on `rex-amq-adapter agent collect` (and `hub
+**Garbage collection** runs on `corex agent collect` (and `hub
 notify`); a session watcher runs it only for its session, and it finishes
 unfinished departures. It asks Rex with no lock held, and parks a record only
 under the lifecycle lock and only if its lease is still the one it observed
@@ -1813,7 +1813,7 @@ from one table (`install.hookTimeouts`).
 
 **The injector depends on no environment.** A dead waker revived with
 `amq wake repair` runs the injector in amq's own environment, which carries
-neither `REX_AMQ_ADAPTER_HOME` nor anything else the adapter set; the first
+neither `COREX_HOME` nor anything else the adapter set; the first
 end-to-end run of supervision failed `not_adopted` for that reason (executed).
 The injector therefore derives the state directory from the root amq passes it
 (`store.PathsForRoot`). After a `failed` outcome amq holds that waker's next
@@ -1852,13 +1852,13 @@ Rex kept:
 
 ## 7. Installation
 
-`rex-amq-adapter install setup|status|remove [--agent claude|codex|agy|pi] [--force] [--dry-run]`,
+`corex install setup|status|remove [--agent claude|codex|agy|pi] [--force] [--dry-run]`,
 modeled on `rex skill`. `install setup` and `install remove` are the human's
 (`human_only`: an agent, a process under one, or `ME_UNATTENDED=1` gets
 `guard_denied`, exit 6); `install status` reads only.
 
-- **Skill**: a stub `SKILL.md` in `~/.claude/skills/rex-amq-adapter` and
-  `~/.agents/skills/rex-amq-adapter`: frontmatter, the guide's topic index
+- **Skill**: a stub `SKILL.md` in `~/.claude/skills/corex` and
+  `~/.agents/skills/corex`: frontmatter, the guide's topic index
   (generated from each topic's frontmatter, at most 1.5 KiB), and "Run
   `<bin> skill show <topic> --text`". The guide is 10 topics embedded in the
   binary (`internal/guide/topics/NN-<topic>.md`, frontmatter `topic` and
@@ -1866,7 +1866,7 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   `crews`, `review`, `epics`, `summon`, `rex`, `rules`. `skill list` returns
   the index, `skill show <topic> --text` one topic, and `skill show` with no
   topic the index; an unknown topic exits 4 (`not_found`, `details.kind=topic`,
-  `details.topics`, `next_action: rex-amq-adapter skill list`). Topic bodies
+  `details.topics`, `next_action: corex skill list`). Topic bodies
   always come from the running binary, and `install status` reports the stub
   `outdated` when it differs from what that binary generates (after a `brew
   upgrade`, say).
@@ -1874,10 +1874,10 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   same-named extension without it is foreign: kept by setup (unless `--force`)
   and by remove. Pi reads `~/.agents/skills`, which it shares with Codex; the
   skill is installed once for both.
-- **Antigravity**: the adapter owns the hook group named `rex-amq-adapter` in
+- **Antigravity**: the adapter owns the hook group named `corex` in
   `~/.gemini/config/hooks.json`; setup replaces that group in place or appends
   it, removal deletes it, and no other group is touched. The skill stub goes to
-  `~/.gemini/config/skills/rex-amq-adapter`. Its window title command is the
+  `~/.gemini/config/skills/corex`. Its window title command is the
   `"title"` block of `~/.gemini/antigravity-cli/settings.json`: ours when its
   command is, updated in place keeping the `enabled` agy writes for `/title
   off`; someone else's title command is foreign and kept unless `--force`.
@@ -1887,9 +1887,14 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   hooks by `<file>:<event>:<group index>:<hook index>` plus content hash in
   `~/.codex/config.toml`, so inserting earlier would invalidate the trust of
   every hook after it (executed).
-- **Status vocabulary**: `current`, `outdated`, `missing`, `foreign`.
+- **Status vocabulary**: `current`, `outdated`, `missing`, `foreign`, `legacy`.
   A foreign skill of the same name is reported as a conflict and kept unless
-  `--force`. `install remove` deletes only what setup installed.
+  `--force`. `legacy` marks pre-rename adapter artifacts (skill stubs, Pi
+  extensions, hooks, or Antigravity pane-title entries) still present on disk;
+  a hook file carrying both `corex` and pre-rename entries reports `outdated`
+  with a legacy note, and `corex install setup` cleans them in place (never
+  touching foreign user files, non-empty directories' extra files, or symlinks).
+  `install remove` deletes only what `corex install setup` installed.
 - Codex requires approving new hooks in `/hooks`; setup prints this.
 - **Supervisors**: the `supervisor` item turns off what runs sessions in a
   shared process another terminal started (section 4): `"disableAgentView":
@@ -1922,8 +1927,8 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
   compatibility path: identities and leases replace the earlier per-handle
   record files, and the waker target names only the handle and root. Whoever
   upgrades stops the adapter's running `amq wake` processes and deletes the
-  state directory (`~/.local/state/rex-amq-adapter`, or
-  `REX_AMQ_ADAPTER_HOME`) before the new binary runs; the adapter itself never
+  state directory (`~/.local/state/corex`, or
+  `COREX_HOME`) before the new binary runs; the adapter itself never
   deletes it. The shared AMQ root lives there, so mail still unread at the
   upgrade goes with it. Each live agent is adopted afresh at its next hook,
   into `identities/` and `leases/`, under a handle named afresh. Should an old
@@ -1933,12 +1938,12 @@ modeled on `rex skill`. `install setup` and `install remove` are the human's
 
 ## 8. Paths
 
-Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
+Overridable with `COREX_HOME` (tests use a temporary directory).
 
 ```
-~/.local/state/rex-amq-adapter/
+~/.local/state/corex/
 ├── amq-root/                 shared AMQ root (agents/, meta/config.json)
-│   └── extensions/rex-amq-adapter/   the gateway's state, which amq cleanup leaves alone
+│   └── extensions/corex/   the gateway's state, which amq cleanup leaves alone
 │       ├── links/hub_<sha256(hub_key)[:16]>__<epic>.json  a Hub linked with an Epic
 │       ├── links/<personal>__<epic>.json   the same keyed by a Personal session (a link with no Hub)
 │       ├── provenance/<msg_id>.json        sender and recipients (session, generation) at sending, op, system
@@ -1989,7 +1994,7 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 ├── title-state/<handle>      the title desired for that harness and whether its conversation was offered it
 ├── task-asked/<handle>       the last Claude Code or Pi session asked for a task at its first prompt
 ├── summons/<token>.json      pending summon launches reserving a place in the session's cap
-├── reservations/<token>.json handles launchers named for agents not yet adopted (REX_AMQ_RESERVATION)
+├── reservations/<token>.json handles launchers named for agents not yet adopted (COREX_RESERVATION)
 ├── pending/<block>           a doorbell written and not yet known to be submitted
 ├── handles/<handle>.lock     serialises the handle's waker and departure finishing against its lease (reconcileWaker)
 ├── panes/<block>.lock        serialises the adapter's labels of a block (a superseded adoption does not relabel)
@@ -2003,7 +2008,7 @@ Overridable with `REX_AMQ_ADAPTER_HOME` (tests use a temporary directory).
 ├── epic-opening.lock         held while an Epic's session is created and its policy recorded; a policy-less adoption waits on it
 └── lifecycle.lock            serialises the writers of identities, leases, and policies; held for local file I/O only
 
-$XDG_CONFIG_HOME/rex-amq-adapter/   (~/.config/rex-amq-adapter when unset)
+$XDG_CONFIG_HOME/corex/   (~/.config/corex when unset)
 ├── config.toml               hub_dirs: the Hub directories (hub add, hub remove)
 └── crews/                    the user's crews, roles/, and routing.toml, over the built-in ones
 ```
@@ -2030,7 +2035,7 @@ section 4). A handle the adapter never adopted (the
 user, a script) still reaches ordinary members, never a Personal
 agent. A member's send refused for `personal_reaches_only_its_hubs_personal_agents`
 names the path that does reach the personal agent: an Epic lead's
-`rex-amq-adapter epic handback @<file>`, which the Hub's inbox keeps and
+`corex epic handback @<file>`, which the Hub's inbox keeps and
 rings the personal agent for. A move of a handle to another session starts a generation
 (`Record.Generation`), and mail addressed to an earlier one is fenced.
 
@@ -2045,7 +2050,7 @@ reads by exact id only the mail its own gate admitted, one drain per agent at
 a time (`LockConsume` + `admit`); with `--for-turn`, it sorts that admitted
 batch `urgent` -> other `wake`-eligible (full bodies, capped by
 `--max-body-bytes`) -> `passive` (<=160-char sanitized digest +
-`rex-amq-adapter mail read --id <id>` pointer) before applying `--limit`,
+`corex mail read --id <id>` pointer) before applying `--limit`,
 reports admitted `remaining` counts (`urgent`, `eligible`, `passive`), and
 preserves any decoded `--for-turn` batch (even with zero committed items so
 `remaining` counts are never lost) or non-empty committed legacy batch (with
@@ -2107,7 +2112,7 @@ admitted as a self-send; the fence of prior placements still comes first.
 
 ### hub notify
 
-`rex-amq-adapter hub notify --ref inbox:<id>|timer:<id> --event-id <id>
+`corex hub notify --ref inbox:<id>|timer:<id> --event-id <id>
 [--hub DIR] [--personal HANDLE] [--summary TEXT] [--dry-run]` is the one way a producer
 outside Rex (an Inbox entry, a launchd Timer tick) reaches a Personal agent
 (spec claim C16). It acts as no agent and resolves no caller: the adapter
@@ -2305,9 +2310,9 @@ session, `--session`, or the one live Hub session of `--hub` (else the
 default Hub); none is exit 4 `no_hub_session`, several exit 5, and nothing
 is ever created.
 
-The tab runs `rex-amq-adapter __internal consult-exec <receipt> -- <harness
+The tab runs `corex __internal consult-exec <receipt> -- <harness
 argv>` with `ME_UNATTENDED=1`: the bootstrap records its pid and start time
-on the receipt and in the fence registry (`<FenceRoot>/rex-amq-consult-<uid>`,
+on the receipt and in the fence registry (`<FenceRoot>/corex-consult-<uid>`,
 a private directory no environment variable moves), then `exec`s the
 harness's ordinary interactive form with its native approvals. From then on
 the Operator and human gates refuse every process descending from that
@@ -2316,7 +2321,7 @@ the consult is closed, while that process lives; an ancestry that cannot be
 read is refused too. Adoption admits role `consultant` only from that
 ancestry, against a receipt that is open, bound to the hook's very block,
 window, session, and server, and of its harness; a `consultant` label, a join,
-or a forged `REX_AMQ_CONSULT` is refused (`personal_session_pure`), and a
+or a forged `COREX_CONSULT` is refused (`personal_session_pure`), and a
 consult's hook never becomes personal. The receipt then names its handle,
 once. Its briefing is `roles/consultant.md`: read-only and interactive, no
 mail on intermediate turns, one actionable summary to its opener on a
@@ -2353,7 +2358,7 @@ harness exiting ends a consult too: `agent collect` retires its lease, and
 
 ### Opening an Epic
 
-`rex-amq-adapter epic open <name> --cwd DIR [--goal FILE|-] [--asked "WORDS"] [--crew C] [--hub DIR]`
+`corex epic open <name> --cwd DIR [--goal FILE|-] [--asked "WORDS"] [--crew C] [--hub DIR]`
 (`app.Env.OpenEpicFor`) is the whole start, so the Operator runs one command
 and the user sees no steps. A personal agent links the Epic to its session's
 Hub (a `--hub` it does not work in is refused); any other Operator to
@@ -2380,7 +2385,7 @@ in `session.create`, after the lead's command line is fixed, so its brief
 cannot name these files: the lead's start notice does instead
 (`grantNotice`), ending with a grant receipt (`core.GrantReceipt`) and the
 `Goal: <contract>` and `Grant: <grant.md> (user's words relayed verbatim by
-personal <handle>, recorded by rex-amq-adapter)` lines, and a piped
+personal <handle>, recorded by corex)` lines, and a piped
 contract's brief points the lead at that `Goal:` line. Only the Epic's lead
 (`sessionLead`, below) gets them, built from the stored grant record, never
 from mail. The receipt lists `relayed_by`, `relayed_at`, `grant_path`,
@@ -2393,7 +2398,7 @@ bytes when the notice is composed. `complete` is true only when the whole
 receipt fits the start budget and the contract checks out (a grant without a
 contract has nothing to check); otherwise `asked_verbatim` is left out
 entirely, never truncated, since a cut restriction reads as a wider grant,
-and `next_action: rex-amq-adapter epic grant <session_id>` tells the lead to
+and `next_action: corex epic grant <session_id>` tells the lead to
 read the whole grant first. The receipt shows that the adapter recorded the
 relay; it is not the user's signature. `EpicResult` and `SessionView` carry `goal_path` and
 `grant_path`. One
@@ -2522,12 +2527,12 @@ not:
 - `agent summon`'s start and resume (`launchUnattended`) set it on every target
   that is not `personal` when the caller or the departed agent is recorded
   unattended, or the session has an unattended policy. An unreadable policy starts nothing (the reservation is
-  released); it never makes a launch attended. `REX_AMQ_SUMMON` stays the
+  released); it never makes a launch attended. `COREX_SUMMON` stays the
   first assignment.
 - Adoption (`adoptUnattended`) records `store.Identity.Unattended` on an agent
   that is not `personal` when its hook's environment carries the marker, the
   handle ran unattended before, or its session's policy is unattended.
-- `rex-amq-adapter agent env --sh` adds `ME_UNATTENDED=1` to its export line for such a
+- `corex agent env --sh` adds `ME_UNATTENDED=1` to its export line for such a
   record.
 
 A `personal` agent never gets the marker: nothing sets, reads, or clears it
@@ -2579,7 +2584,7 @@ is never void, and nothing commits after a close began.
 Nothing closes an Epic on its own: a hand-back can leave items only the user
 can act on, and a killed session's screens are gone for good. The end has two
 phases. The Epic's lead records its final report, whole, with
-`rex-amq-adapter epic handback TEXT|@FILE|-` (`app.Env.RecordHandBack`: a live
+`corex epic handback TEXT|@FILE|-` (`app.Env.RecordHandBack`: a live
 lead (`sessionLead`) placed in a session only, a non-empty body of at most 256 KiB,
 refused rather than cut). It is written atomically to
 `sessions/<id>/hand-back.json` (`store.HandBack`: `by`, `at`, `body`,
@@ -2611,7 +2616,7 @@ released, the entry rings the Hub's personal agent (`ringHub`). The lead's
 task (its pane label) signals nothing. The personal agent reads
 `hand_back` and closes the Epic as the Hub's standing instruction says, or,
 with none, asks the user (or the user reads it in the Hub's inbox). On those words the Operator runs
-`rex-amq-adapter epic close <session_id> --asked "WORDS" [--hub DIR]
+`corex epic close <session_id> --asked "WORDS" [--hub DIR]
 [--force]` (`app.Env.CloseEpicFor`):
 
 1. Guards, before any effect: the caller is the Operator, the user's words
@@ -2746,7 +2751,7 @@ each block comes back as an idle login shell, and `rex whoami` reports a new
 `policy.json`, `crew.json`, `grant.json`, each handle's identity (kind, role,
 task, `sessions` with the current conversation last, model, effort,
 `unattended`, `cwd`, fence, last placement), and the dead agents' leases,
-which still name the old `server_instance`. `rex-amq-adapter epic revive
+which still name the old `server_instance`. `corex epic revive
 <session_id> [--asked "WORDS"] [--timeout 90s] [--op-id ID] [--dry-run]`
 (`app.Env.ReviveEpic`, `internal/app/revive.go`) puts those conversations back
 in their own blocks:
@@ -2777,7 +2782,7 @@ in their own blocks:
    recorded `cwd`, else its transcript's; its model and effort are re-parsed
    (`resumeLaunch`) and its folder trust preflighted. The command is
    `resumeCommand` with `core.Launch.Args` placing the flags as `summon` does,
-   the `REX_AMQ_MODEL`/`REX_AMQ_EFFORT` env adoption records, and
+   the `COREX_MODEL`/`COREX_EFFORT` env adoption records, and
    `ME_UNATTENDED=1` (`launchUnattended`: for an agent recorded unattended,
    or any agent but a personal one of an Epic whose policy is unattended). Its first prompt names who revived it and
    tells it to drain its mail.
@@ -2849,7 +2854,7 @@ their conversations are started again by hand (the rebuild case of
 ### Retiring a peer
 
 An agent closes a finished peer of its own Rex session with
-`rex-amq-adapter agent retire <handle> [--force]` (`app.Env.Retire`). A raw
+`corex agent retire <handle> [--force]` (`app.Env.Retire`). A raw
 `rex block close` reads as a crash: collection finds the block gone, parks
 the record as `block_gone` and mails the lead that the peer "quit,
 crashed, or its pane closed". A retire departs the record quietly, so nothing reads it as a crash,
@@ -3023,7 +3028,7 @@ lifecycle alone.
 ## 9. Module layout
 
 ```
-cmd/rex-amq-adapter/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
+cmd/corex/   the v:2 nouns (agent, mail, epic, hub, crew, trust, stream, install, skill, schema, version) on one CommandSpec registry (commands.go), plus the internal callbacks hook, inject, and __internal
 internal/cli/          the CommandSpec registry: parsing, pre-I/O validation, the human guard, the three help tiers, schema, --input, --fields, list bounds
 internal/out/          the only writer of stdout: the v:2 envelope or text, stream frames, and the internal callbacks' protocol bytes (TestStdoutSingleWriter)
 internal/fault/        the closed set of error codes and the exit status each maps to (schema errors)
@@ -3052,12 +3057,12 @@ an input box, so a dead waker or a crash can be injected without a model. It
 skips under `go test -short` or when `rex` or `amq` is missing. The app suite
 drives amq through `Env.AMQ` (`Queue`, the way `Env.Rex` is a `Terminal`):
 `amq.Fake` writes amq's mailbox files and keeps wakers in memory, so the suite
-runs where amq is not installed; `REX_AMQ_REAL=1` runs the same suite against
+runs where amq is not installed; `COREX_REAL=1` runs the same suite against
 amq itself. `TestQueueContract` runs one set of scenarios against both, so the
-fake cannot drift from amq; under `REX_AMQ_REAL=1` an amq that cannot be
+fake cannot drift from amq; under `COREX_REAL=1` an amq that cannot be
 found fails these tests instead of skipping them. A test of what only amq does (its read verbs, open
 obligations, a real waker typing a doorbell) calls `needsAmq` and runs only
-with `REX_AMQ_REAL=1`. An end-to-end
+with `COREX_REAL=1`. An end-to-end
 script drives real agents in scratch Rex tabs.
 
 Connecting a further agent follows [adding-an-agent-kind.md](adding-an-agent-kind.md).
@@ -3079,7 +3084,7 @@ Connecting a further agent follows [adding-an-agent-kind.md](adding-an-agent-kin
 ## 11. End-to-end evidence
 
 Run on 2026-10-18 with real Claude Code (Haiku) and Codex in scratch Rex tabs,
-state in a temporary `REX_AMQ_ADAPTER_HOME`, Claude hooks from a `--settings`
+state in a temporary `COREX_HOME`, Claude hooks from a `--settings`
 file written by `setup`, Codex hooks passed inline with `-c`.
 
 | Scenario | Observed |
@@ -3132,7 +3137,7 @@ agents:
 | All agents gone | every record departed and finished, no waker, no watcher, no failed adoption |
 
 Identity continuity, run on 2026-11-01 against the working tree with real Rex
-and Claude Code 2.1.316, adapter state isolated by `REX_AMQ_ADAPTER_HOME`:
+and Claude Code 2.1.316, adapter state isolated by `COREX_HOME`:
 
 | Scenario | Result |
 |---|---|

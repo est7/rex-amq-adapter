@@ -1,7 +1,7 @@
 # Adding an agent kind
 
 The procedure for connecting a new coding agent (a "kind": `claude`, `codex`,
-`agy`, `pi` today) to rex-amq-adapter. Follow it in order. Every claim you rely
+`agy`, `pi` today) to corex. Follow it in order. Every claim you rely
 on must come from a probe you ran or the agent's own documentation; record each
 in `docs/design.md` §2 with its evidence level (executed / located / asserted).
 
@@ -28,7 +28,7 @@ over.
 ## 2. Probe the agent
 
 Run every probe in a scratch Rex tab opened with `--focus=false`, with
-isolated adapter state (`REX_AMQ_ADAPTER_HOME=<temp dir>`) and isolated agent
+isolated adapter state (`COREX_HOME=<temp dir>`) and isolated agent
 configuration (section 5). Save raw outputs; they become fixtures and evidence.
 
 ### 2.1 Process and status
@@ -227,7 +227,7 @@ Make the changes in this order; each step has tests before the next.
 7. **Guide** — `internal/guide/topics/01-identity.md`: name the kind in the
    first paragraph; `internal/guide/topics/04-peers.md`: add its
    launch-with-brief form to "Start a peer". Keep each topic within
-   `guide.MaxTopic` (`TestSkillTopicSizes` in `cmd/rex-amq-adapter/skill_test.go`).
+   `guide.MaxTopic` (`TestSkillTopicSizes` in `cmd/corex/skill_test.go`).
 8. **Launch and resume** — `internal/app/summon.go`: add explicit cases to
    `startCommand` and `resumeCommand`; an unlisted kind must be refused rather
    than launch another harness. Verify the installed CLI parser before choosing
@@ -281,7 +281,7 @@ configuration for a probe:
 | Antigravity | a scratch git project whose `.agents/hooks.json` is copied from a fake-HOME `install setup` |
 | Pi | `pi -e <extension written by install setup with PI_CODING_AGENT_DIR=<temp>>` |
 
-Always export `REX_AMQ_ADAPTER_HOME=<temp dir>` for the agent you start; a probe
+Always export `COREX_HOME=<temp dir>` for the agent you start; a probe
 without it writes into the owner's real state directory.
 
 A scenario where an agent starts its own peers needs more: that peer gets the
@@ -298,7 +298,7 @@ Run every row; each must be observed, not inferred:
 
 | Scenario | Expected |
 |---|---|
-| Agent starts (or its first turn starts) | `rex-amq-adapter agent list` lists it `live`; pane relabeled; it can name its handle |
+| Agent starts (or its first turn starts) | `corex agent list` lists it `live`; pane relabeled; it can name its handle |
 | Mail to the idle agent | doorbell `accepted` (or in-process delivery), the agent drains and replies |
 | Mail while it runs a `sleep` tool | injector `deferred agent_working`, nothing typed; in-band hook announces; drained mid-turn |
 | Mail while it writes without tools | turn-end hold continues the turn once; drained |
@@ -335,7 +335,7 @@ first. Report residue you could not remove.
 - **Record what you typed before typing it** (`store.SetPending`), so a crashed
   injector's leftover is erased before the next doorbell instead of merging.
 - **The injector must not depend on the environment.** A waker revived by
-  `amq wake repair` runs it without `REX_AMQ_ADAPTER_HOME`; state is derived
+  `amq wake repair` runs it without `COREX_HOME`; state is derived
   from the root argument.
 - **First hook ≠ process start.** Codex and Antigravity run nothing before the
   first turn; lazy adoption plus launching peers with a brief covers it.

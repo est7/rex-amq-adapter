@@ -1,7 +1,7 @@
 ---
 name: verify-doorbell-confirm
 description: >
-  Formally verify rex-amq-adapter's Doorbell Inject, Hook Turn Ledger, and Watchdog Confirmation
+  Formally verify corex's Doorbell Inject, Hook Turn Ledger, and Watchdog Confirmation
   protocol (TLA+ safety and liveness under fairness) plus internal/detect evaluator fuzz invariants.
   Use before or after changing doorbell injection, confirmation polling, pending-doorbell cleanup,
   turn-ledger updates/CAS healing, activity assessment, watchdog stuck detection, or VT screen
@@ -75,7 +75,7 @@ code at the new commit (or after updating them with `/maintain-formal-verificati
 1. **Never erase a user draft (`NeverEraseUserDraft`)**
    - *Property*: `SendKeys("ctrl+u")` (`eraseIfOurs`) never arrives while the terminal input box holds text typed by the user, across both crash-leftover cleanup (`clearLeftover`) and unconfirmed-write cleanup (`confirm` -> `DecideConfirm` -> `eraseIfOurs`), including when the user types between `confirm`'s timeout capture and `eraseIfOurs`'s immediate pre-erase capture (`pre_erase_timeout`).
    - *Harm if broken*: Unsent human work in the agent's prompt box is silently wiped out.
-   - *External Rex server boundary*: Holds across all in-adapter steps in `DoorbellConfirm.cfg` (`AllowUserEditDuringErase = FALSE`, which still allows user typing in `pre_erase_timeout`). Because Rex's server API exposes `com.superlogical.terminal.format` (`CaptureVT`) and `block.event` (`SendKeys`) as separate stateless RPCs with no atomic compare-and-erase or screen-generation precondition, a user keystroke arriving in the residual IPC gap *after* `eraseIfOurs`'s `CaptureVT` returns and *before* `SendKeys("ctrl+u")` lands cannot be fenced inside `rex-amq-adapter`; `DoorbellConfirmUnfencedErase.cfg` (`--unfenced-erase`) keeps this external gap explicit and testable.
+   - *External Rex server boundary*: Holds across all in-adapter steps in `DoorbellConfirm.cfg` (`AllowUserEditDuringErase = FALSE`, which still allows user typing in `pre_erase_timeout`). Because Rex's server API exposes `com.superlogical.terminal.format` (`CaptureVT`) and `block.event` (`SendKeys`) as separate stateless RPCs with no atomic compare-and-erase or screen-generation precondition, a user keystroke arriving in the residual IPC gap *after* `eraseIfOurs`'s `CaptureVT` returns and *before* `SendKeys("ctrl+u")` lands cannot be fenced inside `corex`; `DoorbellConfirmUnfencedErase.cfg` (`--unfenced-erase`) keeps this external gap explicit and testable.
 
 2. **No false Accepted while our doorbell remains in the box (`NoFalseAcceptedWhileOursInBox`)**
    - *Property*: `Inject` never reports `Accepted` while our doorbell text is still sitting unsubmitted in the input box, even under frozen OSC `working`, a competing turn advancing `TurnRecord.Seq`, a same-sequence working heartbeat (`EventPostTool`), a competing OSC `idle -> working` rise, concurrent mailbox drain (`Accepted/nothing_unread`), a late box clear before `eraseIfOurs`, or a `CaptureVT` error.

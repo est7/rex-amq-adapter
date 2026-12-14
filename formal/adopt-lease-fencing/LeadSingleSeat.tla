@@ -1,7 +1,7 @@
 -------------------------- MODULE LeadSingleSeat --------------------------
 (***************************************************************************)
 (* Formal model of read-only Lead single-seat summon fencing in            *)
-(* rex-amq-adapter.                                                        *)
+(* corex.                                                        *)
 (*                                                                         *)
 (* Sync commit: f50fa2ed428eecf251419fe2f0f6faead47860fc                   *)
 (* Covered Go files:                                                       *)
@@ -36,7 +36,7 @@ VARIABLES
     \* Each token: [owner \in {"s1", "s2", "sh"}, forTarget \in {"architect", "hDep"},
     \*              seat \in AllHandles, launched \in BOOLEAN]
     \* launched becomes TRUE only when launchLocked (summon.go:698) starts the Rex pane
-    \* carrying REX_AMQ_SUMMON=token; AdoptSeat cannot consume an unlaunched reservation.
+    \* carrying COREX_SUMMON=token; AdoptSeat cannot consume an unlaunched reservation.
     pendingTokens,
     \* Two concurrent lead single-seat role summoners (claim != nil)
     sState,              \* [LeadCallers -> [pc, req, seen, targetSeat, didMail]]
@@ -147,7 +147,7 @@ LeadReserve(w) ==
           /\ UNCHANGED <<liveSeats, shPC, depth1Outcome, refusedMailed,
                          ownHarnessLaunched, adoptedBeforeLaunch>>
 
-\* Step 3a: mail departed (if resume_dep) and start Rex pane with REX_AMQ_SUMMON=token
+\* Step 3a: mail departed (if resume_dep) and start Rex pane with COREX_SUMMON=token
 \* (summon.go:307-316, 698). Marks the token launched=TRUE so the started pane can adopt.
 LeadMailAndLaunch(w) ==
     /\ sState[w].pc = "reserved"
@@ -195,7 +195,7 @@ HandleResumeReserve ==
                          roleBeatByHandle, concurrentPairWon, refusedMailed,
                          ownHarnessLaunched, adoptedBeforeLaunch>>
 
-\* summon.go:562, 698: handle-based resume opens the pane carrying REX_AMQ_SUMMON=token.
+\* summon.go:562, 698: handle-based resume opens the pane carrying COREX_SUMMON=token.
 HandleResumeLaunch ==
     /\ shPC = "reserved"
     /\ \E t \in pendingTokens :
@@ -210,7 +210,7 @@ HandleResumeLaunch ==
 (* Atomic Commit Adoption of a launched seat (adopt.go:330, 440-465)       *)
 -----------------------------------------------------------------------------
 
-\* Only a started pane (t.launched = TRUE) carries REX_AMQ_SUMMON=token into commitAdoption,
+\* Only a started pane (t.launched = TRUE) carries COREX_SUMMON=token into commitAdoption,
 \* which atomically writes PutIdentity + AcquireLease and calls DeleteSummon(token).
 AdoptSeat ==
     \E t \in pendingTokens :
