@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,10 +24,41 @@ var hostVars = []string{
 	"COREX_SUMMON", "CLAUDE_PID", "COREX_REX", "COREX_AMQ",
 }
 
+// preserveGoCacheEnv pins Go's module and build cache paths before TestMain
+// replaces HOME with an empty temp directory. Without this, subprocess
+// `go build` calls in cmd/corex tests see an empty $HOME/go/pkg/mod and fetch
+// dependencies from proxy.golang.org on every run.
+func preserveGoCacheEnv() {
+	keys := []string{"GOPATH", "GOMODCACHE", "GOCACHE"}
+	if !slices.ContainsFunc(keys, func(k string) bool { return os.Getenv(k) == "" }) {
+		return
+	}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return
+	}
+	out, err := exec.Command(goBin, append([]string{"env", "-json"}, keys...)...).Output()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: go env: %v\n", err)
+		return
+	}
+	var vals map[string]string
+	if err := json.Unmarshal(out, &vals); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: parse go env: %v\n", err)
+		return
+	}
+	for _, k := range keys {
+		if os.Getenv(k) == "" && vals[k] != "" {
+			_ = os.Setenv(k, vals[k])
+		}
+	}
+}
+
 // TestMain runs the package with no access to the host's adapter state,
 // home, config, or Rex pane, whatever the shell running `go test` holds: a
 // test that forgets isolate still cannot act on the live system.
 func TestMain(m *testing.M) {
+	preserveGoCacheEnv()
 	root, err := os.MkdirTemp("", "rae-cmd-test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -163,4 +196,18 @@ func (e envelope) code() string {
 		return ""
 	}
 	return e.Error.Code
+}
+
+// TestSubprocessBuildWorksOfflineWithIsolatedHome verifies that TestMain keeps
+// Go's module and build caches reachable after isolating HOME so black-box
+// tests do not hit proxy.golang.org or fail offline.
+func TestSubprocessBuildWorksOfflineWithIsolatedHome(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not on PATH")
+	}
+	cmd := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "corex"), ".")
+	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("offline go build under isolated HOME failed: %v\n%s", err, out)
+	}
 }
