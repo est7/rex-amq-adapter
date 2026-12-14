@@ -148,7 +148,7 @@ func TestOnlyASoftWrappedDoorbellIsErased(t *testing.T) {
 		// The genuine row ends exactly at the box's edge; the edit breaks it
 		// where a box two cells narrower would.
 		"a no-break space for a space": {240, func(s string) string { return strings.Replace(s, "unread from", "unread\u00a0from", 1) }},
-		"a newline where a narrower box wraps": {52, func(s string) string {
+		"a newline where a narrower box wraps": {50, func(s string) string {
 			return strings.Replace(s, "mail drain --include-body", "mail drain\n--include-body", 1)
 		}},
 	}
